@@ -91,6 +91,7 @@ Types formerly in `gc::` / `common::` namespaces are now provided by the **mpk_m
 | `sieve/` | Image metrics nodes (`i8_image_metrics`) |
 | `agc_rt/`, `agc_app/`, `agc_app_rt/`, `agc_perf/` | Experimental activation graph (JIT code-gen path) |
 | `3p/` | Git submodules: googletest, benchmark, magic_enum, quill, yaml-cpp |
+| `vibes/` | Design notes, brainstorms, and ideas (Markdown, not built); see below |
 
 ### GUI Threading
 
@@ -104,6 +105,14 @@ Types formerly in `gc::` / `common::` namespaces are now provided by the **mpk_m
 - PIMPL with `struct Storage` (Qt widgets) or `unique_ptr<Impl>` (core types)
 - `gc_app` nodes registered via `NodeRegistry` by string name; same names used in `.gc` YAML files
 - `GraphBroker` uses `BindingResolver` to translate YAML binding strings (e.g. `"image_colorizer"`, `"image_size/width"`) into typed `ParameterSpec`/`IoSpec`
+
+### Design Notes (`vibes/`)
+
+`vibes/` holds free-form design notes, brainstorm sessions, and ideas; it may later grow into an organized knowledge base. Conventions are in `vibes/README.md` (one topic per file, named `<six-digit number>_<dashed-slug>.md`, e.g. `000001_feedback-edges.md`, using the next free number).
+
+- Read relevant notes there for background on design intent before larger changes.
+- Notes may be speculative or stale: when a note and the code disagree, trust the code.
+- When asked to record a brainstorm, design discussion, or idea, write it to `vibes/` following those conventions.
 
 ### Dependencies
 
