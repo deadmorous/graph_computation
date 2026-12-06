@@ -1,7 +1,8 @@
 # Searching for cellular automaton rules with interesting behavior
 
 - Created: 2026-12-05
-- Updated: 2026-12-06 (iterations, performance, strategic plan)
+- Updated: 2026-12-06 (iterations, performance, strategic plan; GPU-only metrics;
+  answers to open questions, code organization)
 - Kind: brainstorm (open)
 - Scope: 2D automata as currently implemented by the `cell2d` node: rectangular
   grid on a torus, a small number of states (2–10).
@@ -19,7 +20,9 @@ that. We only move to the implementation plan once the first three have settled.
    on the rule family wherever that costs no performance (see §5).
 2. **Topology:** torus only.
 3. **Kind of interestingness:** all of them; we don't want to miss anything.
-4. **Output:** a diverse atlas of rules, not a single best one.
+4. **Output:** a diverse atlas of rules, not a single best one. **A single atlas** for all
+   initial-condition kinds (the kind is a column), since many specialized atlases are harder to
+   scale and maintain. Every metric is a potential axis.
 5. **Human input:** at least optional notes on results; may be extended later (ratings, labels).
 6. **Language / tooling:** undecided. Order of work: decide what the search tool is (e.g. which
    quality-diversity algorithm), check whether it exists as a C++ library, judge how costly and
@@ -27,7 +30,34 @@ that. We only move to the implementation plan once the first three have settled.
    C++ ↔ Python interop via nanobind.
 7. **`min_state`:** it's a leftover. Any rule set with `min_state != 0` has an equivalent rule
    set with `min_state = 0` and identical dynamics. The search always uses `min_state = 0`.
-   Whether to also remove the parameter from the code is a separate question.
+   It **stays in the existing code** but is excluded from our experiments. New code (the CA
+   library, the GPU backend) does not support it at all. A converter from rules with
+   `min_state != 0` to equivalent rules with `min_state = 0` is wanted, but is not a top priority.
+8. **Metrics run where the simulation runs.** A run, including every metric, executes entirely
+   on the GPU, with no host transfers or synchronization during the run ("case A"). Downloading
+   the state at every step for metrics on the CPU ("case B") would make the GPU pointless, so
+   only metrics with an efficient GPU form are allowed. See §7, "Metrics in case A".
+9. **Initial conditions:** the suite in §3 is fine. Parameters of the random distributions are
+   not searched over (fixed presets only), since that would blow up the search space.
+10. **Atlas data format:** named columns, missing values allowed, so data from different big
+    iterations (with different metric sets) stays compatible (§6).
+11. **Data repository:** scan results, labels and notes live in a **separate repository**, as
+    JSON/CSV files plus Markdown notes, plus any data and scripts needed to reproduce things.
+12. **Viewer:** replay in `gc_visual` first. An HTML gallery (fed with videos, which `gc_visual`
+    can already record) comes later.
+13. **Code organization:** cellular automata and metrics code moves into two static
+    libraries split by backend: `ca` (CPU, always built) and `ca_cuda` (GPU, optional), which
+    `gc_app` and `sieve` link against; see §9.
+14. **Metric versioning:** a changed metric gets a `_v2`, `_v3`, ... suffix; the first version
+    has no suffix.
+15. **Dependency direction:** `gc`, `gc_app` and `gc_visual` stay as generic as possible and
+    know nothing about the research project; the research project knows about them. So runs are
+    replayed in `gc_visual` through **generated `.gc` files** (from a template), not through a
+    special command-line option.
+16. **Frozen configurations:** judged by experiment on the reference set (§6), starting with
+    multi-scale context entropy.
+17. **Project name:** the research part of this repository is **`ca_gold_pan`**; the data
+    repository is `ca_gold_pan_data`.
 
 ## 1. What we are searching over
 
@@ -134,6 +164,8 @@ family.
 - A small random seed patch, e.g. 5×5, in the middle.
 - Possibly: a uniform field with sparse noise.
 
+Random distributions use a few fixed presets; their parameters are not part of the search.
+
 ### Period filtering
 
 - Per cell, detect a short period n (1..~8) over a time window, e.g. by comparing with
@@ -152,10 +184,15 @@ family.
   `PlateauAvgSize`). A measure of domain size.
 - **Block entropy at several scales**: entropy of 2×2 / 3×3 block patterns, and of the coarse-
   grained field. Structure shows up as entropy that is low compared to random, but not zero.
-- **Compressed size** of the frame (e.g. zstd/PNG) relative to the raw size. A cheap estimate
-  of complexity: noise compresses badly, uniform fields compress to nothing. This also covers
-  frozen configurations: a complex final frame is what makes a frozen run interesting.
-- **Spatial correlation length** (from the autocorrelation or power spectrum).
+- **Context entropy** (instead of compressed size, which can't run on the GPU): the entropy of
+  a cell's state given its already-seen neighbors (left, top-left, top, top-right). This is
+  what context-modeling image compressors exploit, so it estimates the compressed size per cell,
+  but it's a histogram, which is a reduction. Noise gives high values, uniform fields zero. It
+  also covers frozen configurations: a complex final frame is what makes a frozen run
+  interesting. At several scales, using the coarse-grained field.
+- **Spatial correlation**: fraction of equal pairs at offsets 1, 2, 4, 8, 16 (no FFT needed).
+- **Euler number** per state: the number of connected regions minus the holes in them. It's computed
+  from counts of 2×2 patterns (bit-quads), so it's a reduction. A cheap stand-in for counting objects.
 
 ### Temporal measures (on the period-filtered sequence)
 
@@ -167,7 +204,8 @@ family.
   Also how it scales with field size.
 - **Temporal mutual information** between frame t and t+Δ: high for frozen fields, ~0 for
   noise, intermediate for structured dynamics.
-- **Compressed size of the space-time volume** (or of frame differences).
+- **Space-time context entropy**: the entropy of a cell's state given its previous state and
+  already-seen neighbors in the current frame. Stands in for compressing the space-time volume.
 - **Growth**: for localized starts (pixel, small patch), how the occupied region grows over
   time (area, radius, shape) and whether the region's interior is structured.
 
@@ -179,14 +217,19 @@ family.
 
 ### Structure detection (harder, more specific)
 
-- **Localized objects**: connected components of non-background cells. Track how many
-  there are, how big, how long they live, and how they move. This can detect gliders directly.
+- **Localized objects**: connected components of non-background cells, tracked over time.
+  Exact connected-component labeling is iterative and costly on the GPU, so do it rarely (every
+  m-th step) or replace it with cheaper signals: the Euler number of the non-background mask
+  (object count), and **shift matching** (below).
+- **Shift matching**: on period-filtered frames, the fraction of non-background cells that match
+  the frame n steps earlier shifted by (dx, dy), |dx|, |dy| ≤ 2. A high match at a non-zero
+  shift means moving structures (gliders). Sampled every m-th step.
 - **Domain coarsening**: how the average domain size grows over time (e.g. power-law growth).
 
 ### From runs to a rule's record
 
 - Per run: hard rejection filters, then a vector of descriptors and a few "interest" scores,
-  some of which reward being in a middle band (activity, compression ratio, damage spreading).
+  some of which reward being in a middle band (activity, context entropy, damage spreading).
 - Per rule: aggregate over seeds and sizes per initial-condition kind. Use **max** and the
   **fraction of interesting runs**, not the mean or median: one interesting outcome in five
   runs still makes the rule interesting. Keep the best run's seed so it can be reproduced and
@@ -207,6 +250,10 @@ family.
   best rule per cell. The output is an atlas of different kinds of behavior, which is what we
   decided we want. Variants worth knowing: CVT-MAP-Elites (for more descriptors), and archives
   keyed by learned descriptors.
+  With a single atlas and many metrics, a plain grid doesn't scale (the number of cells grows
+  exponentially with the number of axes). Options: CVT-MAP-Elites (a fixed number of cells
+  placed in the full descriptor space), or an unstructured archive that accepts a run if it's
+  far enough from its nearest neighbors. For viewing, project onto any 2–3 chosen axes.
 - **Novelty search**: reward rules that behave unlike anything seen so far. This helps find
   kinds of interestingness that the hand-picked examples don't cover.
 - **Parameterized sampling**: bias random rules using something like Langton's λ (the
@@ -278,6 +325,30 @@ Re-running a scan must give exactly the same results, otherwise regressions can'
 - **Scan diff:** re-run a reference scan with the same configuration and list runs whose
   classification changed. A human reviews only the diff, not the whole scan.
 
+### Atlas records across iterations
+
+The set of metrics will change between big iterations, and metric definitions will be fixed or
+improved. Records stay comparable if:
+
+- Every value is a **named column**; a record from an older iteration simply lacks the newer
+  columns (missing, not zero).
+- A metric whose definition changes gets a **new name** with a version suffix
+  (`ctx_entropy`, then `ctx_entropy_v2`), so old and new values are never mixed under one name.
+- Each scan stores its configuration, including the list of metrics with versions and the
+  commit of this repository the code was built from.
+
+### Reference set for metric experiments
+
+A small, curated set of runs to walk through whenever a metric is designed or changed:
+
+- Known interesting runs: the example rules with their starts, including frozen-but-complex
+  cases (fillers), period-n rules, rules with several attractors (more seeds), size-sensitive
+  rules (several sizes).
+- Clear negatives: noise, constant fields, short global cycles, simple frozen patterns.
+
+Each new metric is judged by how it separates these. It's the same data as the label set's
+seed, used as a test bench rather than for regression checks.
+
 ### False negatives
 
 Labeled positives only catch false negatives we already know about. Ideas to find others:
@@ -338,9 +409,53 @@ inline functions in headers, used by both backends. The CUDA build is optional (
 - Metrics must be **streaming**: updated incrementally per step from the current frame and a
   small window of previous frames, without storing the whole history. Period detection needs
   the last ~8 frames, so 8× field memory. Fine for small fields.
-- Compression-based measures don't map well to the GPU. Either replace them with proxies
-  (block entropy at several scales), or compress only a few downloaded frames on the CPU.
+- Compression-based measures don't map to the GPU; they are replaced by context entropy (§3).
 - Damage spreading = a pair of runs in the same block; the Hamming distance is cheap.
+
+### Metrics in case A
+
+Almost everything we need turns into **counters**: histograms and sums, accumulated in shared
+memory and reduced per block, or simple per-cell comparisons with recent frames. These run
+on-device with no host involvement.
+
+| Metric | GPU form | Relative cost |
+|---|---|---|
+| State histogram, activity (cells changed) | counters, fused into the step | ~free |
+| Edge histogram, plateau sizes | counters over neighbor pairs (avg run length = cells / run starts) | ~free |
+| Spatial correlation at a few offsets | counters of equal pairs | low |
+| Frame hash for cycle detection | order-independent hash: sum of h(cell index, state), a reduction; ring of recent hashes in shared memory | low |
+| Per-cell period, period-filtered activity | compare with frames t-1..t-8 from a ring buffer | moderate (memory) |
+| Temporal mutual information at lag Δ | k×k joint histogram of (state now, state Δ ago) | low |
+| Block/context entropy, Euler number | histograms of 2×2 patterns or (context, state); k⁴–k⁵ bins | moderate; hash bins for large k |
+| Coarse-grained (multi-scale) versions | build a pyramid, then the same counters | moderate |
+| Growth (localized starts) | bounding box (atomic min/max), Σx, Σy, Σx², Σy² | low |
+| Damage spreading | a pair of runs, Hamming distance | doubles the run cost |
+| Shift matching | 25 comparisons per cell | high; sample every m-th step |
+| Connected-component labeling | iterative label propagation | high; rare, or replaced |
+
+Guidelines:
+
+- **Budget:** metrics computed every step should cost no more than the step itself; heavier ones
+  are sampled every m-th step. Sampling is still case A.
+- **Fuse** cheap metrics into the step kernel: the neighborhood is already in registers or shared
+  memory.
+- **Histogram contention:** with few bins (2 states) all threads hit the same counters. Use
+  per-warp private histograms or warp-level aggregation, then merge.
+- **Bins for large k:** 2×2 patterns have k⁴ bins (10⁴ for 10 states, 40 KB of counters).
+  Above some size, hash patterns into a fixed number of bins; the entropy estimate gets slightly
+  biased but stays comparable between runs.
+- **Time aggregation on device:** per metric keep running mean, variance, min, max, and a
+  downsampled time series (e.g. 64 points). That's the record downloaded at the end of the run.
+- **Ring buffer memory:** 8 previous frames for period detection is 8× the field. For 64² fields
+  that fits in shared memory; above that, global memory (cached in the 4070's L2), which is
+  still on-device.
+- **No PNG, no zstd** in the run loop. PNG is only for thumbnails, from frames downloaded at the
+  end of a run for the few runs we want to look at.
+- **The CPU reference uses the same definitions** (same counters, same hash, same sampling
+  schedule), so CPU and GPU records are identical.
+
+What we lose: exact compression ratios and exact object tracking. If labels later show we need
+them, run them on the CPU over the few runs that pass the GPU filters, as a second stage.
 
 ### CPU notes
 
@@ -359,27 +474,35 @@ changing the evaluator. Running the search itself on the GPU is not needed for n
 ## 8. Strategic plan
 
 Each phase ends with a usable result, so the next phase starts from evidence rather than
-guesses. The main risk is the measures, not the speed, so they come first; but they should be
-designed as streaming metrics from the start, so they port to the GPU without redesign.
+guesses. The main risk is the measures, not the speed, so they come first. They are designed
+from the start in their case A form (§7, "Metrics in case A"): counters, histograms and
+comparisons with recent frames, so they port to the GPU without redesign. A metric with no such
+form is not added, even on the CPU.
 
 **Phase 1 — headless harness and metrics on the current simulator.**
-- Factor the stepping code out of the `cell2d` node into a plain function (the node calls it),
-  so it can run without the graph engine. This becomes the reference simulator.
+- Create the CA library (§9). Move the stepping code out of the `cell2d` node into it (the
+  node calls it), so it can run without the graph engine. This becomes the reference simulator.
+  The library supports only `min_state = 0`; the `cell2d` node keeps its current behavior.
 - A headless tool: takes a list of rules, an initial-condition suite, seeds, sizes and steps;
   runs them on a thread pool; writes a metrics record per run, plus thumbnails of selected frames.
 - Deterministic initial states (counter-based RNG), run ids.
-- New metrics in `sieve` as streaming accumulators: period detection, activity on the
-  period-filtered sequence, block entropy at several scales, temporal mutual information,
-  damage spreading, growth for localized starts. Also as graph nodes, where useful, to watch
-  them live in `gc_visual`.
+- Set up the data repository (decision 11): scan configurations, results, notes.
+- New metrics in the CA library as streaming accumulators in their case A form: period detection,
+  activity on the period-filtered sequence, context entropy at several scales, Euler number,
+  temporal mutual information, damage spreading, growth for localized starts, shift matching.
+  Also as graph nodes in `sieve`, where useful, to watch them live in `gc_visual`.
+- Walk the metrics through the reference set (§6).
 - Measure the baseline throughput.
 - Exit: the metrics clearly separate the example rules from trivial ones (dead, uniform,
   noise) for 2 and 3 states.
 
 **Phase 2 — review loop.**
 - Exhaustive scan of the 2-state rules; random sampling for 3 states.
-- A way to look at results: a gallery of thumbnails (an HTML page is the quickest), each entry
-  replayable in `gc_visual` from its run id.
+- Replay any run in `gc_visual` from its run id: a graph node that generates initial states
+  with the library's deterministic generator, so the replay starts from exactly the same state
+  as the scan. The research tool writes a `.gc` file for a run from a template (decision 15).
+  The node itself is generic (it uses the `ca` library's generator), not research-specific.
+- An HTML gallery with videos: later.
 - Labels file, label check and scan diff (§6).
 - Exit: one full iteration done (scan → review → adjust → re-scan → diff), with the false
   positive rate visibly lower.
@@ -399,24 +522,62 @@ designed as streaming metrics from the start, so they port to the GPU without re
 - Atlases for 3–10 states, per initial-condition kind.
 
 **Phase 6 and later.** More iterations of the review loop; a learned classifier; AI-assisted
-labeling; new rule families.
+labeling; new rule families; the `min_state` converter (whenever convenient).
 
 Phases 1–2 can overlap: the review loop is useful as soon as the first metrics exist.
 
+## 9. Code organization
+
+Decision 13: CA and metrics code goes into static libraries that the graph nodes (`gc_app`,
+`sieve`) link against. The libraries don't depend on the graph engine (`gc`), on Qt, or on the
+`mpk::mix::value` type system; adapters to those stay in the node code.
+
+Options for the split: one library; two (CA and metrics); two (CPU and GPU); four.
+
+**Decided: two libraries, split by CPU/GPU**, each organized internally into CA and
+metrics parts (subdirectories, namespaces):
+
+- `ca` (CPU, always built): rule tables, deterministic initial-state generation, stepping,
+  metric accumulators, run records, the batch evaluator interface and its CPU thread-pool
+  backend. The step and per-cell metric functions live in headers as
+  `__host__ __device__`-ready inline functions (a macro that expands to nothing without CUDA).
+- `ca_cuda` (optional, built only when CUDA is enabled): the CUDA backend of the same batch
+  evaluator, using the shared headers from `ca`.
+
+Reasons:
+
+- **The CA/metrics line is crossed by the GPU design.** In case A the step and the metrics are
+  fused into one kernel, with the neighborhood already in registers. A split between CA and
+  metrics libraries would cut through the most performance-critical code, and every kernel
+  would need both anyway. A namespace/directory split inside one library gives the same
+  clarity without that cost.
+- **The CPU/GPU line is a real build boundary.** The GPU part needs the CUDA toolchain and
+  must be optional (CI, machines without NVIDIA); the CPU part must always build. That's
+  exactly what a separate target is good for.
+- **Four libraries** add CMake and dependency overhead without solving anything the two don't.
+- **One library** with conditional CUDA sources would work, but mixes optional toolchain logic
+  into the core target; a separate target is cleaner and is easy to merge later if needed.
+
+Other points:
+
+- Existing `sieve` algorithms (`image_metrics.cpp`) can move into `ca` over time, if they're
+  rewritten into case A form. `sieve` then holds only the graph-node adapters.
+- Device code constraints apply to the shared headers: plain structs, fixed-size arrays, no
+  `std::vector` or exceptions in the step and metric functions.
+- A future Python binding (nanobind) would link `ca` (and `ca_cuda` if present).
+- The research project itself (the scan tool, `.gc` generation, review tooling) is a separate
+  part of this repository, `ca_gold_pan` (decision 17), on top of `ca`/`ca_cuda` and the `gc*`
+  modules.
+
+## 10. Directions for later (out of scope)
+
+- **Controlled initial distributions:** searching over parameters of random initial states.
+- **Cellular automata for graphics:** apply a rule for a few iterations to a paletted image and
+  see what it does, e.g. thickening lines in line art. A different problem setting from ours,
+  but practically interesting.
+- **Wider rule families** (full neighborhood tables), see decision 1 and §5.
+
 ## Open questions
 
-1. Is the initial-condition suite in §3 right? What else do we use in practice (images from
-   `examples/cell_aut/images/`)?
-2. Which 2–3 descriptors form the atlas axes? Candidates: activity, compression ratio of the
-   (filtered) frames, damage-spreading rate, dominant period, domain size.
-3. Should "interesting only from a single pixel" and "interesting from random starts" go into
-   separate atlases, or one atlas with initial-condition kind as an axis?
-4. How to judge a complex frozen configuration: compression, multi-scale entropy, or something
-   that recognizes self-similarity?
-5. Remove `min_state` from the code (`Cell2dRules`, `.rul` reader, editors, examples), or just
-   ignore it in the search?
-6. Where do scan results and labels live: in the repository, or in a separate data directory?
-   Which format: one SQLite file, or JSON/CSV files?
-7. Viewer for scan results: an HTML gallery, a new `gc_visual` view, or both?
-8. Phase 1 refactoring: is it fine to move the stepping code out of the `cell2d` node into a
-   plain function?
+1. Which archive structure for the single atlas with many axes: CVT-MAP-Elites or a
+   novelty-style unstructured archive (§4)? Can wait until phase 5.
