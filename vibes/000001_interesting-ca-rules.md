@@ -2,7 +2,8 @@
 
 - Created: 2026-12-05
 - Updated: 2026-12-06 (iterations, performance, strategic plan; GPU-only metrics;
-  answers to open questions, code organization); 2026-12-07 (progress of phase 1)
+  answers to open questions, code organization); 2026-12-07 (progress of phase 1; decision 18;
+  decision 11 under revision)
 - Kind: brainstorm (open)
 - Scope: 2D automata as currently implemented by the `cell2d` node: rectangular
   grid on a torus, a small number of states (2–10).
@@ -49,6 +50,8 @@ that. We only move to the implementation plan once the first three have settled.
     iterations (with different metric sets) stays compatible (§6).
 11. **Data repository:** scan results, labels and notes live in a **separate repository**, as
     JSON/CSV files plus Markdown notes, plus any data and scripts needed to reproduce things.
+    *Under revision* (2026-12-07): storing all results is needed for coverage and audits, and
+    is too large for JSON in git; see `vibes/000002_scan-data-storage.md`.
 12. **Viewer:** replay in `gc_visual` first. An HTML gallery (fed with videos, which `gc_visual`
     can already record) comes later.
 13. **Code organization:** cellular automata and metrics code moves into two static
@@ -64,6 +67,8 @@ that. We only move to the implementation plan once the first three have settled.
     multi-scale context entropy.
 17. **Project name:** the research part of this repository is **`ca_gold_pan`**; the data
     repository is `ca_gold_pan_data`.
+18. **No thumbnails** for now: runs are looked at by replaying them from their run ids
+    (`gc_visual`, later videos in an HTML gallery). Revisit if the review loop needs them.
 
 ## 1. What we are searching over
 
@@ -648,7 +653,8 @@ from the kernel (several cells per thread, wide loads, no division per cell, bit
 states), not from more parallel runs. At ~100 Gcell/s, a 64², 1000-step run costs ~40 µs of GPU
 time: ~25 000 runs/s, ~10⁸ runs/hour, before metrics.
 
-Still to do in phase 1: thumbnails; the walk through the reference set.
+Still to do in phase 1: the walk through the reference set. Thumbnails are dropped (decision 18).
+Storage of results at scale moves to `vibes/000002_scan-data-storage.md`.
 
 ## Open questions
 
