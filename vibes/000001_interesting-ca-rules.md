@@ -2,7 +2,7 @@
 
 - Created: 2026-12-05
 - Updated: 2026-12-06 (iterations, performance, strategic plan; GPU-only metrics;
-  answers to open questions, code organization)
+  answers to open questions, code organization); 2026-12-07 (progress of phase 1)
 - Kind: brainstorm (open)
 - Scope: 2D automata as currently implemented by the `cell2d` node: rectangular
   grid on a torus, a small number of states (2–10).
@@ -582,6 +582,37 @@ Other points:
   see what it does, e.g. thickening lines in line art. A different problem setting from ours,
   but practically interesting.
 - **Wider rule families** (full neighborhood tables), see decision 1 and §5.
+
+## Progress
+
+**2026-12-07, phase 1 started.** Done:
+
+- `ca` library: `SumRule` with states as `uint8_t` (`NoChange` = 255), `step()` on torus and
+  rectangle, `counter_random()` and `InitSpec` (random cells with integer weights in the whole
+  field, a disk or a square; outer state elsewhere), rule codes (Life = `2n:00-100000`),
+  `run()` with streaming metrics, `Record` of named columns written as JSON.
+- Metrics: `activity`, `state_entropy`, `global_cycle` (frame hash, periods up to 64),
+  `periods` (per-cell periods, activity at lags 1..8, `best_lag`, `filtered_activity`),
+  `context_entropy` (scales 1, 2, 4, sampled at the last frame of each time bin).
+- The `cell2d` node steps `min_state = 0` rules with `ca::step`; rules with `min_state != 0` keep
+  the original code (decision 7).
+- `ca_gold_pan scan`: YAML config → `runs.jsonl`, deterministic for any thread count;
+  `ca_gold_pan/configs/example_rules.yaml` scans all example rules.
+
+Findings:
+
+- **Most fillers need the inverted pixel**: a single 0 in a field of 1s (as in
+  `fractal_fireworks.gc`). From a single 1 on 0s they stay frozen. The suite needs both.
+- **Baseline throughput** (CPU, 32 threads, 64² and 128² fields, 1000 steps, all metrics above):
+  about 440 runs/s, i.e. 4.5·10⁹ cell updates/s; with only the basic metrics about 600 runs/s.
+  `periods` costs about 37%; `context_entropy` is negligible because it's sampled.
+- First look at `context_entropy` on the examples: trivial frozen runs give 0, frozen noise
+  about 1 at all scales, fillers grown from a pixel 0.35–0.82 at scale 1, dropping at coarse
+  scales.
+
+Still to do in phase 1: Euler number, spatial correlation, temporal mutual information, damage
+spreading, growth, shift matching; thumbnails; the data repository; the walk through the
+reference set.
 
 ## Open questions
 
