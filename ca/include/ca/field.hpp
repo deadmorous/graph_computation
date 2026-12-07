@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "ca/host_device.hpp"
+
 #include <cstddef>
 #include <cstdint>
 
@@ -36,7 +38,7 @@ struct Size final
 
     auto operator==(const Size&) const noexcept -> bool = default;
 
-    auto cell_count() const noexcept -> size_t
+    CA_HOST_DEVICE auto cell_count() const noexcept -> size_t
     { return size_t{width} * height; }
 };
 

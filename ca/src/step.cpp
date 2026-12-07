@@ -8,6 +8,8 @@
 
 #include "ca/step.hpp"
 
+#include "ca/cell/step.hpp"
+
 #include <algorithm>
 #include <format>
 #include <stdexcept>
@@ -55,13 +57,8 @@ auto step_torus(
 
         auto cell = [&](size_t xl, size_t x, size_t xr)
         {
-            int sum =
-                p[xl] + p[x] + p[xr] +
-                c[xl] +        c[xr] +
-                n[xl] + n[x] + n[xr];
-            if constexpr (CountSelf)
-                sum += c[x];
-            d[x] = map(c[x], sum);
+            d[x] = map(
+                c[x], cell::neighborhood_sum<CountSelf>(p, c, n, xl, x, xr));
         };
 
         cell(w-1, 0, 1 % w);

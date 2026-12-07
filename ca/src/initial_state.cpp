@@ -8,9 +8,6 @@
 
 #include "ca/initial_state.hpp"
 
-#include "ca/rng.hpp"
-
-#include <cstdlib>
 #include <format>
 #include <limits>
 #include <stdexcept>
@@ -40,6 +37,21 @@ auto validate(const InitSpec& spec, uint8_t state_count) -> void
             int{spec.outer_state}, int{state_count}));
 }
 
+auto init_params(const InitSpec& spec) -> cell::InitParams
+{
+    auto total = uint32_t{};
+    for (auto w : spec.weights)
+        total += w;
+    return {
+        .region = spec.region,
+        .radius = spec.radius,
+        .outer_state = spec.outer_state,
+        .weights = spec.weights.data(),
+        .weight_count = static_cast<uint32_t>(spec.weights.size()),
+        .weight_total = total
+    };
+}
+
 auto generate_initial_state(
     std::span<State> field,
     Size size,
@@ -55,48 +67,11 @@ auto generate_initial_state(
     // random states, outer_state the rest.
     validate(spec, 255);
 
-    auto total = uint32_t{};
-    for (auto w : spec.weights)
-        total += w;
-
-    auto random_state = [&](uint64_t index) -> State
-    {
-        auto u = uniform_below(
-            counter_random(seed, RngStream::InitialState, index), total);
-        auto state = State{};
-        for (auto w : spec.weights)
-        {
-            if (u < w)
-                break;
-            u -= w;
-            ++state;
-        }
-        return state;
-    };
-
-    auto in_region = [&](long dx, long dy)
-    {
-        auto r = static_cast<long>(spec.radius);
-        switch (spec.region)
-        {
-            case InitRegion::Whole:
-                return true;
-            case InitRegion::Disk:
-                return dx*dx + dy*dy <= r*r;
-            case InitRegion::Square:
-                return std::labs(dx) <= r && std::labs(dy) <= r;
-        }
-        return false;
-    };
-
-    auto xc = static_cast<long>(size.width / 2);
-    auto yc = static_cast<long>(size.height / 2);
-    auto index = uint64_t{};
+    auto params = init_params(spec);
+    auto index = size_t{};
     for (uint32_t y=0; y<size.height; ++y)
-        for (uint32_t x=0; x<size.width; ++x, ++index)
-            field[index] = in_region(x - xc, y - yc)
-                ? random_state(index)
-                : spec.outer_state;
+        for (uint32_t x=0; x<size.width; ++x)
+            field[index++] = cell::initial_state(params, seed, size, x, y);
 }
 
 } // namespace ca

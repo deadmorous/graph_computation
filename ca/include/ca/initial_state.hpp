@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "ca/cell/init.hpp"
 #include "ca/field.hpp"
 
 #include <cstdint>
@@ -16,21 +17,6 @@
 
 
 namespace ca {
-
-/// Where the random cells of an initial state are.
-enum class InitRegion : uint8_t
-{
-    /// The whole field.
-    Whole,
-
-    /// Cells with `dx² + dy² <= radius²`, where `(dx, dy)` is the offset
-    /// from the center cell `(width/2, height/2)`.
-    Disk,
-
-    /// Cells with `|dx| <= radius` and `|dy| <= radius`, i.e. a square of side
-    /// `2*radius + 1` around the center cell.
-    Square
-};
 
 /// Description of an initial state. Cells in the region get random states
 /// drawn with the given weights, cells outside get `outer_state`.
@@ -65,6 +51,10 @@ auto validate(const InitSpec& spec, uint8_t state_count) -> void;
 /// Random cells depend only on `seed` and the cell index, using
 /// `RngStream::InitialState`; so the same arguments give the same field on
 /// any platform, and a cell's state doesn't depend on the field's other cells.
+/// The plain form of `spec` for `ca::cell::initial_state()`; points into
+/// `spec.weights`. `spec` must be valid.
+auto init_params(const InitSpec& spec) -> cell::InitParams;
+
 auto generate_initial_state(
     std::span<State> field,
     Size size,
