@@ -21,8 +21,20 @@ cmake --build build/release -j$(nproc)
 
 On systems where `qmake` already refers to Qt 6, `QT_SELECT` can be omitted.
 
+With the CUDA backend of the `ca` library (`ca_cuda`). CUDA 12.6 supports host GCC up to 13, so name an older host compiler if the default GCC is newer; the rest is still built with the default compiler:
+```bash
+cmake -S . -B build/cuda -DCMAKE_BUILD_TYPE=Release \
+      -DGRAPH_COMPUTATION_BUILD_CUDA=ON \
+      -DCMAKE_CUDA_COMPILER=/usr/local/cuda-12.6/bin/nvcc \
+      -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-13
+cmake --build build/cuda -j$(nproc)
+./build/cuda/ca_cuda/test/ca_cuda-test       # GPU vs. CPU, bit for bit
+./build/cuda/ca_cuda/bench/ca_cuda-bench     # GPU vs. CPU throughput
+```
+
 Key CMake options:
 - `GRAPH_COMPUTATION_BUILD_VISUAL` (OFF) — build `gc_visual` Qt GUI and `plot_visual`
+- `GRAPH_COMPUTATION_BUILD_CUDA` (OFF) — build `ca_cuda`, the CUDA backend of `ca` (architectures default to `native`)
 - `GRAPH_COMPUTATION_SANITIZE_ADDRESS` (OFF) — enables `-fsanitize=address`
 - `GRAPH_COMPUTATION_LOG_ENGINE` — `GC_LOG_QUILL` (default) or `GC_LOG_NONE`
 
@@ -90,7 +102,8 @@ Types formerly in `gc::` / `common::` namespaces are now provided by the **mpk_m
 | `gc_types/` | Domain types: `Color`, `Image<Pixel>`, `IndexedPalette`, `LiveTimeSeries` |
 | `gc_visual/` | Qt6 GUI: `MainWindow`, `ComputationThread`, `GraphBroker`, layout parser, parameter editors, output visualizers, video recording |
 | `plot_visual/` | Time-series charts: painter backend and OpenGL 3.3 backend with incremental GPU upload |
-| `ca/` | Standalone cellular automaton library (no `gc`, Qt or `mpk::mix` dependencies): sum-based rules, stepping, deterministic initial states (counter-based RNG), runs with streaming metrics (`ca::metrics`) producing records of named columns; reference CPU code for the `ca_gold_pan` research (see `vibes/000001_interesting-ca-rules.md`) |
+| `ca/` | Standalone cellular automaton library (no `gc`, Qt or `mpk::mix` dependencies): sum-based rules, stepping, deterministic initial states (counter-based RNG), runs with streaming metrics (`ca::metrics`) producing records of named columns; per-cell code shared with `ca_cuda` in `ca/cell/` (`CA_HOST_DEVICE`); reference CPU code for the `ca_gold_pan` research (see `vibes/000001_interesting-ca-rules.md`) |
+| `ca_cuda/` | Optional CUDA backend of `ca`: whole batches of runs on the GPU, one thread block per run, using the shared per-cell functions in `ca/include/ca/cell/` (currently a spike: torus, activity metric only) |
 | `ca_gold_pan/` | Research tools on top of `ca` and `gc*`: the `ca_gold_pan` scan tool (YAML scan config → JSONL records per run); see `ca_gold_pan/README.md` |
 | `sieve/` | Image metrics nodes (`i8_image_metrics`) |
 | `agc_rt/`, `agc_app/`, `agc_app_rt/`, `agc_perf/` | Experimental activation graph (JIT code-gen path) |
