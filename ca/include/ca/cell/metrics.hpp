@@ -144,4 +144,22 @@ CA_HOST_DEVICE constexpr auto block_majority(State a, State b, State c, State d)
     return best;
 }
 
+// ---- Euler number
+
+/// The bit-quad class of a 2x2 block (top-left a, top-right b, bottom-left c,
+/// bottom-right d) for the mask of cells in state `s`: 1 or 3 if that many
+/// cells are in `s`, 2 if two diagonal cells are, 0 otherwise. Gray's
+/// formula gives the Euler number of the mask with 8-connectivity from the
+/// numbers of quads in these classes: (n1 - n3 - 2*n2) / 4.
+CA_HOST_DEVICE constexpr auto quad_class(State a, State b, State c, State d, State s) noexcept
+    -> uint32_t
+{
+    auto n = (a == s) + (b == s) + (c == s) + (d == s);
+    if (n == 1 || n == 3)
+        return static_cast<uint32_t>(n);
+    if (n == 2 && (a == s) == (d == s))
+        return 2;
+    return 0;
+}
+
 } // namespace ca::cell

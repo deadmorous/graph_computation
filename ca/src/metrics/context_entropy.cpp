@@ -149,10 +149,9 @@ auto ContextEntropy::start(const RunInfo& info, std::span<const State>) -> void
 auto ContextEntropy::step(
     uint32_t t, std::span<const State>, std::span<const State> cur) -> void
 {
-    // Sample the last frame of each time bin.
-    auto bin = info_.time_bin(t);
-    if (t != info_.step_count && info_.time_bin(t + 1) == bin)
+    if (!info_.is_sample(t))
         return;
+    auto bin = info_.time_bin(t);
 
     auto k = info_.state_count;
     auto field = cur;

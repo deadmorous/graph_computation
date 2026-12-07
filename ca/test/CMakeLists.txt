@@ -14,6 +14,7 @@ add_executable(
     test_rng.cpp
     test_rule_code.cpp
     test_run.cpp
+    test_spatial.cpp
     test_step.cpp
     test_sum_rule.cpp)
 

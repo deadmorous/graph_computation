@@ -10,6 +10,7 @@
 
 #include "ca/field.hpp"
 #include "ca/record.hpp"
+#include "ca/sum_rule.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -33,9 +34,20 @@ struct RunInfo final
     /// length; time series in records have one value per bin.
     uint32_t time_bins{16};
 
+    /// The run's rule, topology and seed, for metrics that make runs of
+    /// their own (e.g. damage spreading). May be null for other metrics.
+    const SumRule* rule{};
+    Topology topology{Topology::Torus};
+    uint64_t seed{};
+
     /// The bin of step `t`, 1 <= t <= step_count.
     auto time_bin(uint32_t t) const noexcept -> uint32_t
     { return static_cast<uint32_t>(uint64_t{t - 1} * time_bins / step_count); }
+
+    /// Whether step `t` is the last step of its time bin. Sampled metrics
+    /// measure these frames only, one per time bin.
+    auto is_sample(uint32_t t) const noexcept -> bool
+    { return t == step_count || time_bin(t + 1) != time_bin(t); }
 };
 
 /// A streaming metric: sees every frame once, in order, and keeps only

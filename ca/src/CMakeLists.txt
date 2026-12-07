@@ -8,6 +8,7 @@ add_library(ca-lib STATIC
     metrics/context_entropy.cpp
     metrics/metric.cpp
     metrics/periods.cpp
+    metrics/spatial.cpp
     record.cpp
     rule_code.cpp
     run.cpp

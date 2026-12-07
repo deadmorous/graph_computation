@@ -37,7 +37,10 @@ auto run(
         .size = spec.size,
         .state_count = spec.rule.state_count,
         .step_count = spec.steps,
-        .time_bins = spec.time_bins
+        .time_bins = spec.time_bins,
+        .rule = &spec.rule,
+        .topology = spec.topology,
+        .seed = spec.seed
     };
 
     for (const auto& m : metrics)
