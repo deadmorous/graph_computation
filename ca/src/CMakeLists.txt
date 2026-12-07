@@ -4,6 +4,10 @@ project(ca-lib LANGUAGES CXX)
 
 add_library(ca-lib STATIC
     initial_state.cpp
+    metrics/basic.cpp
+    metrics/metric.cpp
+    record.cpp
+    run.cpp
     step.cpp
     sum_rule.cpp)
 

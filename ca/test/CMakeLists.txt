@@ -7,7 +7,9 @@ enable_testing()
 add_executable(
     ca-test
     test_initial_state.cpp
+    test_record.cpp
     test_rng.cpp
+    test_run.cpp
     test_step.cpp
     test_sum_rule.cpp)
 
