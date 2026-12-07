@@ -12,6 +12,7 @@
 #include "ca/metrics/context_entropy.hpp"
 #include "ca/metrics/periods.hpp"
 #include "ca/metrics/spatial.hpp"
+#include "ca/metrics/temporal.hpp"
 
 #include <format>
 #include <stdexcept>
@@ -38,7 +39,9 @@ constexpr Entry registry[] = {
     { "periods", make<Periods> },
     { "context_entropy", make<ContextEntropy> },
     { "spatial_corr", make<SpatialCorrelation> },
-    { "euler", make<Euler> }
+    { "euler", make<Euler> },
+    { "temporal_mi", make<TemporalMutualInformation> },
+    { "shift_matching", make<ShiftMatching> }
 };
 
 } // anonymous namespace

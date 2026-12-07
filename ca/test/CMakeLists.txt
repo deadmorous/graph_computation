@@ -16,6 +16,7 @@ add_executable(
     test_run.cpp
     test_spatial.cpp
     test_step.cpp
+    test_temporal.cpp
     test_sum_rule.cpp)
 
 target_link_libraries(

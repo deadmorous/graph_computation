@@ -9,6 +9,7 @@ add_library(ca-lib STATIC
     metrics/metric.cpp
     metrics/periods.cpp
     metrics/spatial.cpp
+    metrics/temporal.cpp
     record.cpp
     rule_code.cpp
     run.cpp
