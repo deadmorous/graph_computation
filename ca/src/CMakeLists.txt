@@ -5,6 +5,7 @@ project(ca-lib LANGUAGES CXX)
 add_library(ca-lib STATIC
     initial_state.cpp
     metrics/basic.cpp
+    metrics/context_entropy.cpp
     metrics/metric.cpp
     metrics/periods.cpp
     record.cpp

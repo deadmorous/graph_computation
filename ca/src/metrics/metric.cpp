@@ -9,6 +9,7 @@
 #include "ca/metrics/metric.hpp"
 
 #include "ca/metrics/basic.hpp"
+#include "ca/metrics/context_entropy.hpp"
 #include "ca/metrics/periods.hpp"
 
 #include <format>
@@ -33,7 +34,8 @@ constexpr Entry registry[] = {
     { "activity", make<Activity> },
     { "state_entropy", make<StateEntropy> },
     { "global_cycle", make<GlobalCycle> },
-    { "periods", make<Periods> }
+    { "periods", make<Periods> },
+    { "context_entropy", make<ContextEntropy> }
 };
 
 } // anonymous namespace
