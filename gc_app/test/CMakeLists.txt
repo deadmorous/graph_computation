@@ -8,7 +8,8 @@ add_executable(
     gc-app-test
     main.cpp
     test_gc_app_nodes.cpp
-    test_gc_parse_graph.cpp)
+    test_gc_parse_graph.cpp
+    test_cell2d_rules.cpp)
 
 target_link_libraries(
     gc-app-test

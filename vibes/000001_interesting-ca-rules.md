@@ -31,8 +31,14 @@ that. We only move to the implementation plan once the first three have settled.
 7. **`min_state`:** it's a leftover. Any rule set with `min_state != 0` has an equivalent rule
    set with `min_state = 0` and identical dynamics. The search always uses `min_state = 0`.
    It **stays in the existing code** but is excluded from our experiments. New code (the CA
-   library, the GPU backend) does not support it at all. A converter from rules with
-   `min_state != 0` to equivalent rules with `min_state = 0` is wanted, but is not a top priority.
+   library, the GPU backend) does not support it at all. The converter from rules with
+   `min_state != 0` to equivalent rules with `min_state = 0` exists: `gc_app::to_ca_rule()`. The
+   `ca` library stores states as `uint8_t` (`NoChange` = 255), so 255-state rules, which fit into
+   `int8_t` only with `min_state = -127`, convert too. The `cell2d` node still steps rules with
+   `min_state != 0` with its original code: it sums cells as signed numbers and tolerates cells
+   below `min_state`, which some examples rely on (`cell2d_gen_img.gc`: 256-color PNG offset by
+   -127, where the background becomes -128). Rules with `min_state = 0` go through the `ca`
+   library.
 8. **Metrics run where the simulation runs.** A run, including every metric, executes entirely
    on the GPU, with no host transfers or synchronization during the run ("case A"). Downloading
    the state at every step for metrics on the CPU ("case B") would make the GPU pointless, so
@@ -522,7 +528,7 @@ form is not added, even on the CPU.
 - Atlases for 3–10 states, per initial-condition kind.
 
 **Phase 6 and later.** More iterations of the review loop; a learned classifier; AI-assisted
-labeling; new rule families; the `min_state` converter (whenever convenient).
+labeling; new rule families.
 
 Phases 1–2 can overlap: the review loop is useful as soon as the first metrics exist.
 

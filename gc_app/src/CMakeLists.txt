@@ -7,6 +7,7 @@ project(gc_app-lib LANGUAGES CXX)
 add_library(gc_app-lib STATIC
     computation_node_registry.cpp
     nodes/cell_aut/cell2d.cpp
+    nodes/cell_aut/cell2d_min_state.cpp
     nodes/cell_aut/gen_cmap_reader.cpp
     nodes/cell_aut/gen_rule_reader.cpp
     nodes/cell_aut/generate_cmap.cpp
@@ -28,7 +29,8 @@ add_library(gc_app-lib STATIC
     nodes/visual/image_loader.cpp
     nodes/visual/rect_view.cpp
     nodes/visual/spiral_view.cpp
-    type_registry.cpp)
+    type_registry.cpp
+    types/cell2d_rules.cpp)
 
 add_library(gc_app::lib ALIAS gc_app-lib)
 
@@ -47,6 +49,7 @@ endif()
 
 target_link_libraries(gc_app-lib
     PUBLIC
+        ca::lib
         gc::lib
         gc_types::lib
 

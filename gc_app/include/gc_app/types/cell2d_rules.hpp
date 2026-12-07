@@ -10,6 +10,9 @@
 
 #pragma once
 
+#include "ca/field.hpp"
+#include "ca/sum_rule.hpp"
+
 #include "mpk/mix/struct_type_macro.hpp"
 
 #include <cstdint>
@@ -33,5 +36,21 @@ struct Cell2dRules final
 MPKMIX_STRUCT_TYPE(
     Cell2dRules,
     state_count, min_state, tor, count_self, map9, map6, map4);
+
+/// Converts rules into an equivalent `ca::SumRule`. The `ca` library has no
+/// `min_state`: its states are `0 .. state_count-1`. A field evolves under
+/// `rules` exactly as the field with states shifted by `-rules.min_state`
+/// evolves under the result, shifted back.
+///
+/// Map indices are neighborhood sums offset by `min_state` times the
+/// neighborhood size (9, 6 or 4), and map values are states, so both are
+/// shifted. Throws `std::invalid_argument` if a map value is neither a valid
+/// state nor `NoChange`, or if a map entry reachable after the shift is missing
+/// in the original map (the original rules would fail with an out-of-range sum
+/// on such a neighborhood). Maps not used by the topology (`map6` and `map4`
+/// on a torus) are left empty.
+auto to_ca_rule(const Cell2dRules& rules) -> ca::SumRule;
+
+auto ca_topology(const Cell2dRules& rules) -> ca::Topology;
 
 } // namespace gc_app
