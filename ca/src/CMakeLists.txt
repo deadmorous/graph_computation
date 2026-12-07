@@ -6,6 +6,8 @@ add_library(ca-lib STATIC
     initial_state.cpp
     metrics/basic.cpp
     metrics/context_entropy.cpp
+    metrics/damage.cpp
+    metrics/growth.cpp
     metrics/metric.cpp
     metrics/periods.cpp
     metrics/spatial.cpp

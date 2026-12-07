@@ -10,6 +10,8 @@
 
 #include "ca/metrics/basic.hpp"
 #include "ca/metrics/context_entropy.hpp"
+#include "ca/metrics/damage.hpp"
+#include "ca/metrics/growth.hpp"
 #include "ca/metrics/periods.hpp"
 #include "ca/metrics/spatial.hpp"
 #include "ca/metrics/temporal.hpp"
@@ -41,7 +43,9 @@ constexpr Entry registry[] = {
     { "spatial_corr", make<SpatialCorrelation> },
     { "euler", make<Euler> },
     { "temporal_mi", make<TemporalMutualInformation> },
-    { "shift_matching", make<ShiftMatching> }
+    { "shift_matching", make<ShiftMatching> },
+    { "damage", make<DamageSpreading> },
+    { "growth", make<Growth> }
 };
 
 } // anonymous namespace

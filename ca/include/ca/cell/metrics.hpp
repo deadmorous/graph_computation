@@ -144,6 +144,39 @@ CA_HOST_DEVICE constexpr auto block_majority(State a, State b, State c, State d)
     return best;
 }
 
+// ---- Damage spreading
+
+/// The `j`-th perturbation of the twin run in damage spreading: the cell
+/// index, and the offset (1 .. state_count-1) added to its state modulo
+/// state_count. Cells may repeat; each perturbation is applied in order.
+struct Damage final
+{
+    uint64_t index;
+    uint32_t offset;
+};
+
+CA_HOST_DEVICE constexpr auto damage(
+    uint64_t seed, uint32_t j, uint64_t cell_count, uint32_t state_count) noexcept
+    -> Damage
+{
+    auto bits = counter_random(seed, RngStream::Damage, 2 * uint64_t{j});
+    // cell_count may exceed 32 bits in principle; use the high bits.
+    auto index = static_cast<uint64_t>(
+        (static_cast<unsigned __int128>(bits) * cell_count) >> 64);
+    auto offset = 1 + uniform_below(
+        counter_random(seed, RngStream::Damage, 2 * uint64_t{j} + 1),
+        state_count - 1);
+    return {index, offset};
+}
+
+/// Number of perturbed cells: one per 256 cells, at least one.
+CA_HOST_DEVICE constexpr auto damage_count(uint64_t cell_count) noexcept -> uint32_t
+{
+    auto n = cell_count / 256;
+    return n == 0 ? 1 : static_cast<uint32_t>(n);
+}
+
+
 // ---- Euler number
 
 /// The bit-quad class of a 2x2 block (top-left a, top-right b, bottom-left c,
