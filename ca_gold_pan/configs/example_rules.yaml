@@ -1,0 +1,26 @@
+# All rules from examples/cell_aut/rules, from a small initial-condition suite.
+# A smoke test of the scan tool and a first look at the metrics on known rules:
+#   ca_gold_pan scan ca_gold_pan/configs/example_rules.yaml -o <output_dir>
+name: example-rules
+rules:
+  - dir: ../../examples/cell_aut/rules
+initial_conditions:
+  - name: fill-uniform
+    weights: uniform
+  - name: fill-sparse
+    weights: [9, 1]
+  - name: pixel-1
+    region: square
+    radius: 0
+    weights: [0, 1]
+  - name: patch-5
+    region: square
+    radius: 2
+    weights: uniform
+  - name: disk-16
+    region: disk
+    radius: 16
+    weights: uniform
+sizes: [64, 128]
+seeds: {count: 3}
+steps: 1000

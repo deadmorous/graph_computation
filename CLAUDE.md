@@ -36,6 +36,7 @@ ctest --test-dir build
 ./build/gc/test/gc-lib-test
 ./build/gc_app/test/gc_app-lib-test
 ./build/ca/test/ca-test
+./build/ca_gold_pan/test/ca_gold_pan-test
 ```
 
 ## Run
@@ -90,6 +91,7 @@ Types formerly in `gc::` / `common::` namespaces are now provided by the **mpk_m
 | `gc_visual/` | Qt6 GUI: `MainWindow`, `ComputationThread`, `GraphBroker`, layout parser, parameter editors, output visualizers, video recording |
 | `plot_visual/` | Time-series charts: painter backend and OpenGL 3.3 backend with incremental GPU upload |
 | `ca/` | Standalone cellular automaton library (no `gc`, Qt or `mpk::mix` dependencies): sum-based rules, stepping, deterministic initial states (counter-based RNG), runs with streaming metrics (`ca::metrics`) producing records of named columns; reference CPU code for the `ca_gold_pan` research (see `vibes/000001_interesting-ca-rules.md`) |
+| `ca_gold_pan/` | Research tools on top of `ca` and `gc*`: the `ca_gold_pan` scan tool (YAML scan config → JSONL records per run); see `ca_gold_pan/README.md` |
 | `sieve/` | Image metrics nodes (`i8_image_metrics`) |
 | `agc_rt/`, `agc_app/`, `agc_app_rt/`, `agc_perf/` | Experimental activation graph (JIT code-gen path) |
 | `3p/` | Git submodules: googletest, benchmark, magic_enum, quill, yaml-cpp |
