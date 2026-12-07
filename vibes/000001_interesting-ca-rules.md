@@ -625,10 +625,30 @@ Findings:
   Bit-identical to the CPU on 300 random runs. The naive kernel does 70–100 Gcell/s on the
   RTX 4070 Laptop GPU, 8–12× the CPU on 32 threads.
 
-Still to do in phase 1: Euler number, spatial correlation, temporal mutual information, damage
-spreading, growth, shift matching (all in counters form); thumbnails; the data repository; the
-walk through the reference set. Phase 4 then ports the remaining metrics to the kernel and puts
-both backends behind the batch evaluator interface.
+**2026-12-07, phase 1 metrics complete.**
+
+- New metrics, all as counters + `finalize()`, per-cell parts in `ca/cell/` (device-compilable):
+  `spatial_corr` (offsets 1–16, rescaled against independent cells), `euler` (bit-quads, Euler
+  numbers per state and of the objects on the dominant background), `temporal_mi` (lags 1, 2, 4,
+  8), `shift_matching` (lags 1, 2, 4, 8, shifts up to ±2; a Life glider gives 1 at lag 4, shift
+  (1, 1)), `damage` (twin run with one perturbed cell per 256), `growth` (occupied fraction,
+  extent, radius of gyration). Spatial and temporal metrics are sampled at the last frame of each
+  time bin.
+- With all 11 metrics the CPU makes about 240 runs/s on the example scan (64² and 128², 1000
+  steps, 32 threads); damage spreading alone doubles the cost. Records are about 4 KB per run.
+- The data repository `ca_gold_pan_data` lives next to this one (`~/my/ca_gold_pan_data`), with
+  the first trial scan of the example rules.
+- Which metrics we really need is a research question for the big iterations; the set above is
+  a starting point, not a decision.
+
+**Throughput and parallelism.** The CUDA spike's 8–12× is whole GPU vs. whole CPU: the GPU ran
+4096 runs at once (one block per run), the CPU ran its share on all 32 threads. A single run is
+not faster on the GPU, since it occupies one block on one of the 36 SMs. Further GPU gains come
+from the kernel (several cells per thread, wide loads, no division per cell, bit-packing for 2
+states), not from more parallel runs. At ~100 Gcell/s, a 64², 1000-step run costs ~40 µs of GPU
+time: ~25 000 runs/s, ~10⁸ runs/hour, before metrics.
+
+Still to do in phase 1: thumbnails; the walk through the reference set.
 
 ## Open questions
 

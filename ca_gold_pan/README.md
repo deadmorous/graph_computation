@@ -28,5 +28,6 @@ Output directory:
 Results are deterministic: the same configuration and code version give the same
 `runs.jsonl`, whatever the number of threads.
 
-Scan configurations and results belong in the separate data repository, `ca_gold_pan_data`.
-`configs/` here only holds examples and smoke tests.
+Scan configurations and results belong in the separate data repository, `ca_gold_pan_data`,
+checked out next to this one (`../ca_gold_pan_data`). `configs/` here only holds examples and
+smoke tests.
