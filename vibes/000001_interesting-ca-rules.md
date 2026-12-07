@@ -610,9 +610,25 @@ Findings:
   about 1 at all scales, fillers grown from a pixel 0.35–0.82 at scale 1, dropping at coarse
   scales.
 
+**2026-12-07, GPU path settled early** (after review of the `step` interface):
+
+- The GPU boundary is the batch of runs, not `ca::step`: `ca::step()` and `ca::run()` are the CPU
+  reference and the adapter for the `cell2d` node. The CUDA backend runs whole runs on the device.
+- Shared code is per cell: `CA_HOST_DEVICE` functions in `ca/include/ca/cell/` (neighborhood sum,
+  initial state, frame hash terms, cycle detector, repeat counts, context bins, block majority).
+- Each metric is a plain **counters** struct plus a host-only `finalize(counters) → Record`. Both
+  backends fill counters; the GPU downloads them and calls the same `finalize()`. Context
+  entropy sums fixed-point `c·log₂c` (`clogc()`, scale 2²⁴), so the sums are exact and
+  order-independent. New metrics are written in this form from the start.
+- **CUDA spike** (`ca_cuda`, option `GRAPH_COMPUTATION_BUILD_CUDA`): one thread block per run,
+  field in shared memory (up to about 220² cells), init + steps + activity counters on the device.
+  Bit-identical to the CPU on 300 random runs. The naive kernel does 70–100 Gcell/s on the
+  RTX 4070 Laptop GPU, 8–12× the CPU on 32 threads.
+
 Still to do in phase 1: Euler number, spatial correlation, temporal mutual information, damage
-spreading, growth, shift matching; thumbnails; the data repository; the walk through the
-reference set.
+spreading, growth, shift matching (all in counters form); thumbnails; the data repository; the
+walk through the reference set. Phase 4 then ports the remaining metrics to the kernel and puts
+both backends behind the batch evaluator interface.
 
 ## Open questions
 
