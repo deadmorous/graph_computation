@@ -7,6 +7,7 @@ add_library(ca-lib STATIC
     metrics/basic.cpp
     metrics/metric.cpp
     record.cpp
+    rule_code.cpp
     run.cpp
     step.cpp
     sum_rule.cpp)
