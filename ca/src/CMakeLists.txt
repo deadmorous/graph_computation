@@ -6,6 +6,7 @@ add_library(ca-lib STATIC
     initial_state.cpp
     metrics/basic.cpp
     metrics/metric.cpp
+    metrics/periods.cpp
     record.cpp
     rule_code.cpp
     run.cpp

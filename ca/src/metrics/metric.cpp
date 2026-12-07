@@ -9,6 +9,7 @@
 #include "ca/metrics/metric.hpp"
 
 #include "ca/metrics/basic.hpp"
+#include "ca/metrics/periods.hpp"
 
 #include <format>
 #include <stdexcept>
@@ -31,7 +32,8 @@ auto make() -> MetricPtr
 constexpr Entry registry[] = {
     { "activity", make<Activity> },
     { "state_entropy", make<StateEntropy> },
-    { "global_cycle", make<GlobalCycle> }
+    { "global_cycle", make<GlobalCycle> },
+    { "periods", make<Periods> }
 };
 
 } // anonymous namespace
