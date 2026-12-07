@@ -70,6 +70,9 @@ auto rtrim(std::string& s) -> void
     s.erase(pos+1);
 }
 
+} // anonymous namespace
+
+
 auto read_rules(const std::string& path) -> Cell2dRules
 {
     auto f = std::fstream( path.c_str() );
@@ -124,8 +127,6 @@ auto read_rules(const std::string& path) -> Cell2dRules
 
     return rules;
 }
-
-} // anonymous namespace
 
 class RuleReader final :
     public gc::ComputationNode
