@@ -8,8 +8,6 @@
 
 #include "ca/metrics/basic.hpp"
 
-#include "ca/rng.hpp"
-
 #include <algorithm>
 #include <cmath>
 
@@ -49,12 +47,31 @@ auto add_histogram(std::span<uint64_t> histogram, std::span<const State> frame)
 
 // ---- Activity
 
+auto finalize(const ActivityCounters& c, const RunInfo& info, Record& record) -> void
+{
+    auto cells = static_cast<double>(info.size.cell_count());
+    auto series = std::vector<double>(info.time_bins);
+    auto total = uint64_t{};
+    for (size_t i=0; i<series.size(); ++i)
+    {
+        series[i] = static_cast<double>(c.changed[i]) /
+                    (cells * static_cast<double>(c.steps[i]));
+        total += c.changed[i];
+    }
+    record.set("activity", std::move(series));
+    record.set("activity_mean",
+               static_cast<double>(total) / (cells * info.step_count));
+    record.set("activity_last", static_cast<double>(c.last_changed) / cells);
+}
+
 auto Activity::start(const RunInfo& info, std::span<const State>) -> void
 {
     info_ = info;
-    changed_.assign(info.time_bins, 0);
-    steps_.assign(info.time_bins, 0);
-    last_changed_ = 0;
+    counters_ = {
+        .changed = std::vector<uint64_t>(info.time_bins, 0),
+        .steps = std::vector<uint64_t>(info.time_bins, 0),
+        .last_changed = 0
+    };
 }
 
 auto Activity::step(
@@ -64,35 +81,41 @@ auto Activity::step(
     for (size_t i=0; i<cur.size(); ++i)
         changed += prev[i] != cur[i];
     auto bin = info_.time_bin(t);
-    changed_[bin] += changed;
-    ++steps_[bin];
-    last_changed_ = changed;
+    counters_.changed[bin] += changed;
+    ++counters_.steps[bin];
+    counters_.last_changed = changed;
 }
 
 auto Activity::finish(Record& record) const -> void
-{
-    auto cells = static_cast<double>(info_.size.cell_count());
-    auto series = std::vector<double>(info_.time_bins);
-    auto total = uint64_t{};
-    for (size_t i=0; i<series.size(); ++i)
-    {
-        series[i] = static_cast<double>(changed_[i]) / (cells * steps_[i]);
-        total += changed_[i];
-    }
-    record.set("activity", std::move(series));
-    record.set("activity_mean",
-               static_cast<double>(total) / (cells * info_.step_count));
-    record.set("activity_last", static_cast<double>(last_changed_) / cells);
-}
+{ finalize(counters_, info_, record); }
 
 
 // ---- StateEntropy
 
+auto finalize(const StateEntropyCounters& c, const RunInfo& info, Record& record)
+    -> void
+{
+    auto k = size_t{info.state_count};
+    auto series = std::vector<double>(info.time_bins);
+    for (size_t i=0; i<series.size(); ++i)
+        series[i] = normalized_entropy(
+            std::span{c.bin_histograms}.subspan(i * k, k));
+    record.set("state_entropy", std::move(series));
+    record.set("state_entropy_final", normalized_entropy(c.final_histogram));
+    record.set(
+        "dominant_state_frac_final",
+        static_cast<double>(std::ranges::max(c.final_histogram)) /
+            static_cast<double>(info.size.cell_count()));
+}
+
 auto StateEntropy::start(const RunInfo& info, std::span<const State>) -> void
 {
     info_ = info;
-    bin_histograms_.assign(size_t{info.time_bins} * info.state_count, 0);
-    last_histogram_.assign(info.state_count, 0);
+    counters_ = {
+        .bin_histograms =
+            std::vector<uint64_t>(size_t{info.time_bins} * info.state_count, 0),
+        .final_histogram = std::vector<uint64_t>(info.state_count, 0)
+    };
 }
 
 auto StateEntropy::step(
@@ -100,26 +123,13 @@ auto StateEntropy::step(
 {
     auto k = size_t{info_.state_count};
     auto bin = info_.time_bin(t);
-    add_histogram(
-        std::span{bin_histograms_}.subspan(bin * k, k), cur);
+    add_histogram(std::span{counters_.bin_histograms}.subspan(bin * k, k), cur);
     if (t == info_.step_count)
-        add_histogram(last_histogram_, cur);
+        add_histogram(counters_.final_histogram, cur);
 }
 
 auto StateEntropy::finish(Record& record) const -> void
-{
-    auto k = size_t{info_.state_count};
-    auto series = std::vector<double>(info_.time_bins);
-    for (size_t i=0; i<series.size(); ++i)
-        series[i] = normalized_entropy(
-            std::span{bin_histograms_}.subspan(i * k, k));
-    record.set("state_entropy", std::move(series));
-    record.set("state_entropy_final", normalized_entropy(last_histogram_));
-    record.set(
-        "dominant_state_frac_final",
-        static_cast<double>(std::ranges::max(last_histogram_)) /
-            static_cast<double>(info_.size.cell_count()));
-}
+{ finalize(counters_, info_, record); }
 
 
 // ---- GlobalCycle
@@ -128,41 +138,30 @@ auto frame_hash(std::span<const State> frame) noexcept -> uint64_t
 {
     auto h = uint64_t{};
     for (size_t i=0; i<frame.size(); ++i)
-        h += mix64((static_cast<uint64_t>(i) << 8 | frame[i]) +
-                   0x9e3779b97f4a7c15ull);
+        h += cell::frame_hash_term(i, frame[i]);
     return h;
 }
 
-auto GlobalCycle::start(const RunInfo&, std::span<const State> frame) -> void
+auto finalize(const GlobalCycleCounters& c, const RunInfo&, Record& record) -> void
 {
-    hashes_.fill(0);
-    hashes_[0] = frame_hash(frame);
-    period_ = 0;
-    start_ = -1;
+    record.set("cycle_period", int64_t{c.period});
+    record.set("cycle_start", c.start);
+}
+
+auto GlobalCycle::start(const RunInfo& info, std::span<const State> frame) -> void
+{
+    info_ = info;
+    detector_.reset(frame_hash(frame));
 }
 
 auto GlobalCycle::step(
     uint32_t t, std::span<const State>, std::span<const State> cur) -> void
 {
-    if (period_ != 0)
-        return;
-
-    auto h = frame_hash(cur);
-    auto max_period = std::min(t, MaxPeriod);
-    for (uint32_t p=1; p<=max_period; ++p)
-        if (hashes_[(t - p) % MaxPeriod] == h)
-        {
-            period_ = p;
-            start_ = t - p;
-            return;
-        }
-    hashes_[t % MaxPeriod] = h;
+    if (detector_.period == 0)
+        detector_.observe(t, frame_hash(cur));
 }
 
 auto GlobalCycle::finish(Record& record) const -> void
-{
-    record.set("cycle_period", int64_t{period_});
-    record.set("cycle_start", start_);
-}
+{ finalize(counters(), info_, record); }
 
 } // namespace ca::metrics

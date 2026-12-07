@@ -6,6 +6,7 @@ enable_testing()
 
 add_executable(
     ca-test
+    test_cell_metrics.cpp
     test_context_entropy.cpp
     test_initial_state.cpp
     test_periods.cpp
