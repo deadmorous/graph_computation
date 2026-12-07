@@ -35,6 +35,7 @@ ctest --test-dir build
 # Or directly:
 ./build/gc/test/gc-lib-test
 ./build/gc_app/test/gc_app-lib-test
+./build/ca/test/ca-test
 ```
 
 ## Run
@@ -88,6 +89,7 @@ Types formerly in `gc::` / `common::` namespaces are now provided by the **mpk_m
 | `gc_types/` | Domain types: `Color`, `Image<Pixel>`, `IndexedPalette`, `LiveTimeSeries` |
 | `gc_visual/` | Qt6 GUI: `MainWindow`, `ComputationThread`, `GraphBroker`, layout parser, parameter editors, output visualizers, video recording |
 | `plot_visual/` | Time-series charts: painter backend and OpenGL 3.3 backend with incremental GPU upload |
+| `ca/` | Standalone cellular automaton library (no `gc`, Qt or `mpk::mix` dependencies): sum-based rules, stepping; reference CPU code for the `ca_gold_pan` research (see `vibes/000001_interesting-ca-rules.md`) |
 | `sieve/` | Image metrics nodes (`i8_image_metrics`) |
 | `agc_rt/`, `agc_app/`, `agc_app_rt/`, `agc_perf/` | Experimental activation graph (JIT code-gen path) |
 | `3p/` | Git submodules: googletest, benchmark, magic_enum, quill, yaml-cpp |
