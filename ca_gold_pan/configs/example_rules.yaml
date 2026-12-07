@@ -13,6 +13,11 @@ initial_conditions:
     region: square
     radius: 0
     weights: [0, 1]
+  - name: pixel-0-on-1          # many fillers need this one
+    region: square
+    radius: 0
+    outer_state: 1
+    weights: [1]
   - name: patch-5
     region: square
     radius: 2
