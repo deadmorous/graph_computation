@@ -3,8 +3,9 @@
 - Created: 2026-12-07
 - Kind: brainstorm (open). Session 2 (2026-12-08): the user's preferences, a revised opinion
   ("Start small, keep everything"), and rule representation levels ("Rule representation
-  levels"); the open questions are deliberately left open until we see how far the design
-  stretches.
+  levels"). Session 3 (2026-12-08): the user's answers and remarks; decisions and what's still
+  open are in "Session 3". Where Session 3 differs from earlier sections, Session 3 wins.
+- Terms are explained in the "Glossary" at the end.
 - Context: the CA rule search, `vibes/000001_interesting-ca-rules.md` (read its decisions,
   §6 "Iterations" and the Progress section first). This note revisits its decision 11 (scan
   results as JSON/CSV in a separate git repository, `ca_gold_pan_data`).
@@ -14,7 +15,7 @@
 The original idea: throw away uninteresting results, keep the few interesting ones, store them
 as JSON in a git repository. Two things break it:
 
-1. **Coverage.** With random sampling (and later with evolutionary / quality-diversity search)
+1. **Coverage.** With random sampling (and later with evolutionary / quality-diversity (QD) search)
    we must know what we have already run, so as not to repeat it and to know what part of the
    space is explored. Throwing results away loses that.
 2. **Iterations.** The filters and thresholds that decide "uninteresting" change between big
@@ -50,7 +51,7 @@ as JSON in a git repository. Two things break it:
 ### Coverage without storing every record
 
 - **Enumerable sampling.** Make random sampling a deterministic, enumerable sequence: sample
-  number i → rule via a keyed bijection of the rule space (e.g. a Feistel-style permutation of
+  number i → rule via a keyed bijection of the rule space (e.g. a Feistel-style permutation (see Glossary) of
   [0, N), N = number of rules, keyed by a scan seed). "What we ran" is then a set of index ranges
   per sampler key: a few numbers, not a table. Re-running sample i gives the same rule. This
   works for uniform sampling and exhaustive enumeration; for evolutionary search the log of
@@ -311,6 +312,265 @@ replaying N draws?
    classes whose tables can't be materialized?
 4. Is general 3×3 (or outer-totalistic) a near-term class, or a "later" direction for §10 of
    vibe 000001?
+
+## Session 3 (2026-12-08)
+
+### Terminology: "grade"
+
+- **Grade** (user): a single number in [0, 1] saying how interesting a run is, computed from
+  metrics. It replaces "interestingness". Fitting: in mining, *ore grade* is the concentration of
+  gold in the ore.
+- **Partial grades** (Claude): one per aspect (e.g. moving structures, growth, texture), each in
+  [0, 1], comparable to each other. The user's proposal: grade = max of the partial grades.
+- **Marks**: human-made numbers in [0, 1] per aspect (Session 2). Grades are computed, marks are
+  given; using the same aspect vocabulary for both lets us compare them (calibration).
+
+### Decisions (user's answers to the questions of Sessions 1 and 2)
+
+1. **Columns are identified by 16-bit ids** in an append-only dictionary: an id is never reused,
+   even when its metric is retired. A changed metric gets a new id; there is no other versioning
+   (replaces the `_v2` suffixes). (Session 1, Q1.)
+2. **Retention:** a full record if grade ≥ threshold; below the threshold, the **grade is always
+   stored** (one number, uint8 since it is in [0, 1]), and the full record with some
+   probability (an audit sample). (Q3.)
+3. **Technology:** Parquet + DuckDB; if it becomes a bottleneck, our own storage optimized for
+   fast appends. (Q4.)
+4. **Precision:** the user prefers uint16 or uint8 for values normalized to [0, 1]. Claude
+   pushes back for raw metrics; see below. (Q5.)
+5. **Bulk data on local disk.** `ca_gold_pan_data` as a repository is postponed until there are
+   results; it may become a gallery / atlas / encyclopedia. (Q6.)
+6. **Viewing:** a table in the browser with links that open runs in `gc_visual`; see below. (Q7.)
+7. **Scan output:** a binary format plus tools to read it, for faster writes and less disk than
+   JSON. (Q8.)
+8. **Rule families:** `sum9-table` and `sum9-uniform` for N ≤ 10 only; others later. **No
+   formulas** for now. General 3×3 rules: later, possibly very interesting, but not now.
+   (Session 2, Q1, Q2, Q4.)
+9. **Steps are part of the run id**; 1000 is the default. Steps differ from the other
+   parameters; see below.
+
+### Claude's positions on the remarks
+
+**Steps: the trajectory vs. the measurement protocol.** Steps are already one of the six run id
+columns. They differ from the rest because a 2000-step run *extends* the 1000-step run: the
+trajectory (sequence of frames) is fully defined by rule, initial condition, seed and size,
+while steps say how much of it was measured. Metrics depend on steps (time bins are fractions
+of the run), and also on other measurement settings (number of time bins, damage density,
+sampled frames). Proposal: split the run id into
+- **trajectory id**: rule, init (family, parameters), seed, width × height: enough to replay;
+- **protocol**: steps plus all measurement settings, as a small versioned record per scan
+  (e.g. `protocol: {steps: 1000, time_bins: 16, ...}`), referred to by an id.
+Per-scan constants cost nothing as Parquet columns (dictionary / run-length encoding), so
+they can still be stored per row.
+
+**Key–value pairs with 16-bit ids: yes for writing, no for querying.**
+- The append-only dictionary is a good idea in any case: a registry file (id, name, type and
+  shape, description, normalization, status: active / retired, code version introduced). Ids
+  give stable identity; names stay readable.
+- In the **binary scan output** (decision 7), records as sequences of (u16 id, typed value) are
+  compact and flexible: a writer emits only what it measured, new metrics need no format change.
+- In **Parquet**, storing (key, value) rows (the "entity–attribute–value" layout, EAV) loses
+  what Parquet is for: filtering or sorting by several metrics needs pivots or self-joins over
+  ~300× more rows, and compression per metric is lost. Instead: one Parquet column per id
+  (named from the registry); a missing value is a null and costs about one bit. Schema
+  evolution is by column name, which the registry makes stable.
+- So: **binary (id, value) records from the scan tool → converter → Parquet columns**.
+
+**Quantization: yes for grades, not for raw metrics.**
+- Grades and partial grades are designed to be in [0, 1] and compared: uint8 (or uint16) is
+  right for them.
+- Raw metrics are not all naturally in [0, 1]: periods, counts, Euler numbers (negative,
+  unbounded), extents, radius of gyration. Mapping them into [0, 1] means choosing a transform
+  now (x/(1+x), log, clamping), which is lossy and can't be undone, against "keep everything
+  until we know".
+- uint8 resolution (1/256) is too coarse where small differences matter, especially near 0
+  (activity 0.001 vs. 0: almost frozen vs. frozen). float32 keeps relative precision there.
+- So: raw metrics in their native type (integers exact, reals float32); grades in uint8. Size
+  is not the issue: at "keep everything, modest volume", float32 Parquet is ~420 bytes per run.
+
+**Grade = max of partial grades.**
+- Max is a logical OR: a run passes if it is interesting in *any* aspect. That matches decision
+  3 of vibe 000001 ("we don't want to miss anything").
+- Partial grades are **transforms** of raw metrics, not their normalizations: many metrics are
+  interesting in the middle (state entropy: 0 is frozen, 1 is noise, interesting in between),
+  and trivial runs score high on some metrics (noise has high entropy and high damage
+  spreading). So each partial grade needs its own shape and gates (e.g. "not noise").
+- Also store **which aspect gave the max** (one byte): it tells why a run passed or failed, and
+  stratifies the audit sample (vibe 000001 §6).
+- Partial grades are columns with registry ids too; a changed definition gets a new id.
+
+**Below-threshold runs.**
+- Stored: run id, grade, argmax aspect. The audit decision must be **deterministic**: keep the
+  full record if `counter_random(hash(run id), Retention, 0)` < p · 2⁶⁴, so a re-run of the
+  scan keeps the same audit sample.
+- Size: the rule code is the bulk of such a row (up to ~85 characters for N = 10; random tables
+  hardly compress, ~40 bytes). For `sum9-uniform` the rule can instead be stored as (sampler
+  key, index i): consecutive indices compress to ~1–2 bytes. Open: rule code for every row, or
+  only for kept records.
+
+### Viewing a run
+
+**`ca_gold_pan show <run id>`** builds the input for `gc_visual` and starts it:
+- the initial state as a **paletted PNG** (palette index = state), from the init spec and the
+  seed via `ca`;
+- the rule as a rule file;
+- a `.gc` file from a template like `examples/cell_aut/cell2d_img.gc`;
+- all in a temporary directory, then `gc_visual run.gc`.
+This keeps `gc`, `gc_app` and `gc_visual` generic (decision 15 of vibe 000001): only
+`ca_gold_pan` knows run ids.
+
+**Links from a browser table.**
+- Possible: a custom URL scheme, registered on Linux with a `.desktop` file
+  (`MimeType=x-scheme-handler/<scheme>`) and `xdg-mime default`. The browser asks for
+  confirmation the first time; then a click runs the handler with the URL.
+- **`gc_visual_launcher://` is not a valid scheme**: schemes allow letters, digits, `+`, `-`,
+  `.` only (RFC 3986), no underscores. E.g. `ca-gold-pan://show?run=<run id>`.
+- **Security:** any web page can fire such a link, so the handler accepts only a run id,
+  parses it strictly, and never passes paths or arguments through.
+- **The table:** DuckDB's own browser UI (`duckdb -ui`) is a SQL notebook; whether it renders
+  clickable links is to be checked. A sure path: a generated local HTML page with a standard
+  grid component (Tabulator, AG Grid, or Perspective, which handles millions of rows), sortable
+  and filterable, with a link column. Or DuckDB-WASM (DuckDB compiled to WebAssembly) reading
+  the Parquet files directly in the browser, no server. Links in a URL scheme also work from
+  Markdown notes and a future gallery.
+- Alternative without a scheme: a local web server that starts `gc_visual` itself on click.
+
+### Session 2, Q3 explained (now moot)
+
+The question was: when two different generators (e.g. two formulas) might give the same rule,
+how do we tell? For small classes, compare the expanded tables. For classes whose tables are
+too large to write out (general 3×3 with many states), compare *behavior* instead: run both
+from a few fixed initial states for k steps and compare frame hashes; equal hashes mean "the
+same on these starts", though they may differ on neighborhoods never reached. With only
+`sum9-table` and `sum9-uniform` for N ≤ 10 (decision 8) this doesn't arise: the canonical table
+code is short and unique, so it *is* the rule's identity.
+
+### Still open
+
+1. Rule code for every row, or (sampler, index) for below-threshold rows.
+2. The threshold, the audit probability p, and the first partial grades.
+3. The binary scan format: layout, and how the converter reads it (C++ tool or Python).
+4. The browser table: DuckDB UI if it renders links, otherwise a generated page; the scheme name.
+5. Marks: on runs, rules, or both; where they're entered (Session 2 questions).
+
+## Session 4 (2026-12-08)
+
+### Decisions
+
+- **Threshold 0 at the start**: every run passes, audit probability 0. Filtering starts only
+  after the user has looked at a small corpus. (Session 3, open question 2.)
+- **Marks on runs** only; aggregation (per rule etc.) is a later layer. (Open question 5.)
+
+### Run index: a scan plus a 64-bit index restores a run (open question 1)
+
+User's idea: store the scan parameters once, and per run only a 64-bit index from which
+everything is restored. Claude: yes, with counter-based randomness this works, and the scan tool
+nearly does it already.
+
+- `expand_runs()` (`ca_gold_pan/src/scan.cpp`) is nested loops: rules × inits × sizes × seeds.
+  Run i is a position in that enumeration (a mixed-radix number, except that inits not applicable
+  to a rule's state count are skipped). With `sum9-uniform`, the "rules" loop becomes "rule
+  sample j → `sampler(scan seed, j)`"; with exhaustive search, "rule number j".
+- So **run = (scan, index)**; the scan's config is stored once and is small.
+- Replay works: the rule code is recomputed from config + index. "No rule code" doesn't mean
+  "no replay".
+- **Conditions:**
+  - The enumeration order and the sampler are **versioned code**: changing the loop order, the
+    counter layout or canonicalization changes what index i means. Old versions stay in the code
+    (`sum9-uniform/v1` never changes); rebuilding an old commit is the fallback.
+  - The scan config and the code version are kept as durably as the data (they are tiny).
+- **"Did we run rule R?"**
+  - Exhaustive search: R → its number, by arithmetic.
+  - Keyed permutation (Feistel): invertible, so R → index, and "everything below the watermark
+    is done" describes coverage.
+  - Independent random draws: not invertible; the question needs the rule code (or a scan of the
+    stored codes).
+  - **Adaptive search** (evolutionary, QD): run i depends on earlier results, so the index alone
+    doesn't define the rule without replaying the search. Store the rule code (or parent index
+    + mutation counter) for those runs; they are far fewer.
+- **Storage:** within a scan, indices are consecutive and sorted, so Parquet's delta encoding
+  stores them in ~0 bytes per row. A below-threshold row is then about one byte (the grade).
+- **Now:** store the index as the key, and let the converter also write the rule code as a
+  derived column (cheap at today's volume, and convenient for queries and "did we run R" across
+  scans). It can be dropped for rejected rows later, since it is recomputable.
+
+### Binary scan output: assessment (open question 3)
+
+**Is it needed?** At CPU rates JSON is ~1 MB/s, no problem. At GPU rates (~25 000 runs/s × ~4 KB)
+it is ~100 MB/s of formatted text, i.e. ~7.5 million doubles per second through number
+formatting: one or two cores busy just writing. Binary at float32 is ~30 MB/s and nearly free.
+So: needed for the GPU phase, and cheap enough to do now.
+
+**Requirements:** fast appends; compact; self-describing via column ids; resumable after a
+crash; independent of thread count; trivial to convert to Parquet.
+
+**Two layouts:**
+- **A. (id, value) per value** (as proposed in Session 3): per value a 16-bit id plus a type tag,
+  ~3 bytes of overhead on ~300 values, i.e. ~900 bytes per record on top of ~1200 bytes of
+  float32 payload (+75 %). Flexible, but the flexibility is not needed inside one scan.
+- **B. Segment = header + fixed-size rows** (Claude's recommendation): within a scan every
+  record has the same columns (the config fixes the metric list and array lengths), so the ids,
+  types and shapes go into the segment header once, and each row is just the values. No
+  per-value overhead, and the reader maps the file directly (numpy `memmap` with a structured
+  dtype built from the header). A schema change starts a new segment, which is still "new
+  metrics need no format change".
+
+**Details of B:**
+- Header: magic, format version, scan id, code version, list of (column id, type, length).
+- Row: run index (u64) first, then the values. Types: i64/i32/u8, f32, f64, fixed-length arrays.
+- **Variable lengths:** per-state vectors depend on the rule's state count. Pad to the scan's
+  maximum N, or write one segment per N (a scan mixing N is then several segments).
+- **Strings** (rule code, init name) are not in rows: they are derived from config + index. For
+  adaptive search, a fixed-size byte field for the rule code (sum9, N ≤ 10: 82 entries of
+  4 bits = 41 bytes).
+- **Crash safety:** rows are appended whole; a truncated last row is ignored on read. Resuming
+  = reading which indices are present and running the rest.
+- Little-endian, fields aligned to their size.
+- **Column ids:** `ca` keeps naming columns by string (it stays independent of the registry);
+  `ca_gold_pan` maps names to ids via the registry file and refuses unregistered names, which
+  forces every new column into the registry.
+- **Converter:** Python, numpy + pyarrow (or DuckDB's Python API), segment → Parquet; ~100
+  lines. A C++ converter would need Arrow C++, a heavy dependency we avoid.
+- **Estimated effort:** writer ~200 lines of C++ in `ca_gold_pan`, reader/converter ~100 lines of
+  Python. JSONL stays as a `--format jsonl` debugging option (the `Record` → JSON code exists).
+- Rejected: Arrow IPC or Parquet written from C++ (Arrow dependency), HDF5 (heavy, arrays rather
+  than records), one `.npy` file per column (many files, awkward appends).
+
+### DuckDB's own UI (open question 4): not enough for the run links
+
+Findings (docs, the launch blog post, issues of `duckdb/duckdb-ui`, as of 2026-12):
+- **Result cells are not clickable**: there is no documented link or HTML rendering. Issue #149
+  (custom rendering, open since 2025-05) and #247 (clickable URLs, open since 2026-08) ask for
+  it; the maintainer said running user JavaScript is unlikely, URL rendering is "considered".
+- **The frontend is closed source** (built by MotherDuck); only the extension and client
+  packages are in the repository.
+- **Not offline:** the local server fetches the UI from `ui.duckdb.org`; offline use is "worked
+  towards", not documented as available.
+- Good for: ad-hoc SQL notebooks over the Parquet files, sorting and looking at results.
+
+**So:**
+- DuckDB UI (or the CLI) for exploring with SQL; the run id (scan, index) is short, so copying it
+  into `ca_gold_pan show <scan> <index>` is quick.
+- For clickable runs: a small page of our own, generated from a query: an HTML table with an
+  open-source grid component (e.g. Tabulator; Perspective for millions of rows) and a link column
+  in our URL scheme. Works offline and also serves the later gallery.
+
+## Glossary
+
+- **QD, quality-diversity search**: search methods that look for many *different* good solutions
+  rather than one best. They keep an **archive** of solutions organized by behavior.
+- **MAP-Elites**: the best-known QD method. The space of a few behavior descriptors (e.g.
+  activity × context entropy) is divided into **cells** (a grid, or regions in CVT-MAP-Elites,
+  which places cells by Centroidal Voronoi Tessellation). Each cell keeps the best solution found
+  whose descriptors fall into it: its **elite**. "Elites per cell" is that table; the filled
+  archive is an atlas of behavior.
+- **Novelty archive**: in novelty search, the set of solutions kept because they were unlike
+  everything seen before, regardless of quality.
+- **Feistel permutation**: a construction that turns any keyed hash into a bijection of
+  [0, 2ᵏ); with "cycle walking" (repeat until the result is < N) it permutes [0, N). Gives "the
+  i-th sample" without repeats.
+- **EAV, entity–attribute–value**: storing a table as (row id, column id, value) triples instead
+  of one column per attribute.
+- **Sobol sequence**: a quasi-random sequence that covers a space more evenly than random points.
 
 ## Not in scope here
 
