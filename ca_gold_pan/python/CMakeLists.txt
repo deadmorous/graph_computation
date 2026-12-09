@@ -19,7 +19,8 @@ nanobind_add_module(_ca_gold_pan bindings.cpp)
 
 target_link_libraries(_ca_gold_pan
     PRIVATE
-        ca_gold_pan::lib)
+        ca_gold_pan::lib
+        gc_app::lib)
 
 set_target_properties(_ca_gold_pan
     PROPERTIES
