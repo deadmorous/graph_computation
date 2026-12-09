@@ -64,8 +64,8 @@ ctest --test-dir build
 ## Run
 
 ```bash
-./build/gc_visual/gc_visual examples/cell_aut/cell2d_life.gc   # GUI
-./build/gc_cli/gc_cli examples/cell_aut/cell2d_life.gc          # Headless
+./build/release/gc_visual/src/gc_visual examples/cell_aut/cell2d_life.gc   # GUI (file optional)
+./build/release/gc_cli/gc_cli examples/cell_aut/cell2d_life.gc            # Headless
 ```
 
 ## Architecture

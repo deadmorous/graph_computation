@@ -11,6 +11,8 @@
 #include "gc_visual/mainwindow.hpp"
 
 #include <QApplication>
+#include <QCommandLineParser>
+#include <QFileInfo>
 
 #include <iostream>
 
@@ -96,9 +98,39 @@ auto run(int argc, char *argv[])
 {
     QApplication a(argc, argv);
 
-    MainWindow w({
+    auto parser = QCommandLineParser{};
+    parser.setApplicationDescription(
+        "Graph computation GUI: computes and shows the graph of a .gc file.");
+    parser.addHelpOption();
+    parser.addPositionalArgument(
+        "file", "The .gc file to open (default: a built-in example).", "[file]");
+    parser.process(a);
+
+    auto spec = gc_visual::ConfigSpecification{
         .type = gc_visual::ConfigSpecificationType::Content,
-        .spec = example_config_text });
+        .spec = example_config_text };
+
+    const auto args = parser.positionalArguments();
+    if (args.size() > 1)
+    {
+        std::cerr << "ERROR: at most one file can be given" << std::endl;
+        return EXIT_FAILURE;
+    }
+    if (!args.empty())
+    {
+        auto file = QFileInfo{args.front()};
+        if (!file.isFile())
+        {
+            std::cerr << "ERROR: no such file: "
+                      << args.front().toStdString() << std::endl;
+            return EXIT_FAILURE;
+        }
+        spec = {
+            .type = gc_visual::ConfigSpecificationType::FileName,
+            .spec = file.absoluteFilePath() };
+    }
+
+    MainWindow w(spec);
     w.show();
 
     return a.exec();
