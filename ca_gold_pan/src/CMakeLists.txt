@@ -16,6 +16,8 @@ add_custom_target(ca_gold_pan_version
     VERBATIM)
 
 add_library(ca_gold_pan-lib STATIC
+    batch.cpp
+    parallel.cpp
     recipe.cpp
     scan.cpp
     scan_config.cpp

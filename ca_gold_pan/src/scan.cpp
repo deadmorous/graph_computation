@@ -8,14 +8,10 @@
 
 #include "ca_gold_pan/scan.hpp"
 
+#include "ca_gold_pan/parallel.hpp"
+
 #include "ca/metrics/metric.hpp"
 #include "ca/rule_code.hpp"
-
-#include <algorithm>
-#include <atomic>
-#include <exception>
-#include <mutex>
-#include <thread>
 
 
 namespace ca_gold_pan {
@@ -83,58 +79,22 @@ auto run_scan(
     const std::function<void(const ca::Record&)>& sink,
     const std::function<void(const ScanProgress&)>& progress) -> void
 {
-    if (thread_count == 0)
-        thread_count = std::max(1u, std::thread::hardware_concurrency());
-
-    // Runs are processed in chunks: all threads work on a chunk, then its
-    // records go to the sink in order. This keeps memory bounded and the
-    // output order deterministic.
-    auto chunk_size = std::max<size_t>(256, size_t{thread_count} * 16);
-
-    for (size_t begin=0; begin<runs.size(); begin+=chunk_size)
-    {
-        auto end = std::min(begin + chunk_size, runs.size());
-        auto records = std::vector<ca::Record>(end - begin);
-        auto next = std::atomic<size_t>{begin};
-        auto error = std::exception_ptr{};
-        auto error_mutex = std::mutex{};
-
-        auto work = [&]
+    // Records of the current chunk, indexed by run; passed to the sink in
+    // order when the chunk is done.
+    auto records = std::vector<ca::Record>(runs.size());
+    process_in_chunks(
+        runs.size(), thread_count,
+        [&](size_t i, unsigned) { records[i] = evaluate(runs[i], metrics); },
+        [&](size_t begin, size_t end)
         {
-            for (;;)
+            for (auto i=begin; i<end; ++i)
             {
-                auto i = next.fetch_add(1);
-                if (i >= end)
-                    return;
-                try {
-                    records[i - begin] = evaluate(runs[i], metrics);
-                }
-                catch (...) {
-                    auto lock = std::scoped_lock{error_mutex};
-                    if (!error)
-                        error = std::current_exception();
-                    next = end;
-                }
+                sink(records[i]);
+                records[i] = {};
             }
-        };
-
-        {
-            auto threads = std::vector<std::jthread>{};
-            auto n = std::min<size_t>(thread_count, end - begin);
-            for (size_t t=1; t<n; ++t)
-                threads.emplace_back(work);
-            work();
-        }
-
-        if (error)
-            std::rethrow_exception(error);
-
-        for (const auto& record : records)
-            sink(record);
-
-        if (progress)
-            progress({.done = end, .total = runs.size()});
-    }
+            if (progress)
+                progress({.done = end, .total = runs.size()});
+        });
 }
 
 } // namespace ca_gold_pan

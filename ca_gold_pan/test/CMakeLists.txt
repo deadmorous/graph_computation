@@ -6,6 +6,7 @@ enable_testing()
 
 add_executable(
     ca_gold_pan-test
+    test_batch.cpp
     test_recipe.cpp
     test_scan.cpp
     test_scan_config.cpp)
