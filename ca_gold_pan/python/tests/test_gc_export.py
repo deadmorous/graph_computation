@@ -75,6 +75,15 @@ def test_gc_from_spec_and_stdin(records, tmp_path, monkeypatch):
     assert main(["gc", "-", "-o", str(tmp_path / "b.gc")]) == 0
 
 
+def test_bad_line_numbers(records, tmp_path, capsys):
+    out = str(tmp_path / "x.gc")
+    for line in ("0", "-1"):
+        assert main(["gc", str(records), "--line", line, "-o", out]) == 2
+        assert "numbered from 1" in capsys.readouterr().err
+    assert main(["gc", str(records), "--line", "100", "-o", out]) == 2
+    assert "fewer than 100 lines" in capsys.readouterr().err
+
+
 def test_init_hash_mismatch(records, tmp_path):
     record = json.loads(records.read_text().splitlines()[0])
     record["init_hash"] += 1

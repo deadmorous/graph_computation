@@ -169,6 +169,8 @@ def read_record(source: str, line: int | None) -> dict:
     else:
         if line is None:
             raise ValueError("Give --line K to pick a record from the file")
+        if line < 1:
+            raise ValueError(f"Invalid line number {line}: lines are numbered from 1")
         with open(source) as f:
             for k, text in enumerate(f, start=1):
                 if k == line:
