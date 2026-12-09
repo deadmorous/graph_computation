@@ -8,8 +8,14 @@ from pathlib import Path
 
 import _ca_gold_pan as core
 
+import json
+import os
+import shutil
+import subprocess
+
+from ca_gold_pan import gc_export
 from ca_gold_pan import run as run_mod
-from ca_gold_pan.store import RecipeStore, preset_names
+from ca_gold_pan.store import RecipeStore, data_dir, preset_names
 
 
 def warn(message: str) -> None:
@@ -66,6 +72,66 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _replay(args: argparse.Namespace, store: RecipeStore) -> gc_export.Replay:
+    if args.spec is not None:
+        if args.records is not None:
+            raise ValueError("Give either a records file or --spec, not both")
+        replay = gc_export.replay_from_record(json.loads(args.spec), store, strict_keys=True)
+    else:
+        if args.records is None:
+            raise ValueError("Give a records file (JSON lines), - for stdin, or --spec")
+        replay = gc_export.replay_from_record(
+            gc_export.read_record(args.records, args.line), store)
+    if not args.ignore_hash:
+        gc_export.check_init_hash(replay, store)
+    return replay
+
+
+def cmd_gc(args: argparse.Namespace) -> int:
+    store = RecipeStore()
+    text = gc_export.make_gc(_replay(args, store), store)
+    if args.output == "-":
+        sys.stdout.write(text)
+    else:
+        Path(args.output).write_text(text)
+    return 0
+
+
+def find_gc_visual(explicit: str | None) -> str:
+    candidate = explicit or os.environ.get("CA_GOLD_PAN_GC_VISUAL") or shutil.which("gc_visual")
+    if not candidate or not Path(candidate).exists():
+        raise ValueError("gc_visual not found: give --gc-visual, set CA_GOLD_PAN_GC_VISUAL, "
+                         "or put gc_visual on PATH (build with GRAPH_COMPUTATION_BUILD_VISUAL)")
+    return candidate
+
+
+def cmd_show(args: argparse.Namespace) -> int:
+    gc_visual = find_gc_visual(args.gc_visual)
+    store = RecipeStore()
+    replay = _replay(args, store)
+    show_dir = data_dir() / "show"
+    show_dir.mkdir(parents=True, exist_ok=True)
+    safe_rule = replay.rule.replace(":", "_").replace(",", "-")
+    path = show_dir / (f"{safe_rule}_{replay.recipe_id[:12]}_{replay.width}x{replay.height}"
+                       f"_s{replay.seed}.gc")
+    path.write_text(gc_export.make_gc(replay, store))
+    print(f"{replay.description}\n{path}", file=sys.stderr)
+    subprocess.Popen([gc_visual, str(path)], start_new_session=True)
+    return 0
+
+
+def add_replay_arguments(p: argparse.ArgumentParser) -> None:
+    p.add_argument("records", nargs="?",
+                   help="JSON-lines file of run records (from `run`), or - for one record "
+                        "on stdin")
+    p.add_argument("--line", type=int, help="the record's line number in the file (1-based)")
+    p.add_argument("--spec", metavar="JSON",
+                   help="the run spec instead of a record: {rule, init_recipe, seed, width, "
+                        "height}, optionally init_hash")
+    p.add_argument("--ignore-hash", action="store_true",
+                   help="replay even if the recipe now makes a different initial field")
+
+
 def make_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ca_gold_pan",
@@ -118,6 +184,23 @@ def make_parser() -> argparse.ArgumentParser:
                    help="output file (JSON lines), or - for stdout")
     p.set_defaults(func=cmd_run)
 
+    p = sub.add_parser(
+        "gc", help="write a gc_visual file replaying a run",
+        description="Writes a .gc file for gc_visual that replays a run: the rule, the "
+                    "initial-state recipe from the store, and the run's seed and size.")
+    add_replay_arguments(p)
+    p.add_argument("-o", "--output", required=True, help="the .gc file to write, or -")
+    p.set_defaults(func=cmd_gc)
+
+    p = sub.add_parser(
+        "show", help="replay a run in gc_visual",
+        description="Like gc, into $CA_GOLD_PAN_DATA/show, then starts gc_visual on it.")
+    add_replay_arguments(p)
+    p.add_argument("--gc-visual", metavar="PATH",
+                   help="gc_visual executable (default: $CA_GOLD_PAN_GC_VISUAL, "
+                        "else gc_visual on PATH)")
+    p.set_defaults(func=cmd_show)
+
     return parser
 
 
@@ -128,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("\nInterrupted", file=sys.stderr)
         return 130
-    except (ValueError, KeyError, FileNotFoundError) as e:
+    except (ValueError, KeyError, FileNotFoundError, json.JSONDecodeError) as e:
         message = e.args[0] if isinstance(e, KeyError) and e.args else e
         print(f"error: {message}", file=sys.stderr)
         return 2

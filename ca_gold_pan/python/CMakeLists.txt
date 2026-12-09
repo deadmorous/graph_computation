@@ -33,6 +33,14 @@ set_target_properties(nanobind-static
         COMPILE_WARNING_AS_ERROR OFF
         SYSTEM ON)
 
+# gc_visual of this build, if built, is the default for `ca_gold_pan show`.
+if(GRAPH_COMPUTATION_BUILD_VISUAL)
+    set(CA_GOLD_PAN_GC_VISUAL_DEFAULT
+        ": \"\${CA_GOLD_PAN_GC_VISUAL:=${CMAKE_BINARY_DIR}/gc_visual/src/gc_visual}\"; export CA_GOLD_PAN_GC_VISUAL")
+else()
+    set(CA_GOLD_PAN_GC_VISUAL_DEFAULT "")
+endif()
+
 # The launcher runs the package with the interpreter CMake was given, so the
 # virtual environment needn't be activated.
 configure_file(
@@ -51,4 +59,4 @@ add_test(
 set_tests_properties(ca_gold_pan-pytest
     PROPERTIES
         ENVIRONMENT
-            "PYTHONPATH=${CA_GOLD_PAN_PYTHON_PACKAGE_DIR}:${CA_GOLD_PAN_PYTHON_MODULE_DIR};CA_GOLD_PAN_LAUNCHER=${CMAKE_CURRENT_BINARY_DIR}/ca_gold_pan")
+            "PYTHONPATH=${CA_GOLD_PAN_PYTHON_PACKAGE_DIR}:${CA_GOLD_PAN_PYTHON_MODULE_DIR};CA_GOLD_PAN_LAUNCHER=${CMAKE_CURRENT_BINARY_DIR}/ca_gold_pan;CA_GOLD_PAN_GC_CLI=${CMAKE_BINARY_DIR}/gc_cli/gc_cli")
