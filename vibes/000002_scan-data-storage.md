@@ -554,6 +554,84 @@ Findings (docs, the launch blog post, issues of `duckdb/duckdb-ui`, as of 2026-1
   open-source grid component (e.g. Tabulator; Perspective for millions of rows) and a link column
   in our URL scheme. Works offline and also serves the later gallery.
 
+## Session 5 (2026-12-09): scan orchestrated from Python
+
+### Proposal (user)
+
+A scan is orchestrated in **Python**, because search methods (sampling, evolutionary, QD, and
+libraries for them) are far easier to use there. Python dispatches **batch run tasks** to the
+C++ code of `ca_gold_pan`; results come back as binary arrays or structures; interoperability
+via **nanobind** (a small, fast C++/Python binding library). Python writes the results with the
+DuckDB API. With Parquet + DuckDB decided, no separate output format decision is needed.
+
+### Assessment (Claude): feasible, and better than an all-C++ scan
+
+- **The custom binary format (Session 4) is dropped.** The boundary between C++ and Python is
+  in-memory arrays, and the files are written by DuckDB (Parquet or a DuckDB database). What
+  needs deciding instead is the shape of the batch interface.
+- **Batch interface, columnar:** one call runs a whole batch (10³–10⁵ runs) and returns one numpy
+  array per column (`(batch,)` or `(batch, length)`), i.e. already the layout of Arrow and
+  Parquet. nanobind's `nb::ndarray` hands arrays to numpy without copying. Python overhead per
+  batch is microseconds, so even GPU rates (~25 000 runs/s) are unaffected; a call per run would
+  not be.
+- **Inputs** as arrays too: rule tables `(batch, M)` uint8, init ids and parameters, seeds,
+  sizes, steps / protocol. Python search methods build rules themselves (mutations), so the
+  batch takes explicit tables.
+- **Rule samplers stay in C++** (`sample_rules(key, first_index, count) → (count, M)`, plus the
+  inverse where one exists): one versioned implementation shared by CPU, GPU and Python.
+  numpy's own `Philox` is also counter-based, if Python-side randomness is needed.
+- **Threads:** the batch call releases the GIL (Python's global interpreter lock) and runs on
+  the existing thread pool or the GPU; Python can write batch k while batch k+1 runs (one worker
+  thread), so writing overlaps computing.
+- **Ragged columns:** per-state vectors depend on the state count N. Batches are grouped by N
+  (and size): natural for the GPU too, and every batch has fixed shapes.
+- **Column registry** (16-bit ids, append-only) stays: C++ returns columns by name, Python maps
+  names to ids and refuses unregistered ones.
+- **Run index** is assigned by Python (scan, 64-bit index), as in Session 4.
+- **The C++ `ca_gold_pan scan` tool** (YAML → JSONL) can remain for small scans and debugging,
+  or be retired once the Python scanner works.
+- **Build:** a nanobind module built by CMake under an option (like the CUDA one); nanobind as a
+  `3p/` submodule or from pip. Its headers may need `SYSTEM` includes because warnings are
+  errors. Python environment: numpy, duckdb, pyarrow, nanobind (none installed yet; Python 3.12
+  via pyenv).
+
+### Writing: DuckDB database file vs. Parquet chunks
+
+Parquet files can't be appended to (the footer is written on close), so writing as results
+arrive means one of:
+
+- **A. A DuckDB database file per scan** (`INSERT` from Arrow / numpy). Transactional: a crash
+  loses at most the uncommitted batch, and resuming = querying which indices exist. Exported to
+  Parquet when the scan ends. Drawback: **one writing process locks the file**: another process
+  (DuckDB UI, a notebook) can't open it while the scan runs.
+- **B. Parquet chunk files**: each batch group (e.g. ~10⁵ rows or a minute of work) becomes an
+  immutable file, `scans/<scan>/part-000123.parquet`; compacted into a few files at the end.
+  Readable by any process while the scan runs (closed chunks only); a crash loses at most the
+  open chunk; resuming = reading the indices in the chunks.
+- **Recommendation: B.** It keeps "immutable files" and allows looking at results during a
+  scan, which matters while we're learning what the metrics mean. A DuckDB database file is
+  still useful for the small, mutable things (a catalog of scans, the views), opened briefly.
+
+### Open
+
+1. Batch interface details: argument and result layout, how metrics and protocol are passed.
+2. The scan description in Python: code, YAML, or both (the YAML config exists).
+3. Fate of the C++ `scan` command. (Decided in Session 6.)
+
+## Session 6 (2026-12-09): decisions; planning moves to vibe 000003
+
+- **C++ `ca_gold_pan` becomes a library** bound to Python with nanobind; the entry point is
+  Python. **`scan` is a Python command**; the C++ `ca_gold_pan scan` tool goes away. A hard
+  decision, justified by Session 5 (search methods are far easier to use from Python).
+- **The C++ YAML scan config parsing goes** (`ca_gold_pan/src/scan_config.cpp`). If C++ ever
+  parses YAML again, it uses `mpk::mix::serial::yaml` (`3p/mpk_mix/include/mpk/mix/serial/yaml/parse.hpp`),
+  which encapsulates important decisions: everything must be specified, nothing extra may be
+  specified, error messages make the config structure discoverable. A Python config parser
+  should follow the same principles.
+- **Writing: Parquet chunk files** (option B of Session 5) unless the plan says otherwise.
+- The batch interface and the scan description (open questions 1, 2) are brainstormed in the
+  plan, `vibes/000003_scanner-plan.md`, and detailed when their milestone starts.
+
 ## Glossary
 
 - **QD, quality-diversity search**: search methods that look for many *different* good solutions
