@@ -207,6 +207,11 @@ Returns a dict of numpy arrays, column name -> (B,) or (B, length): first
 init_hash (uint64), then the metric columns. The GIL is released while
 running; Ctrl+C stops the batch.)");
 
+    m.def("check_recipe",
+          [](std::string_view recipe) { ca_gold_pan::Recipe{recipe}; },
+          "recipe"_a,
+          "Parses and compiles a recipe; raises ValueError if it breaks the contract.");
+
     m.def("initial_state", &initial_state,
           "recipe"_a, "width"_a, "height"_a, "seed"_a, "state_count"_a,
           "The initial field (height, width) of uint8 a recipe makes.");
