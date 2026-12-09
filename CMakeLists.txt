@@ -16,6 +16,13 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
 
 option(GRAPH_COMPUTATION_SANITIZE_ADDRESS "Enable address sanitizer" OFF)
 
+option(GRAPH_COMPUTATION_BUILD_PYTHON "Build the Python module and command of ca_gold_pan" OFF)
+if(GRAPH_COMPUTATION_BUILD_PYTHON)
+    # Static libraries linked into the Python module (a shared object) must be
+    # position independent.
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
+
 add_subdirectory(lib_config)
 
 include(cmake/gc_build_lib_config.cmake)

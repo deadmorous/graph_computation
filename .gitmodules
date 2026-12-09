@@ -16,3 +16,6 @@
 [submodule "3p/mpk_mix"]
 	path = 3p/mpk_mix
 	url = https://github.com/mpksoft/mpk_mix.git
+[submodule "3p/nanobind"]
+	path = 3p/nanobind
+	url = https://github.com/wjakob/nanobind.git

@@ -1,0 +1,5 @@
+# Python dependencies of ca_gold_pan, pinned. Install with setup_venv.sh.
+# nanobind is not listed: it's a git submodule (3p/nanobind), built by CMake.
+numpy==2.5.5
+PyYAML==6.0.4
+pytest==9.2.0
