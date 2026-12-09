@@ -32,8 +32,18 @@ cmake --build build/cuda -j$(nproc)
 ./build/cuda/ca_cuda/bench/ca_cuda-bench     # GPU vs. CPU throughput
 ```
 
+With the Python module and command of `ca_gold_pan` (nanobind; see `ca_gold_pan/README.md`). The venv is created by a script from pinned requirements:
+```bash
+ca_gold_pan/python/setup_venv.sh
+cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release \
+      -DGRAPH_COMPUTATION_BUILD_PYTHON=ON -DPython_EXECUTABLE=$PWD/.venv/bin/python
+cmake --build build/release -j$(nproc)
+./build/release/ca_gold_pan/python/ca_gold_pan --help
+```
+
 Key CMake options:
 - `GRAPH_COMPUTATION_BUILD_VISUAL` (OFF) — build `gc_visual` Qt GUI and `plot_visual`
+- `GRAPH_COMPUTATION_BUILD_PYTHON` (OFF) — build the `ca_gold_pan` Python module (`_ca_gold_pan`) and its launcher; turns on position-independent code for all static libraries
 - `GRAPH_COMPUTATION_BUILD_CUDA` (OFF) — build `ca_cuda`, the CUDA backend of `ca` (architectures default to `native`)
 - `GRAPH_COMPUTATION_SANITIZE_ADDRESS` (OFF) — enables `-fsanitize=address`
 - `GRAPH_COMPUTATION_LOG_ENGINE` — `GC_LOG_QUILL` (default) or `GC_LOG_NONE`
@@ -104,10 +114,10 @@ Types formerly in `gc::` / `common::` namespaces are now provided by the **mpk_m
 | `plot_visual/` | Time-series charts: painter backend and OpenGL 3.3 backend with incremental GPU upload |
 | `ca/` | Standalone cellular automaton library (no `gc`, Qt or `mpk::mix` dependencies): sum-based rules, stepping, deterministic initial states (counter-based RNG), runs with streaming metrics (`ca::metrics`) producing records of named columns; per-cell code shared with `ca_cuda` in `ca/cell/` (`CA_HOST_DEVICE`); reference CPU code for the `ca_gold_pan` research (see `vibes/000001_interesting-ca-rules.md`) |
 | `ca_cuda/` | Optional CUDA backend of `ca`: whole batches of runs on the GPU, one thread block per run, using the shared per-cell functions in `ca/include/ca/cell/` (currently a spike: torus, activity metric only) |
-| `ca_gold_pan/` | Research tools on top of `ca` and `gc*`: the `ca_gold_pan` scan tool (YAML scan config → JSONL records per run); see `ca_gold_pan/README.md` |
+| `ca_gold_pan/` | Research tools on top of `ca` and `gc*`: a C++ library (batch runs with results as columns, initial-state recipes as `gc` graphs) bound to Python with nanobind; the Python command `ca_gold_pan` (`run`, `gc`, `show`, `recipe`, ...) in `ca_gold_pan/python`; the older C++ `scan` tool until M3 of `vibes/000003_scanner-plan.md`; see `ca_gold_pan/README.md` |
 | `sieve/` | Image metrics nodes (`i8_image_metrics`) |
 | `agc_rt/`, `agc_app/`, `agc_app_rt/`, `agc_perf/` | Experimental activation graph (JIT code-gen path) |
-| `3p/` | Git submodules: googletest, benchmark, magic_enum, quill, yaml-cpp |
+| `3p/` | Git submodules: googletest, benchmark, magic_enum, quill, yaml-cpp, mpk_mix, nanobind |
 | `vibes/` | Design notes, brainstorms, and ideas (Markdown, not built); see below |
 
 ### GUI Threading
@@ -142,3 +152,5 @@ Types formerly in `gc::` / `common::` namespaces are now provided by the **mpk_m
 | quill | Async structured logging |
 | magic_enum | Enum reflection |
 | googletest / Google Benchmark | Tests / benchmarks |
+| nanobind | Python bindings of `ca_gold_pan` (optional) |
+| numpy, PyYAML, pytest | Python side of `ca_gold_pan` (`.venv`, `ca_gold_pan/python/requirements.txt`) |

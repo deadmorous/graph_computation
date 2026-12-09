@@ -94,7 +94,8 @@ Goal: data to learn what the metrics mean.
 
 ## M1 in detail (2026-12-09)
 
-Status: detailed and confirmed by the user (2026-12-09); in progress.
+Status: implemented (2026-12-09), awaiting the user's check of replays in `gc_visual`; see
+Progress.
 
 ### Facts found in the code
 
@@ -345,4 +346,36 @@ lineage.
 
 ## Progress
 
-(nothing yet)
+**2026-12-09, M1 implemented** (commits `8fdd72f` .. this one):
+
+- Build: nanobind v3.1.0 submodule; option `GRAPH_COMPUTATION_BUILD_PYTHON` (turns on
+  position-independent code for all static libraries); `setup_venv.sh` + pinned
+  `requirements.txt` (numpy, PyYAML, pytest); launcher `<build>/ca_gold_pan/python/ca_gold_pan`;
+  pytest under `ctest`.
+- `gc_app`: nodes `ca_initial_state` (type `CaInitSpec`: region, radius, outer_state, weights,
+  empty weights = uniform), `fit_image`, `clamp_states`; presets in `ca_gold_pan/recipes/`.
+- `ca::run` from a given initial field; `ca_gold_pan::Recipe` (contract checks, incremental
+  evaluation); `run_batch` (columns, `init_hash`, determinism check of recipes, progress,
+  cancellation); the chunked thread pool moved to `parallel.hpp`, also used by `run_scan`.
+- Python: `run`, `gc`, `show`, `recipe add|list`, `metrics`, `version`.
+- Checks: `run` reproduces the old C++ scan's records exactly (342 overlapping runs of the trial
+  scan, all metric columns); generated `.gc` files compute in `gc_cli` and load in
+  `gc_visual` (offscreen). Whether replays *look* right is for the user to check by eye.
+
+Decisions made while implementing:
+
+- Store location `$CA_GOLD_PAN_DATA/store`, default `~/ca_gold_pan_local/store`; `show` writes
+  its `.gc` files to `$CA_GOLD_PAN_DATA/show`.
+- A **preset name always means the current preset file** (it is re-added on use, so the name
+  moves when the preset changes); other names refer to what was stored under them.
+- In stored recipes, file references read `store:files/<sha256><ext>`; they become absolute paths
+  only when a recipe is evaluated or exported.
+- `gc` refuses to replay when `init_hash` doesn't match (`--ignore-hash` overrides).
+- `show` uses `$CA_GOLD_PAN_GC_VISUAL`, which the launcher sets to the build's
+  `gc_visual/src/gc_visual` when the GUI is built.
+- The generated `.gc` layout has spin boxes for seed and size, so the initial state can be
+  varied live.
+
+Known issue (not from M1): three `gc_app` tests (`GenCmapReader`, `GenRuleReader`,
+`ImageLoader`) read `data/...` relative to the working directory, so they fail when
+`gc-app-test` is not started from its build directory; `ctest` starts it there.
