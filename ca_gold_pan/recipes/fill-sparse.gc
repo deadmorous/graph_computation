@@ -1,0 +1,29 @@
+# Initial state recipe "fill-sparse": every cell random, state 1 with probability 1/10, else 0.
+# A gc graph; the runner sets the inputs seed, size and state_count, and takes the
+# state from the output of node initial_state (vibes/000003_scanner-plan.md, M1).
+graph:
+  nodes:
+    - name: initial_state
+      type: ca_initial_state
+  edges: []
+  inputs:
+    - name: spec
+      type: CaInitSpec
+      value:
+        region: whole
+        radius: 0
+        outer_state: 0
+        weights: [9, 1]
+      destinations: [initial_state.spec]
+    - name: seed
+      type: U64
+      value: 0
+      destinations: [initial_state.seed]
+    - name: size
+      type: UintSize
+      value: {width: 64, height: 64}
+      destinations: [initial_state.size]
+    - name: state_count
+      type: U8
+      value: 2
+      destinations: [initial_state.state_count]

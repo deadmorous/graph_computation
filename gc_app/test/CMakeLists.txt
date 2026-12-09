@@ -9,7 +9,8 @@ add_executable(
     main.cpp
     test_gc_app_nodes.cpp
     test_gc_parse_graph.cpp
-    test_cell2d_rules.cpp)
+    test_cell2d_rules.cpp
+    test_ca_init_nodes.cpp)
 
 target_link_libraries(
     gc-app-test

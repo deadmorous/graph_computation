@@ -6,8 +6,11 @@ project(gc_app-lib LANGUAGES CXX)
 
 add_library(gc_app-lib STATIC
     computation_node_registry.cpp
+    nodes/cell_aut/ca_initial_state.cpp
     nodes/cell_aut/cell2d.cpp
     nodes/cell_aut/cell2d_min_state.cpp
+    nodes/cell_aut/clamp_states.cpp
+    nodes/cell_aut/fit_image.cpp
     nodes/cell_aut/gen_cmap_reader.cpp
     nodes/cell_aut/gen_rule_reader.cpp
     nodes/cell_aut/generate_cmap.cpp
@@ -30,6 +33,7 @@ add_library(gc_app-lib STATIC
     nodes/visual/rect_view.cpp
     nodes/visual/spiral_view.cpp
     type_registry.cpp
+    types/ca_init_spec.cpp
     types/cell2d_rules.cpp)
 
 add_library(gc_app::lib ALIAS gc_app-lib)
