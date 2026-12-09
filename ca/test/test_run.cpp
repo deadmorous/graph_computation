@@ -72,6 +72,41 @@ TEST(Ca_Run, Deterministic)
     EXPECT_NE(ca::run(spec, metrics), a);
 }
 
+TEST(Ca_Run, FromInitialState)
+{
+    auto spec = ca::RunSpec{
+        .rule = life_rule(),
+        .init = {.weights = {2, 1}},
+        .seed = 3,
+        .size = {32, 24},
+        .steps = 100
+    };
+    auto initial = std::vector<ca::State>(spec.size.cell_count());
+    ca::generate_initial_state(initial, spec.size, spec.init, spec.seed);
+
+    // Same frames and metrics as the run generating the same initial state.
+    auto a = make_metrics();
+    auto b = make_metrics();
+    EXPECT_EQ(ca::run(spec, a), ca::run(spec, initial, b));
+    auto ra = ca::Record{};
+    auto rb = ca::Record{};
+    for (const auto& m : a)
+        m->finish(ra);
+    for (const auto& m : b)
+        m->finish(rb);
+    EXPECT_EQ(ca::to_json(ra), ca::to_json(rb));
+
+    // spec.init is ignored.
+    spec.init.weights = {1, 1, 1};
+    EXPECT_NO_THROW(ca::run(spec, initial, {}));
+
+    // Wrong size or a state out of range.
+    initial.pop_back();
+    EXPECT_THROW(ca::run(spec, initial, {}), std::invalid_argument);
+    initial.push_back(2);
+    EXPECT_THROW(ca::run(spec, initial, {}), std::invalid_argument);
+}
+
 TEST(Ca_Run, ObserverSeesAllFrames)
 {
     auto spec = ca::RunSpec{

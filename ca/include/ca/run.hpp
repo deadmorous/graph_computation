@@ -44,4 +44,14 @@ auto run(
     std::span<const metrics::MetricPtr> metrics,
     const FrameObserver& observer = {}) -> std::vector<State>;
 
+/// Like `run()` above, but starts from `initial` instead of the state
+/// `spec.init` describes (`spec.init` is ignored). `initial` must have
+/// `spec.size.cell_count()` cells with states below `spec.rule.state_count`;
+/// throws `std::invalid_argument` otherwise.
+auto run(
+    const RunSpec& spec,
+    std::span<const State> initial,
+    std::span<const metrics::MetricPtr> metrics,
+    const FrameObserver& observer = {}) -> std::vector<State>;
+
 } // namespace ca

@@ -6,6 +6,7 @@ enable_testing()
 
 add_executable(
     ca_gold_pan-test
+    test_recipe.cpp
     test_scan.cpp
     test_scan_config.cpp)
 
@@ -19,7 +20,8 @@ target_link_libraries(
 target_compile_definitions(
     ca_gold_pan-test
     PRIVATE
-        CA_GOLD_PAN_EXAMPLES_DIR="${GRAPH_COMPUTATION_CXX_ROOT_DIR}/examples/cell_aut")
+        CA_GOLD_PAN_EXAMPLES_DIR="${GRAPH_COMPUTATION_CXX_ROOT_DIR}/examples/cell_aut"
+        CA_GOLD_PAN_RECIPES_DIR="${GRAPH_COMPUTATION_CXX_ROOT_DIR}/ca_gold_pan/recipes")
 
 if (GRAPH_COMPUTATION_SANITIZE_ADDRESS)
     target_compile_options(ca_gold_pan-test

@@ -10,28 +10,21 @@
 
 #include "ca/step.hpp"
 
+#include <format>
 #include <stdexcept>
 
 
 namespace ca {
 
-auto run(
+namespace {
+
+auto run_from(
     const RunSpec& spec,
+    std::vector<State> cur,
     std::span<const metrics::MetricPtr> metrics,
     const FrameObserver& observer) -> std::vector<State>
 {
-    if (spec.steps == 0)
-        throw std::invalid_argument("ca::run: steps must be positive");
-    if (spec.time_bins == 0 || spec.time_bins > spec.steps)
-        throw std::invalid_argument(
-            "ca::run: time_bins must be in [1, steps]");
-
-    validate(spec.rule, spec.topology);
-    validate(spec.init, spec.rule.state_count);
-
-    auto cur = std::vector<State>(spec.size.cell_count());
     auto next = std::vector<State>(cur.size());
-    generate_initial_state(cur, spec.size, spec.init, spec.seed);
 
     auto info = metrics::RunInfo{
         .size = spec.size,
@@ -59,6 +52,56 @@ auto run(
     }
 
     return cur;
+}
+
+auto validate_run_spec(const RunSpec& spec) -> void
+{
+    if (spec.steps == 0)
+        throw std::invalid_argument("ca::run: steps must be positive");
+    if (spec.time_bins == 0 || spec.time_bins > spec.steps)
+        throw std::invalid_argument(
+            "ca::run: time_bins must be in [1, steps]");
+
+    validate(spec.rule, spec.topology);
+}
+
+} // anonymous namespace
+
+
+auto run(
+    const RunSpec& spec,
+    std::span<const metrics::MetricPtr> metrics,
+    const FrameObserver& observer) -> std::vector<State>
+{
+    validate_run_spec(spec);
+    validate(spec.init, spec.rule.state_count);
+
+    auto cur = std::vector<State>(spec.size.cell_count());
+    generate_initial_state(cur, spec.size, spec.init, spec.seed);
+    return run_from(spec, std::move(cur), metrics, observer);
+}
+
+auto run(
+    const RunSpec& spec,
+    std::span<const State> initial,
+    std::span<const metrics::MetricPtr> metrics,
+    const FrameObserver& observer) -> std::vector<State>
+{
+    validate_run_spec(spec);
+    if (initial.size() != spec.size.cell_count())
+        throw std::invalid_argument(std::format(
+            "ca::run: the initial state has {} cells, expected {}",
+            initial.size(), spec.size.cell_count()));
+    for (auto state : initial)
+        if (state >= spec.rule.state_count)
+            throw std::invalid_argument(std::format(
+                "ca::run: initial state contains state {}, "
+                "but the rule has only {} states",
+                state, spec.rule.state_count));
+
+    return run_from(
+        spec, std::vector<State>(initial.begin(), initial.end()),
+        metrics, observer);
 }
 
 } // namespace ca
