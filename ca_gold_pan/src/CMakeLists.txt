@@ -19,6 +19,7 @@ add_library(ca_gold_pan-lib STATIC
     batch.cpp
     parallel.cpp
     recipe.cpp
+    rule_family.cpp
     scan.cpp
     scan_config.cpp
     ${CA_GOLD_PAN_VERSION_CPP})

@@ -8,6 +8,7 @@
 
 #include "ca_gold_pan/batch.hpp"
 #include "ca_gold_pan/recipe.hpp"
+#include "ca_gold_pan/rule_family.hpp"
 #include "ca_gold_pan/version.hpp"
 
 #include "gc_app/nodes/cell_aut/rule_reader.hpp"
@@ -21,6 +22,7 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/function.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/string_view.h>
 #include <nanobind/stl/tuple.h>
@@ -150,8 +152,8 @@ auto parse_rule_code(std::string_view code)
     -> std::tuple<uint8_t, bool, nb::object>
 {
     auto rule = ca::parse_rule_code(code);
-    return {rule.state_count, rule.count_self,
-            to_numpy(std::move(rule.map9), {rule.map9.size()})};
+    auto size = rule.map9.size();
+    return {rule.state_count, rule.count_self, to_numpy(std::move(rule.map9), {size})};
 }
 
 auto rule_code(uint8_t state_count, bool count_self, InArray<uint8_t, 1> table)
@@ -168,6 +170,44 @@ auto read_rule_file(const std::string& path) -> std::string
     return ca::rule_code(
         gc_app::to_ca_rule(gc_app::cell_aut::read_rules(path)));
 }
+
+auto canonical_rule(std::string_view code) -> std::tuple<std::string, bool>
+{
+    auto c = ca::canonical(ca::parse_rule_code(code));
+    return {ca::rule_code(c.rule), c.flipped};
+}
+
+auto flip_rule(std::string_view code) -> std::string
+{ return ca::rule_code(ca::flip(ca::parse_rule_code(code))); }
+
+auto family_rules(
+        std::string_view family, uint8_t state_count, bool count_self,
+        uint64_t first, uint64_t last, bool canonical)
+    -> nb::dict
+{
+    auto rules = ca_gold_pan::family_rules(
+        ca_gold_pan::parse_family(family), state_count, count_self, first, last, canonical);
+    auto index = std::vector<uint64_t>{};
+    auto flipped = std::vector<uint8_t>{};
+    auto codes = nb::list{};
+    index.reserve(rules.size());
+    flipped.reserve(rules.size());
+    for (const auto& r : rules)
+    {
+        index.push_back(r.index);
+        flipped.push_back(r.flipped ? 1 : 0);
+        codes.append(ca::rule_code(r.rule));
+    }
+    auto count = rules.size();
+    auto result = nb::dict{};
+    result["index"] = to_numpy(std::move(index), {count});
+    result["flipped"] = to_numpy(std::move(flipped), {count});
+    result["code"] = codes;
+    return result;
+}
+
+auto enum_index(std::string_view code) -> uint64_t
+{ return ca_gold_pan::enum_index(ca::parse_rule_code(code)); }
 
 } // anonymous namespace
 
@@ -225,6 +265,20 @@ running; Ctrl+C stops the batch.)");
     m.def("rule_code", &rule_code, "state_count"_a, "count_self"_a, "table"_a,
           "The rule code of a rule table.");
 
+    m.def("canonical_rule", &canonical_rule, "code"_a,
+          "(canonical code, flipped): the canonical one of a rule and its flipped twin, and "
+          "whether it is the twin.");
+    m.def("flip_rule", &flip_rule, "code"_a,
+          "The flipped twin of a rule: states v -> N-1-v, sums s -> S-s.");
+    m.def("family_rules", &family_rules, "family"_a, "state_count"_a, "count_self"_a,
+          "first"_a, "last"_a, "canonical"_a,
+          "Rules of a family (sum9-enum/v1, sum9-uniform/v1) for indices first..last: a dict "
+          "with 'index' (uint64), 'flipped' (uint8) and 'code' (list of rule codes). With "
+          "canonical, sum9-enum skips non-canonical tables and sum9-uniform gives canonical "
+          "forms.");
+    m.def("enum_space_size", &ca_gold_pan::enum_space_size, "state_count"_a, "count_self"_a,
+          "Number of sum9-enum/v1 rules, or None if not below 2^64.");
+    m.def("enum_index", &enum_index, "code"_a, "The sum9-enum/v1 index of a rule.");
     m.def("read_rule_file", &read_rule_file, "path"_a,
           "The rule code of a .rul file (count_self is not stored there: false).");
 }
