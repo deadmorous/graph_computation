@@ -118,7 +118,7 @@ def test_run_command(data_dir, tmp_path, capsys):
                  "--init", "pixel-1", "--init", "fill-sparse",
                  "--size", "32", "--size", "24x16", "--seeds", "1..2",
                  "--steps", "40", "--time-bins", "4", "--metrics", "activity,growth",
-                 "-j", "2", "-o", str(out)])
+                 "--flip-sym", "canonical", "-j", "2", "-o", str(out)])
     assert code == 0
     records = [json.loads(line) for line in out.read_text().splitlines()]
     assert len(records) == 2 * 2 * 2 * 2
@@ -129,9 +129,12 @@ def test_run_command(data_dir, tmp_path, capsys):
                         ("2n:00-100000", "pixel-1", 32, 32, 2),
                         ("2n:00-100000", "pixel-1", 24, 16, 1)]
     first = records[0]
-    assert list(first)[:11] == ["rule", "rule_origin", "init_recipe", "init_name", "seed",
-                                "width", "height", "steps", "time_bins", "code_version",
-                                "init_hash"]
+    assert list(first)[:15] == ["rule", "rule_canonical", "rule_flipped", "rule_family",
+                                "rule_index", "rule_origin", "init_recipe", "init_name",
+                                "seed", "width", "height", "steps", "time_bins",
+                                "code_version", "init_hash"]
+    assert first["rule_canonical"] == "2n:00-100000" and first["rule_flipped"] is False
+    assert first["rule_family"] is None and first["rule_index"] is None
     assert first["code_version"] == core.code_version()
     assert len(first["activity"]) == 4
 

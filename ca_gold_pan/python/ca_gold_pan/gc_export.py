@@ -86,6 +86,20 @@ def check_init_hash(replay: Replay, store: RecipeStore) -> None:
             "anyway.")
 
 
+def twin_replay(replay: Replay, store: RecipeStore) -> Replay:
+    """The run of the rule's flipped twin from the flipped initial state: the same frames with
+    states flipped. For a record (R, I') of a flip-closed scan this shows "twin R' from I"."""
+    recipe = store.twin(store.get(replay.recipe_id), force=True)
+    assert recipe is not None
+    rule = core.flip_rule(replay.rule)
+    return Replay(
+        rule=rule, recipe_id=recipe.id, seed=replay.seed, width=replay.width,
+        height=replay.height, init_hash=None,
+        description=(f"twin: rule {rule}, initial state {recipe.name or ''} {recipe.id[:12]}, "
+                     f"seed {replay.seed}, size {replay.width}x{replay.height} "
+                     f"(flip of {replay.description})"))
+
+
 def cell2d_rules(rule_code: str) -> dict:
     """The `Cell2dRules` value (as in gc files) of a rule code, on a torus."""
     n, count_self, table = core.parse_rule_code(rule_code)

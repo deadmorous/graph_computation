@@ -1,6 +1,10 @@
 # Initial state recipe "fill-uniform": every cell random, all states equally likely.
 # A gc graph; the runner sets the inputs seed, size and state_count, and takes the
 # state from the output of node initial_state (vibes/000003_scanner-plan.md, M1).
+# Flip-symmetric in distribution: flipping a uniform random field gives another one,
+# so --flip-sym cover adds no flipped variant.
+recipe:
+  flip: self
 graph:
   nodes:
     - name: initial_state

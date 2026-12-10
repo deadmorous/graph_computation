@@ -51,8 +51,14 @@ def cmd_recipe_list(args: argparse.Namespace) -> int:
 
 def cmd_run(args: argparse.Namespace) -> int:
     rules = run_mod.rules_from(args.rule, args.rule_file, args.rule_dir)
+    canonical = args.flip_sym != "off"
+    for spec in args.rules_enum:
+        rules += run_mod.family_rules_from("sum9-enum/v1", spec, canonical)
+    for spec in args.rules_uniform:
+        rules += run_mod.family_rules_from("sum9-uniform/v1", spec, canonical)
     if not rules:
-        raise ValueError("No rules: give --rule, --rule-file or --rule-dir")
+        raise ValueError("No rules: give --rule, --rule-file, --rule-dir, --rules-enum or "
+                         "--rules-uniform")
     metrics = core.metric_names() if args.metrics == "all" else args.metrics.split(",")
     protocol = run_mod.Protocol(steps=args.steps, time_bins=args.time_bins,
                                 metrics=tuple(metrics))
@@ -60,7 +66,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     seeds = run_mod.parse_seeds(args.seeds)
 
     store = RecipeStore()
-    runs = run_mod.expand(rules, args.init, sizes, seeds, store, warn)
+    recipes = args.init
+    if args.flip_sym == "cover":
+        recipes = run_mod.close_under_flip(recipes, store, warn)
+    runs = run_mod.expand(rules, recipes, sizes, seeds, store, warn)
     print(f"{len(runs)} runs", file=sys.stderr)
     records = run_mod.run_all(runs, protocol, store, args.threads,
                               progress=run_mod.stderr_progress)
@@ -84,6 +93,8 @@ def _replay(args: argparse.Namespace, store: RecipeStore) -> gc_export.Replay:
             gc_export.read_record(args.records, args.line), store)
     if not args.ignore_hash:
         gc_export.check_init_hash(replay, store)
+    if args.twin:
+        replay = gc_export.twin_replay(replay, store)
     return replay
 
 
@@ -128,6 +139,10 @@ def add_replay_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--spec", metavar="JSON",
                    help="the run spec instead of a record: {rule, init_recipe, seed, width, "
                         "height}, optionally init_hash")
+    p.add_argument("--twin", action="store_true",
+                   help="replay the rule's flipped twin from the flipped initial state (the "
+                        "same frames, states flipped); for a run (R, I~flip) of a "
+                        "--flip-sym cover scan this is the twin of R from I")
     p.add_argument("--ignore-hash", action="store_true",
                    help="replay even if the recipe now makes a different initial field")
 
@@ -167,6 +182,17 @@ def make_parser() -> argparse.ArgumentParser:
                    help="a .rul file (repeatable)")
     p.add_argument("--rule-dir", action="append", default=[], metavar="DIR",
                    help="all .rul files in a directory, recursively (repeatable)")
+    p.add_argument("--rules-enum", action="append", default=[], metavar="SPACE[:A..B]",
+                   help="rules of sum9-enum/v1 (all rules numbered), e.g. 2n (all) or "
+                        "3n:0..9999 (repeatable)")
+    p.add_argument("--rules-uniform", action="append", default=[], metavar="SPACE:A..B",
+                   help="rules of sum9-uniform/v1 (random), e.g. 3n:0..999 (repeatable)")
+    p.add_argument("--flip-sym", choices=run_mod.FLIP_SYM_MODES, default="cover",
+                   help="flip symmetry (states v -> N-1-v): cover (default): canonical rules "
+                        "from families, and each initial state's flipped variant is added, so "
+                        "both twins are covered; canonical: canonical rules, initial states as "
+                        "given; off: family rules as drawn, initial states as given. Rules "
+                        "given by --rule/--rule-file/--rule-dir always run as given")
     p.add_argument("--init", action="append", required=True, metavar="RECIPE",
                    help="initial-state recipe: preset name (" + ", ".join(preset_names())
                         + "), stored name or id, or a .gc file (repeatable)")

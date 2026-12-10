@@ -25,10 +25,27 @@ from ca_gold_pan.store import RecipeStore
 BATCH_LIMIT = 4096
 
 
+# Most rules one --rules-enum / --rules-uniform spec may give (a guard against e.g. all 4^17
+# rules of 3n).
+MAX_FAMILY_RULES = 1_000_000
+
+FLIP_SYM_MODES = ("cover", "canonical", "off")
+
+
 @dataclass(frozen=True)
 class Rule:
-    code: str
-    origin: str          # "inline" or the path of the .rul file
+    code: str                 # the rule as run
+    origin: str | None        # "inline" or the path of the .rul file; None for family rules
+    canonical: str            # the canonical one of the rule's source table and its twin
+    flipped: bool             # whether `canonical` is the twin of the source table
+    family: str | None = None     # e.g. "sum9-uniform/v1"
+    index: int | None = None      # the rule's index in the family
+
+
+def given_rule(code: str, origin: str) -> Rule:
+    """A rule given by hand or from a file: run as given."""
+    canonical, flipped = core.canonical_rule(code)
+    return Rule(code, origin, canonical, flipped)
 
 
 @dataclass(frozen=True)
@@ -49,14 +66,83 @@ class RunSpec:
 
 
 def rules_from(codes: Iterable[str], files: Iterable[str], dirs: Iterable[str]) -> list[Rule]:
-    rules = [Rule(core.rule_code(*core.parse_rule_code(c)), "inline") for c in codes]
-    rules += [Rule(core.read_rule_file(f), f) for f in files]
+    rules = [given_rule(core.rule_code(*core.parse_rule_code(c)), "inline") for c in codes]
+    rules += [given_rule(core.read_rule_file(f), f) for f in files]
     for d in dirs:
         paths = sorted(Path(d).rglob("*.rul"))
         if not paths:
             raise ValueError(f"No .rul files in {d}")
-        rules += [Rule(core.read_rule_file(str(p)), str(p)) for p in paths]
+        rules += [given_rule(core.read_rule_file(str(p)), str(p)) for p in paths]
     return rules
+
+
+def parse_space(text: str) -> tuple[int, bool]:
+    """`3n` or `2s`: state count and count_self."""
+    try:
+        if text[-1] in "ns":
+            n = int(text[:-1])
+            if 1 <= n <= 254:
+                return n, text[-1] == "s"
+    except (ValueError, IndexError):
+        pass
+    raise ValueError(f"Invalid rule space '{text}': expected e.g. 3n or 2s (state count, then n "
+                     f"or s for count_self)")
+
+
+def parse_range(text: str) -> tuple[int, int]:
+    """`A..B` or `A`."""
+    a, sep, b = text.partition("..")
+    try:
+        first = int(a)
+        last = int(b) if sep else first
+        if 0 <= first <= last < 2**64:
+            return first, last
+    except ValueError:
+        pass
+    raise ValueError(f"Invalid index range '{text}': expected A..B or A, 0 <= A <= B < 2^64")
+
+
+def family_rules_from(family: str, spec: str, canonical: bool) -> list[Rule]:
+    """Rules of a family from a spec: `3n:A..B`, or for sum9-enum also `2n` (all)."""
+    space, sep, rng = spec.partition(":")
+    n, count_self = parse_space(space)
+    if sep:
+        first, last = parse_range(rng)
+    elif family.startswith("sum9-enum/"):
+        size = core.enum_space_size(n, count_self)
+        if size is None:
+            raise ValueError(f"{family}: {space} has 2^64 rules or more")
+        first, last = 0, size - 1
+    else:
+        raise ValueError(f"{family}: give an index range, e.g. {space}:0..999")
+    if last - first + 1 > MAX_FAMILY_RULES:
+        raise ValueError(f"{family} {spec}: {last - first + 1} rules; at most "
+                         f"{MAX_FAMILY_RULES} per spec (give a smaller range)")
+    got = core.family_rules(family, n, count_self, first, last, canonical)
+    rules = []
+    for code, index, flipped in zip(got["code"], got["index"], got["flipped"]):
+        if canonical:
+            rules.append(Rule(code, None, code, bool(flipped), family, int(index)))
+        else:
+            c, f = core.canonical_rule(code)
+            rules.append(Rule(code, None, c, f, family, int(index)))
+    return rules
+
+
+def close_under_flip(recipes: list[str], store: RecipeStore,
+                     warn: Callable[[str], None]) -> list[str]:
+    """The suite with each recipe's flipped variant after it (unless the recipe is marked
+    flip-symmetric, or its variant is already in the suite); as recipe ids."""
+    stored = [store.resolve(r) for r in recipes]
+    ids = [r.id for r in stored]
+    result: list[str] = []
+    for recipe in stored:
+        if recipe.id not in result:
+            result.append(recipe.id)
+        twin = store.twin(recipe)
+        if twin is not None and twin.id not in result and twin.id not in ids:
+            result.append(twin.id)
+    return result
 
 
 def parse_size(text: str) -> tuple[int, int]:
@@ -163,6 +249,10 @@ def run_all(runs: list[RunSpec], protocol: Protocol, store: RecipeStore, threads
 def make_record(run: RunSpec, protocol: Protocol, version: str, values: dict) -> dict:
     record = {
         "rule": run.rule.code,
+        "rule_canonical": run.rule.canonical,
+        "rule_flipped": run.rule.flipped,
+        "rule_family": run.rule.family,
+        "rule_index": run.rule.index,
         "rule_origin": run.rule.origin,
         "init_recipe": run.recipe_id,
         "init_name": run.recipe_name,
