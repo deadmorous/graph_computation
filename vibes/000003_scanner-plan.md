@@ -41,7 +41,8 @@ user needs this from the very first batch).
 Goal: everything needed to name a run and to say what its columns are.
 
 - Trajectory id (rule, init, seed, size) and protocol (steps, time bins, measurement
-  settings), versioned init names (Sessions 2–3 of vibe 000002).
+  settings); versioned init names are already solved by M1's content-addressed recipes.
+- Detailed below: "M2 in detail".
 - Canonical rule form (flip symmetry); families `sum9-table` (explicit, and exhaustive
   enumeration) and `sum9-uniform/v1` (independent counter-based draws), N ≤ 10, in C++, exposed
   to Python.
@@ -320,6 +321,226 @@ strictly (everything specified, nothing extra, errors list the expected keys and
    store; records carry the recipe id and `init_hash`.
 4. Randomness in recipes only from the runner's seed; `random_image` is not usable in recipes.
 5. JSON lines as M1's output (Parquet in M3).
+
+## M2 in detail (2026-12-10)
+
+Status: confirmed by the user (2026-12-10); in progress.
+
+### Facts and what M1 already settled
+
+- Records carry the full run spec: `rule` (code), `init_recipe` (content id), `seed`, `width`,
+  `height`, `steps`, `time_bins`, `code_version`, then `init_hash` and the metrics. The
+  "versioned init names" item of M2 is **solved by M1**: a recipe id is a content hash.
+- 54 columns today. Arrays come in four shape kinds: per time bin (`activity`, ... : length
+  `time_bins`), per state (`euler_final`: length N), and constants (`period_hist_final` 9,
+  `lag_activity` 8, `spatial_corr_final` 5, `temporal_mi_final` 4).
+- Rule codes (`ca/rule_code.hpp`) are exact but not canonical. Rule spaces (choices per entry:
+  N states + NoChange): 2n 3⁹ ≈ 2·10⁴, 2s 3¹⁰ ≈ 6·10⁴, 3n 4¹⁷ ≈ 1.7·10¹⁰, 3s 4¹⁹ ≈ 2.7·10¹¹,
+  4n 5²⁵ ≈ 3·10¹⁷ (all < 2⁶⁴), 4s 5²⁸ ≈ 3.7·10¹⁹ (> 2⁶⁴), 10n 11⁷³.
+- `ca::counter_random(seed, stream, counter)` gives random access to random numbers.
+
+### Time bins: how the series columns are made
+
+(Defined in `ca/include/ca/metrics/metric.hpp`, `RunInfo::time_bin` / `is_sample`.)
+
+- Frames are numbered 0 (initial) to `steps`. **Steps 1..`steps` are split into `time_bins`
+  contiguous bins** of nearly equal length: step `t` is in bin `⌊(t−1)·B/S⌋` (B bins, S steps).
+  A bin has `⌊S/B⌋` or `⌈S/B⌉` steps; with S = 1000, B = 16 that is 62 or 63 steps. The initial
+  frame belongs to no bin. If S < B, some bins are empty.
+- A metric fills a bin in one of two ways:
+  - **Pooled** over every step of the bin: integer counters are summed over the bin's steps,
+    and the value is computed from the sums at the end.
+    - `activity`, `damage`, `filtered_activity` (via `lag_activity`): changed (or differing)
+      cells summed over the bin ÷ (cells × steps in the bin). That equals the mean of the
+      per-step fractions.
+    - `state_entropy`: the entropy of the state histogram pooled over the bin's frames. That
+      is **not** the mean of per-frame entropies: a field alternating between all-0 and all-1
+      gives 1 pooled, 0 per frame.
+  - **Sampled** at one frame, the bin's last step: `ctx_entropy*`, `spatial_corr_*`,
+    `object_density`, `temporal_mi_lag1` (pairs of the sampled frame with frames 1, 2, 4, 8
+    steps back), `shift_match`, `occupied`, `extent`, `gyration`.
+- `*_final` columns are the last bin's value (pooled or sampled, as above), except where the
+  code says otherwise: `activity_last` and `damage_final` are the last step alone,
+  `state_entropy_final` is the last frame alone.
+- Pooled and sampled series of the same run don't describe the same time span, which matters
+  when comparing columns or tuning grades. The registry (section 3) records which kind each
+  series is.
+
+### Scope
+
+In: flip symmetry and canonical rules; the rule families `sum9-enum/v1` (exhaustive
+enumeration) and `sum9-uniform/v1` (random sampling) in C++, bound to Python, usable from `run`;
+the column registry and its check; golden records guarding metric definitions; the run spec as
+a strict Python data structure with a trajectory key.
+Out: (scan, index) run ids, scan descriptions, Parquet (M3); keyed permutation sampler
+(later).
+
+### 1. Flip symmetry and canonical rules (in `ca`)
+
+- Flip: states `v → N−1−v`, sums `s → S−s` with `S = (N−1)·(number of summed cells)`. The
+  flipped rule is `f'(s) = flip(f(S−s))`, NoChange staying NoChange. Then
+  `run(f', flip(I)) = flip(run(f, I))`: the flipped rule from the flipped initial state is the
+  same evolution with colors swapped.
+- `ca::flip(SumRule)`, `ca::canonical(SumRule) -> (rule, flipped)`: the canonical rule is the
+  smaller of the two tables (lexicographically, NoChange after all states).
+- **Twins and initial states.** Let `R'` = `flip(R)` and `I'` = `flip(I)`. The identity
+  `run(R', I) = flip(run(R, I'))` means: the twin from `I` is the canonical rule from `I'`,
+  colors swapped. Three ways to cover twins were considered:
+  - (a) run both twins on the same initial states: complete, but if the suite contains `I'`
+    whenever it contains `I`, half of these runs repeat others up to colors;
+  - (b) run canonical rules only, on any suite: half the cost, but a twin's behavior from `I`
+    is seen only if `I'` happens to be in the suite (e.g. fillers that grow only from a 0 on 1s
+    are missed when the suite has only `pixel-1`);
+  - (c) **chosen: canonical rules only, on a suite closed under flip.** Same coverage as (a)
+    at half the runs. For each recipe in a scan's suite its flipped variant is added
+    automatically: the recipe with a `flip_states` node after `initial_state`, stored as a
+    recipe of its own (own id, name `<name>~flip`), so records and replay need nothing new.
+- **Closure, recipe by recipe:**
+  - pixel and patch presets on background 0 → the same on background N−1 (for N = 2,
+    `pixel-1~flip` is exactly `pixel-0-on-1`; for N > 2 it is pixel N−2 on N−1, not the
+    current `pixel-0-on-1`);
+  - `fill-sparse` → a dense fill;
+  - **random fills with flip-symmetric weights** (`fill-uniform`) are their own twins in
+    distribution, not cell by cell: `flip(fill-uniform(seed))` is another uniform random field.
+    For finding rules this is enough, so such recipes are marked self-twin (`flip: self`) and
+    not doubled. Exact replay of a twin from the very same field then needs the `~flip`
+    variant, which `show` can make on demand.
+- **Option `--flip-sym` with three values** (for `run` now, `scan` in M3; also a field of the
+  scan description):
+  - `cover` (default): option (c): canonical rules, the suite closed under flip, so both
+    twins of every rule are covered;
+  - `canonical`: canonical rules, the suite as given (option (b)): half the runs, twins seen
+    only from initial states that happen to be in the suite;
+  - `off`: the rule generators don't know the symmetry: samplers and enumeration produce
+    tables as drawn (both twins may occur, enumeration covers the whole space), the suite as
+    given.
+  In all three modes records get `rule_canonical` and `rule_flipped` (cheap to compute), so
+  scans made in different modes can be grouped the same way.
+- **Records** keep the rule as run (always canonical in samplers' scans), the recipe as run,
+  plus `rule_flipped` (whether the canonical rule is the flip of the generated table) and
+  `rule_canonical` (equal to `rule` in sampler scans; differs only for rules given by hand or
+  from `.rul` files, which are run as given).
+- **Viewing a twin:** "rule `R'` from `I`" is the record (`R`, `I'`); `show --twin` replays it as
+  `R'` from `I` (same frames, colors swapped back), so the user sees the twin as such.
+- **Metrics under flip:** activity, damage, entropies, spatial correlation, temporal MI, shift
+  matching and growth (whose background is the most frequent state) are flip-invariant;
+  per-state columns (`euler_final`) come in reverse order. Records are not derived for twins:
+  grouping by `rule_canonical` is enough, and M4 can define a twin view if needed.
+- Exhaustive enumeration of canonical rules on a flip-closed suite thus covers every rule of
+  the space on every initial state of the suite, up to colors.
+
+### 2. Rule families (in `ca_gold_pan`, bound to Python)
+
+**Scope.** A rule family is a **source of rules for a scan**: it answers "which rules does this
+scan run", where today rules come only from codes given by hand (`--rule`) or `.rul` files. It is
+used by `run` options now, by the scan description in M3 (its rule source), and its numbers are
+the rules' provenance in records. Search methods that build rules themselves (mutation etc.,
+later) don't use families; their rules are recorded as given.
+
+A family maps a **rule index** (u64) to a rule table, for a given state count N and
+`count_self`; its name carries a version, and what a (family, N, count_self, index) means is
+frozen once used.
+
+- `sum9-enum/v1`: the index is the table read as a number in base N+1 (entry 0 least
+  significant; digit N = NoChange). Index → table and table → index. Only for spaces < 2⁶⁴
+  (up to 4n); larger spaces are refused.
+- `sum9-uniform/v1`: entry j of rule i is
+  `uniform_below(counter_random(K, RuleSample, i·M + j), N+1)` (M entries; digit N =
+  NoChange), with a fixed constant `K` that is part of the family's definition. So there is
+  **one infinite random sequence of rules per (N, count_self)**, and a scan takes a range of
+  indices of it. No user-given key: another key would give just another random sequence,
+  statistically the same as another index range, and ranges are easier to keep track of
+  ("indices 0..999 of 3n are done; continue from 1000"). Index → rule takes microseconds, so
+  nothing needs to be looked up. Draws are independent: the same rule may come up at two
+  indices; repeats are found by the `rule` column, which is the rule's identity anyway.
+- Both families canonicalize unless `--flip-sym off`; `sum9-enum` then enumerates canonical
+  tables only (an index whose table isn't canonical is skipped), `sum9-uniform` returns the
+  canonical form of the drawn table.
+- **Records** get `rule_family` (`sum9-enum/v1`, `sum9-uniform/v1`, or null for rules given by
+  hand or from files) and `rule_index` (u64 or null), as separate columns so they can be
+  filtered and sorted; N and count_self are in the rule code. `rule_origin` stays for files
+  and hand-given rules.
+- **Golden values (a test).** A family is a frozen definition: if a later change of the code
+  (a different RNG stream, entry order, canonicalization) made index 42 give another rule,
+  every stored record saying "`sum9-uniform/v1`, 3n, index 42" would silently point to the
+  wrong rule, and resumed scans would repeat or skip rules. So a test holds literal expected
+  results, e.g. "`sum9-uniform/v1`, 3n, indices 0..4 → these five rule codes" and "`sum9-enum/v1`,
+  2n, index 1234 → this code", and fails if the code ever produces something else. Changing a
+  family on purpose means a new version (`sum9-uniform/v2`), with its own golden values.
+- `run` options: `--rules-enum 2n[:FIRST..LAST]` (all indices, or a range) and
+  `--rules-uniform 3n:FIRST..LAST`.
+
+### 3. The column registry
+
+- `ca_gold_pan/columns.yaml` in this repository (it changes with the code), append-only:
+  ```yaml
+  - id: 17
+    name: activity
+    type: f64            # i64, u64, f64, str
+    shape: time_bins     # scalar, time_bins, state_count, or a number
+    bins: pooled         # for shape time_bins: pooled or sampled (see "Time bins")
+    status: active       # active, retired
+    since: 2026-12-07
+    doc: Fraction of cells changing per step, pooled over each time bin.
+  ```
+  Ids are 16-bit and never reused; names are unique and never reused either (a changed metric
+  gets a new name, e.g. `ctx_entropy_v2`, and a new id; the old one is retired).
+- Covers every column: run spec columns, `init_hash`, metrics, and later grades and marks.
+- **Check:** `run` (and later `scan`) refuses columns that are unregistered, of another type or
+  shape, or retired. A pytest test runs a tiny batch for N = 2, 3, 10 and both `count_self`
+  values and checks the registry against it, so a new metric fails the tests until registered.
+- `ca_gold_pan columns` lists the registry (id, name, type, shape, status).
+
+### 4. Golden records (guard against silent changes of metrics)
+
+- A small fixed set of runs (a few rules × presets × seeds, small fields, all metrics) with
+  their full records stored in `ca_gold_pan/python/tests/golden/records.jsonl`.
+- A test recomputes them and compares bit for bit (as JSON). Any change of a metric's values
+  fails it, forcing an explicit decision: a bug fix that changes meaning → new column name and
+  id; otherwise regenerate the golden file (`--update-golden`) in the same commit.
+- This is what makes "a column name means one definition" enforceable.
+
+### 5. Run spec and trajectory key (Python)
+
+- A `RunSpec` dataclass with strict JSON (de)serialization (everything required, nothing
+  extra, errors list expected keys), used by `run`, `gc`, `show` (replacing the ad-hoc checks)
+  and later by `scan`:
+  trajectory = (`rule`, `init_recipe`, `width`, `height`, `seed`);
+  protocol = (`steps`, `time_bins`, metric list).
+- `trajectory_key`: `"<rule>|<init_recipe>|<W>x<H>|<seed>"`, a readable string identifying the
+  sequence of frames (replay needs only it). It is derivable from the record, so it is not
+  stored as a column; M3 decides what Parquet stores.
+
+### Steps
+
+1. `ca::flip`, `ca::canonical` (gtest: flipped run = flipped evolution; canonical is idempotent
+   and equal for twins); the `flip_states` node.
+2. Families `sum9-enum/v1`, `sum9-uniform/v1` in C++ with golden values; bindings.
+3. `run`: `--rules-enum`, `--rules-uniform`, `--flip-sym`; records get `rule_canonical`,
+   `rule_flipped`, `rule_family`, `rule_index`.
+4. `columns.yaml` with all current columns; the check in `run`; `ca_gold_pan columns`; the
+   registry test.
+5. Golden records and their test.
+6. `RunSpec` with strict (de)serialization; `gc` / `show` use it.
+7. Docs.
+
+**Done when:** `ca_gold_pan run --rules-uniform 3n:0..999 --init pixel-1 --init pixel-0-on-1
+-o x.jsonl` gives 2000 records of canonical rules, every column registered, and the golden
+test guards the metrics.
+
+### Decisions (confirmed 2026-12-10)
+
+1. Twins: canonical rules only, suites closed under flip automatically (`~flip` recipes via a
+   `flip_states` node; flip-symmetric random fills count as self-twins); records keep rule and
+   recipe as run plus `rule_canonical` / `rule_flipped`; `show --twin`; `--flip-sym
+   cover|canonical|off` (default `cover`).
+2. `sum9-uniform/v1`: NoChange as likely as each state (N+1 equal choices per entry); one
+   fixed sequence per (N, count_self), no user key; records get `rule_family` and
+   `rule_index` columns. A family with a NoChange probability parameter may come later if
+   scans show a need; NoChange gets no further special treatment.
+3. Exhaustive enumeration only for spaces < 2⁶⁴; canonical rules only unless `--flip-sym off`.
+4. Registry in this repository, `ca_gold_pan/columns.yaml`; unique, never-reused ids and names.
+5. Golden records test, regenerated explicitly.
 
 ## Brainstorm for M3: the scan description
 
