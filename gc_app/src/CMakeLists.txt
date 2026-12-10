@@ -10,6 +10,7 @@ add_library(gc_app-lib STATIC
     nodes/cell_aut/cell2d.cpp
     nodes/cell_aut/cell2d_min_state.cpp
     nodes/cell_aut/clamp_states.cpp
+    nodes/cell_aut/flip_states.cpp
     nodes/cell_aut/fit_image.cpp
     nodes/cell_aut/gen_cmap_reader.cpp
     nodes/cell_aut/gen_rule_reader.cpp

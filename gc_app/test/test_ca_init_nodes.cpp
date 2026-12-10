@@ -1,6 +1,6 @@
 /** @file
  * @brief Tests of the nodes making initial states from recipes:
- * `ca_initial_state`, `fit_image`, `clamp_states`.
+ * `ca_initial_state`, `fit_image`, `clamp_states`, `flip_states`.
  *
  * Copyright (C) 2026 MPK Software, St.-Petersburg, Russia
  *
@@ -9,6 +9,7 @@
 
 #include "gc_app/nodes/cell_aut/ca_initial_state.hpp"
 #include "gc_app/nodes/cell_aut/clamp_states.hpp"
+#include "gc_app/nodes/cell_aut/flip_states.hpp"
 #include "gc_app/nodes/cell_aut/fit_image.hpp"
 #include "gc_app/node_registry.hpp"
 #include "gc_app/type_registry.hpp"
@@ -146,6 +147,32 @@ TEST(GcApp_Node, ClampStates)
     EXPECT_EQ(outputs[0].as<I8Image>().data, (std::vector<int8_t>{0, 2, 2, 2}));
 
     inputs[1] = uint8_t{0};
+    EXPECT_THROW(node->compute_outputs(outputs, inputs, {}, {}),
+                 std::invalid_argument);
+}
+
+TEST(GcApp_Node, FlipStates)
+{
+    auto node = cell_aut::make_flip_states({}, {});
+    ASSERT_EQ(node->input_count(), 2_gc_ic);
+
+    auto inputs = mpk::mix::value::ValueVec(2);
+    auto outputs = mpk::mix::value::ValueVec(1);
+    node->default_inputs(inputs);
+
+    inputs[0] = I8Image{.size = {4, 1}, .data = {0, 1, 2, 0}};
+    inputs[1] = uint8_t{3};
+    node->compute_outputs(outputs, inputs, {}, {});
+    EXPECT_EQ(outputs[0].as<I8Image>().data, (std::vector<int8_t>{2, 1, 0, 2}));
+
+    // State 254 of 255 states is stored as -2; it flips to 0, and 0 to 254.
+    inputs[0] = I8Image{.size = {2, 1}, .data = {-2, 0}};
+    inputs[1] = uint8_t{255};
+    node->compute_outputs(outputs, inputs, {}, {});
+    EXPECT_EQ(outputs[0].as<I8Image>().data, (std::vector<int8_t>{0, -2}));
+
+    inputs[0] = I8Image{.size = {1, 1}, .data = {3}};
+    inputs[1] = uint8_t{3};
     EXPECT_THROW(node->compute_outputs(outputs, inputs, {}, {}),
                  std::invalid_argument);
 }

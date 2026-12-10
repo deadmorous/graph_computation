@@ -13,6 +13,7 @@
 #include "gc_app/nodes/cell_aut/ca_initial_state.hpp"
 #include "gc_app/nodes/cell_aut/cell2d.hpp"
 #include "gc_app/nodes/cell_aut/clamp_states.hpp"
+#include "gc_app/nodes/cell_aut/flip_states.hpp"
 #include "gc_app/nodes/cell_aut/fit_image.hpp"
 #include "gc_app/nodes/cell_aut/gen_cmap_reader.hpp"
 #include "gc_app/nodes/cell_aut/gen_rule_reader.hpp"
@@ -48,6 +49,7 @@ auto populate_node_registry(gc::ComputationNodeRegistry& result)
     GC_APP_REGISTER(cell_aut, ca_initial_state);
     GC_APP_REGISTER(cell_aut, cell2d);
     GC_APP_REGISTER(cell_aut, clamp_states);
+    GC_APP_REGISTER(cell_aut, flip_states);
     GC_APP_REGISTER(cell_aut, fit_image);
     GC_APP_REGISTER(cell_aut, gen_cmap_reader);
     GC_APP_REGISTER(cell_aut, gen_rule_reader);

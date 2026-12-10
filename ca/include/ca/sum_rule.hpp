@@ -53,6 +53,26 @@ auto required_map_size(
 /// or a valid state. Maps not needed for the topology are not checked.
 auto validate(const SumRule& rule, Topology topology) -> void;
 
+/// The flipped twin of `rule`: states `v -> state_count-1-v` and sums
+/// `s -> S-s` (S the maximum sum), i.e. `f'(s) = flip(f(S-s))`, NoChange
+/// staying NoChange. Running the twin from the flipped initial state gives the
+/// flipped evolution. Flips each non-empty map, cut to its required size.
+auto flip(const SumRule& rule) -> SumRule;
+
+struct CanonicalRule final
+{
+    SumRule rule;
+
+    /// Whether `rule` is the flip of the given rule (false for rules that
+    /// are their own twins).
+    bool flipped{};
+};
+
+/// The canonical one of `rule` and its flipped twin: the smaller of the two
+/// by their maps (`map9`, then `map6`, `map4`), compared lexicographically
+/// with NoChange after all states. Maps are cut to their required sizes.
+auto canonical(const SumRule& rule) -> CanonicalRule;
+
 /// The next state of a cell whose current state is `state` and whose
 /// neighborhood sum is `sum`. The sum must be a valid index in `map`.
 CA_HOST_DEVICE inline auto next_state(
