@@ -19,6 +19,7 @@ import numpy as np
 
 import _ca_gold_pan as core
 
+from ca_gold_pan import columns as columns_mod
 from ca_gold_pan.store import RecipeStore
 
 # Runs per call of the C++ batch runner: bounds memory, gives progress granularity.
@@ -214,6 +215,7 @@ def run_all(runs: list[RunSpec], protocol: Protocol, store: RecipeStore, threads
         groups[(n, count_self, run.width, run.height)].append(i)
 
     version = core.code_version()
+    registry = columns_mod.load()
     texts: dict[str, str] = {}
     records: list[dict | None] = [None] * len(runs)
     done = 0
@@ -240,8 +242,10 @@ def run_all(runs: list[RunSpec], protocol: Protocol, store: RecipeStore, threads
                 seeds=np.array([runs[i].seed for i in chunk], dtype=np.uint64),
                 threads=threads, progress=chunk_progress)
             for k, i in enumerate(chunk):
-                records[i] = make_record(runs[i], protocol, version,
-                                         {name: col[k] for name, col in columns.items()})
+                record = make_record(runs[i], protocol, version,
+                                     {name: col[k] for name, col in columns.items()})
+                registry.check_record(record, protocol.time_bins, n)
+                records[i] = record
             done += len(chunk)
     return records  # type: ignore[return-value]
 

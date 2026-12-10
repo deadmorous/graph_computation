@@ -1,0 +1,477 @@
+# The column registry of ca_gold_pan (vibes/000003_scanner-plan.md, M2).
+#
+# Append-only. Every column of a record is registered here: ids (16-bit) and names are
+# never reused. A metric whose meaning changes gets a new name and id; the old entry gets
+# status: retired. `run` refuses unregistered, retired or mismatching columns, and a test
+# checks this file against the columns the code produces.
+#
+# type: str, bool, i64, u64, f64 (null allowed: NaN, not measured, not applicable).
+# shape: scalar, time_bins, state_count, or a fixed length.
+# bins: for shape time_bins: pooled (counted over every step of a time bin) or sampled
+#   (measured at the bin's last frame); see "Time bins" in the plan.
+# metric: the metric (ca::metrics) producing the column; absent for run-spec columns.
+
+- id: 1
+  name: rule
+  type: str
+  shape: scalar
+  status: active
+  since: 2026-12-09
+  doc: "The rule as run, as a rule code (e.g. 2n:00-100000)."
+- id: 2
+  name: rule_canonical
+  type: str
+  shape: scalar
+  status: active
+  since: 2026-12-10
+  doc: "The canonical one of the rule's source table (as drawn by a family, or as given) and its flipped twin."
+- id: 3
+  name: rule_flipped
+  type: bool
+  shape: scalar
+  status: active
+  since: 2026-12-10
+  doc: "Whether rule_canonical is the flipped twin of the source table."
+- id: 4
+  name: rule_family
+  type: str
+  shape: scalar
+  status: active
+  since: 2026-12-10
+  doc: "The family the rule came from (sum9-enum/v1, sum9-uniform/v1); null for rules given by hand or from files."
+- id: 5
+  name: rule_index
+  type: u64
+  shape: scalar
+  status: active
+  since: 2026-12-10
+  doc: "The rule's index in its family; null if not from a family."
+- id: 6
+  name: rule_origin
+  type: str
+  shape: scalar
+  status: active
+  since: 2026-12-09
+  doc: "For rules given by hand: inline; from a file: its path; null for family rules."
+- id: 7
+  name: init_recipe
+  type: str
+  shape: scalar
+  status: active
+  since: 2026-12-09
+  doc: "Id (SHA-256) of the initial-state recipe in the recipe store."
+- id: 8
+  name: init_name
+  type: str
+  shape: scalar
+  status: active
+  since: 2026-12-09
+  doc: "A name of the recipe at the time of the run (names may move; the id is authoritative)."
+- id: 9
+  name: seed
+  type: u64
+  shape: scalar
+  status: active
+  since: 2026-12-09
+  doc: "Seed given to the recipe (and to damage spreading)."
+- id: 10
+  name: width
+  type: i64
+  shape: scalar
+  status: active
+  since: 2026-12-09
+  doc: "Field width (torus)."
+- id: 11
+  name: height
+  type: i64
+  shape: scalar
+  status: active
+  since: 2026-12-09
+  doc: "Field height (torus)."
+- id: 12
+  name: steps
+  type: i64
+  shape: scalar
+  status: active
+  since: 2026-12-09
+  doc: "Number of steps; frames 0..steps."
+- id: 13
+  name: time_bins
+  type: i64
+  shape: scalar
+  status: active
+  since: 2026-12-09
+  doc: "Number of time bins of time-series columns."
+- id: 14
+  name: code_version
+  type: str
+  shape: scalar
+  status: active
+  since: 2026-12-09
+  doc: "git describe of the code that made the record."
+- id: 15
+  name: init_hash
+  type: u64
+  shape: scalar
+  status: active
+  since: 2026-12-09
+  doc: "Hash of the initial field (ca::metrics::frame_hash), to detect changed recipes."
+- id: 16
+  name: activity
+  type: f64
+  shape: time_bins
+  bins: pooled
+  metric: activity
+  status: active
+  since: 2026-12-07
+  doc: "Fraction of cells changing per step."
+- id: 17
+  name: activity_mean
+  type: f64
+  shape: scalar
+  metric: activity
+  status: active
+  since: 2026-12-07
+  doc: "Fraction of cells changing per step, mean over all steps."
+- id: 18
+  name: activity_last
+  type: f64
+  shape: scalar
+  metric: activity
+  status: active
+  since: 2026-12-07
+  doc: "Fraction of cells changing on the last step."
+- id: 19
+  name: state_entropy
+  type: f64
+  shape: time_bins
+  bins: pooled
+  metric: state_entropy
+  status: active
+  since: 2026-12-07
+  doc: "Entropy of the state histogram summed over the bin's frames, normalized by log2(state_count)."
+- id: 20
+  name: state_entropy_final
+  type: f64
+  shape: scalar
+  metric: state_entropy
+  status: active
+  since: 2026-12-07
+  doc: "Normalized entropy of the state histogram of the final frame."
+- id: 21
+  name: dominant_state_frac_final
+  type: f64
+  shape: scalar
+  metric: state_entropy
+  status: active
+  since: 2026-12-07
+  doc: "Largest share of one state in the final frame."
+- id: 22
+  name: cycle_period
+  type: i64
+  shape: scalar
+  metric: global_cycle
+  status: active
+  since: 2026-12-07
+  doc: "Period of the first exact repetition of the whole frame (up to 64), 0 if none; 1 for a frozen field."
+- id: 23
+  name: cycle_start
+  type: i64
+  shape: scalar
+  metric: global_cycle
+  status: active
+  since: 2026-12-07
+  doc: "First frame of the cycle, -1 if none."
+- id: 24
+  name: period_hist_final
+  type: f64
+  shape: 9
+  metric: periods
+  status: active
+  since: 2026-12-07
+  doc: "Fractions of cells with period 0 (aperiodic), 1, ..., 8 at the end of the run."
+- id: 25
+  name: dominant_period
+  type: i64
+  shape: scalar
+  metric: periods
+  status: active
+  since: 2026-12-07
+  doc: "Most common cell period at the end (0..8)."
+- id: 26
+  name: best_lag
+  type: i64
+  shape: scalar
+  metric: periods
+  status: active
+  since: 2026-12-07
+  doc: "Lag 1..8 with the lowest activity over the last time bin (smallest on ties)."
+- id: 27
+  name: best_lag_activity
+  type: f64
+  shape: scalar
+  metric: periods
+  status: active
+  since: 2026-12-07
+  doc: "Activity at best_lag over the last time bin."
+- id: 28
+  name: lag_activity
+  type: f64
+  shape: 8
+  metric: periods
+  status: active
+  since: 2026-12-07
+  doc: "Activity at lags 1..8 (cells differing from p steps earlier) over the last time bin."
+- id: 29
+  name: filtered_activity
+  type: f64
+  shape: time_bins
+  bins: pooled
+  metric: periods
+  status: active
+  since: 2026-12-07
+  doc: "Activity at best_lag."
+- id: 30
+  name: ctx_entropy
+  type: f64
+  shape: time_bins
+  bins: sampled
+  metric: context_entropy
+  status: active
+  since: 2026-12-07
+  doc: "Context entropy (state given W, NW, N, NE neighbors), normalized; scale 1."
+- id: 31
+  name: ctx_entropy_final
+  type: f64
+  shape: scalar
+  metric: context_entropy
+  status: active
+  since: 2026-12-07
+  doc: "Context entropy of the final frame, scale 1."
+- id: 32
+  name: ctx_entropy_s2
+  type: f64
+  shape: time_bins
+  bins: sampled
+  metric: context_entropy
+  status: active
+  since: 2026-12-07
+  doc: "Context entropy of the field coarse-grained by 2x2 block majority."
+- id: 33
+  name: ctx_entropy_s2_final
+  type: f64
+  shape: scalar
+  metric: context_entropy
+  status: active
+  since: 2026-12-07
+  doc: "Context entropy of the final frame at scale 2."
+- id: 34
+  name: ctx_entropy_s4
+  type: f64
+  shape: time_bins
+  bins: sampled
+  metric: context_entropy
+  status: active
+  since: 2026-12-07
+  doc: "Context entropy of the field coarse-grained twice (scale 4)."
+- id: 35
+  name: ctx_entropy_s4_final
+  type: f64
+  shape: scalar
+  metric: context_entropy
+  status: active
+  since: 2026-12-07
+  doc: "Context entropy of the final frame at scale 4."
+- id: 36
+  name: spatial_corr_final
+  type: f64
+  shape: 5
+  metric: spatial_corr
+  status: active
+  since: 2026-12-07
+  doc: "Spatial correlation at offsets 1, 2, 4, 8, 16 in the final frame: (P_eq - sum p^2) / (1 - sum p^2)."
+- id: 37
+  name: spatial_corr_d1
+  type: f64
+  shape: time_bins
+  bins: sampled
+  metric: spatial_corr
+  status: active
+  since: 2026-12-07
+  doc: "Spatial correlation at offset 1."
+- id: 38
+  name: spatial_corr_d4
+  type: f64
+  shape: time_bins
+  bins: sampled
+  metric: spatial_corr
+  status: active
+  since: 2026-12-07
+  doc: "Spatial correlation at offset 4."
+- id: 39
+  name: euler_final
+  type: f64
+  shape: state_count
+  metric: euler
+  status: active
+  since: 2026-12-07
+  doc: "Euler number (8-connectivity) of each state's cells in the final frame."
+- id: 40
+  name: objects_final
+  type: i64
+  shape: scalar
+  metric: euler
+  status: active
+  since: 2026-12-07
+  doc: "Euler number of the objects (cells not in the most common state) in the final frame."
+- id: 41
+  name: object_density
+  type: f64
+  shape: time_bins
+  bins: sampled
+  metric: euler
+  status: active
+  since: 2026-12-07
+  doc: "Euler number of the objects per 1000 cells."
+- id: 42
+  name: temporal_mi_final
+  type: f64
+  shape: 4
+  metric: temporal_mi
+  status: active
+  since: 2026-12-07
+  doc: "Mutual information of a cell's states at t-lag and t, normalized, at lags 1, 2, 4, 8, for the final frame."
+- id: 43
+  name: temporal_mi_lag1
+  type: f64
+  shape: time_bins
+  bins: sampled
+  metric: temporal_mi
+  status: active
+  since: 2026-12-07
+  doc: "Temporal mutual information at lag 1."
+- id: 44
+  name: shift_match_final
+  type: f64
+  shape: scalar
+  metric: shift_matching
+  status: active
+  since: 2026-12-07
+  doc: "Best non-zero-shift match (lags 1, 2, 4, 8, shifts up to 2) of object cells in the final frame."
+- id: 45
+  name: shift_match_final_lag
+  type: i64
+  shape: scalar
+  metric: shift_matching
+  status: active
+  since: 2026-12-07
+  doc: "Lag of shift_match_final."
+- id: 46
+  name: shift_match_final_dx
+  type: i64
+  shape: scalar
+  metric: shift_matching
+  status: active
+  since: 2026-12-07
+  doc: "Shift dx of shift_match_final."
+- id: 47
+  name: shift_match_final_dy
+  type: i64
+  shape: scalar
+  metric: shift_matching
+  status: active
+  since: 2026-12-07
+  doc: "Shift dy of shift_match_final."
+- id: 48
+  name: shift_match_zero_final
+  type: f64
+  shape: scalar
+  metric: shift_matching
+  status: active
+  since: 2026-12-07
+  doc: "Zero-shift match at the lag of shift_match_final."
+- id: 49
+  name: shift_match
+  type: f64
+  shape: time_bins
+  bins: sampled
+  metric: shift_matching
+  status: active
+  since: 2026-12-07
+  doc: "Best non-zero-shift match."
+- id: 50
+  name: damage
+  type: f64
+  shape: time_bins
+  bins: pooled
+  metric: damage
+  status: active
+  since: 2026-12-07
+  doc: "Hamming distance (fraction of cells) to a twin run started with a few perturbed cells."
+- id: 51
+  name: damage_initial
+  type: f64
+  shape: scalar
+  metric: damage
+  status: active
+  since: 2026-12-07
+  doc: "Damage distance in frame 0."
+- id: 52
+  name: damage_final
+  type: f64
+  shape: scalar
+  metric: damage
+  status: active
+  since: 2026-12-07
+  doc: "Damage distance on the last step."
+- id: 53
+  name: damage_healed_at
+  type: i64
+  shape: scalar
+  metric: damage
+  status: active
+  since: 2026-12-07
+  doc: "First step where the twin runs coincide, -1 if never."
+- id: 54
+  name: occupied
+  type: f64
+  shape: time_bins
+  bins: sampled
+  metric: growth
+  status: active
+  since: 2026-12-07
+  doc: "Fraction of cells not in the background state (the initial frame's most common state)."
+- id: 55
+  name: occupied_final
+  type: f64
+  shape: scalar
+  metric: growth
+  status: active
+  since: 2026-12-07
+  doc: "Occupied fraction in the final frame."
+- id: 56
+  name: extent
+  type: f64
+  shape: time_bins
+  bins: sampled
+  metric: growth
+  status: active
+  since: 2026-12-07
+  doc: "Larger of max|dx|/(width/2) and max|dy|/(height/2) of occupied cells from the center."
+- id: 57
+  name: extent_final
+  type: f64
+  shape: scalar
+  metric: growth
+  status: active
+  since: 2026-12-07
+  doc: "Extent in the final frame."
+- id: 58
+  name: gyration
+  type: f64
+  shape: time_bins
+  bins: sampled
+  metric: growth
+  status: active
+  since: 2026-12-07
+  doc: "Radius of gyration of occupied cells around the center / (min(width, height)/2)."

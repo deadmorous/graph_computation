@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 
+from ca_gold_pan import columns as columns_mod
 from ca_gold_pan import gc_export
 from ca_gold_pan import run as run_mod
 from ca_gold_pan.store import RecipeStore, data_dir, preset_names
@@ -78,6 +79,17 @@ def cmd_run(args: argparse.Namespace) -> int:
     else:
         with open(args.output, "w") as out:
             run_mod.write_jsonl(records, out)
+    return 0
+
+
+def cmd_columns(args: argparse.Namespace) -> int:
+    registry = columns_mod.load()
+    for c in registry.columns:
+        if c.status != "active" and not args.all:
+            continue
+        shape = c.shape if c.bins is None else f"{c.shape} ({c.bins})"
+        line = f"{c.id:5}  {c.name:26} {c.type:4}  {str(shape):20} {c.status:7}"
+        print(f"{line}  {c.doc}" if args.doc else line.rstrip())
     return 0
 
 
@@ -209,6 +221,14 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--output", required=True,
                    help="output file (JSON lines), or - for stdout")
     p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser(
+        "columns", help="list the column registry",
+        description="Lists the registered record columns (ca_gold_pan/columns.yaml): id, "
+                    "name, type, shape, status.")
+    p.add_argument("--all", action="store_true", help="include retired columns")
+    p.add_argument("--doc", action="store_true", help="also print each column's description")
+    p.set_defaults(func=cmd_columns)
 
     p = sub.add_parser(
         "gc", help="write a gc_visual file replaying a run",
