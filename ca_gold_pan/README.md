@@ -46,6 +46,53 @@ refers to are copied under the hash of their contents, and names map to ids. The
 grows, so a recipe id in a record always means the same recipe. Records also hold `init_hash`,
 the hash of the initial field, which `gc` / `show` check.
 
+A recipe may have a top-level section `recipe: {flip: self}`, marking it flip-symmetric in
+distribution (`fill-uniform`), or `recipe: {flipped_from: <id>}` (set in generated flipped
+variants; see below).
+
+### Rule families and the flip symmetry
+
+Besides rules given by hand (`--rule`, `--rule-file`, `--rule-dir`), `run` takes rules from
+**families**, which number rules for a state count N and `count_self` (a space such as `3n`
+or `2s`):
+
+- `sum9-enum/v1` (`--rules-enum 2n` or `2n:A..B`): the table read as a number in base N+1;
+  all rules for spaces below 2^64 (up to `4n`).
+- `sum9-uniform/v1` (`--rules-uniform 3n:A..B`): rule i is drawn at random, each entry
+  uniform over the N states and NoChange, from one fixed sequence per space; continue a sample
+  by taking the next index range.
+
+What an index means is frozen (golden values in `test/test_rule_family.cpp`); a changed
+definition is a new version. Records get `rule_family` and `rule_index`.
+
+**Flip symmetry:** with states `v -> N-1-v` and sums `s -> S-s`, every rule R has a twin R'
+that, from the flipped initial state, gives the same evolution with states flipped. Of each
+pair one is **canonical** (the smaller table). `--flip-sym`:
+
+- `cover` (default): family rules are canonical, and each initial-state recipe gets its
+  flipped variant `<name>~flip` (a `flip_states` node after the recipe; stored like any
+  recipe), unless marked `flip: self`. So both twins of every rule are covered at half the
+  runs;
+- `canonical`: canonical family rules, recipes as given;
+- `off`: family rules as drawn, recipes as given.
+
+Rules given by hand always run as given. Records get `rule_canonical` and `rule_flipped`
+(whether the canonical rule is the twin of the source table) in every mode. A run of R from
+`I~flip` *is* the twin R' from I, colors swapped: `show --twin` replays it that way.
+
+### Columns, golden records
+
+Every record column is registered in `columns.yaml` (append-only, 16-bit ids; type, shape,
+pooled or sampled time bins, producing metric, description); `ca_gold_pan columns --doc` lists
+it. `run` refuses records with unregistered or mismatching columns, and a test checks that the
+registry and the code agree: register a new metric's columns, and give a column whose meaning
+changes a new name.
+
+`python/tests/test_golden.py` recomputes 30 fixed runs and compares them exactly with
+`python/tests/golden/records.jsonl`, so no metric changes silently. For an intended change:
+new column names as above, then `pytest ca_gold_pan/python/tests/test_golden.py
+--update-golden` in the same commit.
+
 ### Commands
 
 ```bash
@@ -53,17 +100,23 @@ ca_gold_pan run --rule-dir examples/cell_aut/rules --init pixel-0-on-1 --init fi
     --size 64 --seeds 1..3 -o runs.jsonl          # rules x recipes x sizes x seeds
 ca_gold_pan show runs.jsonl --line 5              # replay a run in gc_visual
 ca_gold_pan gc runs.jsonl --line 5 -o run.gc      # just write the gc_visual file
+ca_gold_pan run --rules-uniform 3n:0..999 --init pixel-1 -o r.jsonl   # + pixel-1~flip
+ca_gold_pan run --rules-enum 2n --init fill-uniform -o all2n.jsonl     # all canonical 2n rules
+ca_gold_pan show r.jsonl --line 2 --twin          # the twin of the rule, from pixel-1
 ca_gold_pan gc --spec '{"rule": "2n:00-100000", "init_recipe": "fill-uniform",
     "seed": 1, "width": 64, "height": 64}' -o life.gc
 ca_gold_pan recipe add my_pattern.gc              # freeze a recipe; or pass it to --init
 ca_gold_pan recipe list
+ca_gold_pan columns --doc                         # the column registry
 ca_gold_pan metrics
 ca_gold_pan version
 ```
 
-`run` writes one JSON record per run: the run spec (`rule`, `rule_origin`, `init_recipe`,
-`init_name`, `seed`, `width`, `height`, `steps`, `time_bins`, `code_version`), then `init_hash`
-and the metric columns. Runs are grouped into batches by state count and size; results don't
+`run` writes one JSON record per run: the rule and its provenance (`rule`, `rule_canonical`,
+`rule_flipped`, `rule_family`, `rule_index`, `rule_origin`), the initial state (`init_recipe`,
+`init_name`), `seed`, `width`, `height`, `steps`, `time_bins`, `code_version`, then
+`init_hash` and the metric columns. The **trajectory** (rule, init_recipe, size, seed) is all
+a replay needs; `gc --spec` takes exactly these keys (and optionally `init_hash`). Runs are grouped into batches by state count and size; results don't
 depend on the number of threads. `show` uses `$CA_GOLD_PAN_GC_VISUAL`, set by the launcher to
 the build's `gc_visual` when it is built.
 

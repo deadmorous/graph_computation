@@ -324,7 +324,7 @@ strictly (everything specified, nothing extra, errors list the expected keys and
 
 ## M2 in detail (2026-12-10)
 
-Status: confirmed by the user (2026-12-10); in progress.
+Status: confirmed by the user (2026-12-10); implemented (2026-12-10), see Progress.
 
 ### Facts and what M1 already settled
 
@@ -600,3 +600,44 @@ Decisions made while implementing:
 Known issue (not from M1): three `gc_app` tests (`GenCmapReader`, `GenRuleReader`,
 `ImageLoader`) read `data/...` relative to the working directory, so they fail when
 `gc-app-test` is not started from its build directory; `ctest` starts it there.
+
+**2026-12-10, M2 implemented** (commits `d59b593` .. this one):
+
+- `ca::flip`, `ca::canonical` (tests: the twin from the flipped field gives the flipped
+  evolution, torus and rectangle); `gc_app` node `flip_states`.
+- `ca_gold_pan::RuleFamily`: `sum9-enum/v1`, `sum9-uniform/v1` (key
+  `0x73756d39756e6931 ^ (2N + count_self)`, stream `RngStream::RuleSample`), golden values;
+  bound to Python with `canonical_rule`, `flip_rule`, `enum_index`, `enum_space_size`.
+- `run`: `--rules-enum`, `--rules-uniform`, `--flip-sym cover|canonical|off`; flipped recipe
+  variants `<name>~flip` in the store (`recipe: {flipped_from: <id>}`); `fill-uniform` marked
+  `recipe: {flip: self}`; `gc` / `show --twin`.
+- `ca_gold_pan/columns.yaml` (58 columns), checked on every record; `ca_gold_pan columns`;
+  registry test over N = 2, 3, 10 and both `count_self`.
+- Golden records (30 runs) in `ca_gold_pan/python/tests/golden/`.
+- `spec.Trajectory` / `spec.Protocol`, strict; `Trajectory.key`.
+- Done criterion: `run --rules-uniform 3n:0..999 --init pixel-1 --init pixel-0-on-1` gives
+  **4000** records under the default `--flip-sym cover` (each recipe plus its `~flip`; 2000
+  with `--flip-sym canonical`), 1000 distinct canonical rules, all columns registered; 8 s on
+  this machine (32 threads, 64x64, 1000 steps, all metrics).
+
+Decisions made while implementing:
+
+- The recipe metadata lives in the recipe file itself, as a top-level `recipe` section
+  (`flip: self` or `flipped_from`); gc tools ignore it.
+- A flipped variant is named after the recipe (`pixel-1~flip`) and flipping it again gives
+  back the original's id; if the suite already contains the variant, it isn't added twice.
+- `show --twin` of a `flip: self` recipe builds its exact flip on demand
+  (`fill-uniform~flip`).
+- Registry entries also record the producing `metric`; types include `bool`; `null` is
+  allowed for every column (NaN, not measured, not applicable).
+- Golden records use copies of the recipes (`tests/golden/recipes`), so preset edits don't
+  change their ids; `code_version` is not compared.
+- A `--rules-enum` / `--rules-uniform` spec gives at most 10⁶ rules (a guard against e.g.
+  all 1.7·10¹⁰ rules of `3n`).
+
+Open points:
+
+- For N = 2, `pixel-1~flip` and `pixel-0-on-1` make the same field under different ids, so a
+  suite with both runs those twice; detecting equal fields could merge them (M3).
+- Golden values are pinned on this machine; whether all metrics are bit-identical across
+  compilers/CPUs (`log2` in `finish()`) is untested.
