@@ -15,6 +15,7 @@ import yaml
 
 import _ca_gold_pan as core
 
+from ca_gold_pan.spec import Trajectory
 from ca_gold_pan.store import RecipeStore
 
 NO_CHANGE = 255
@@ -27,11 +28,6 @@ PALETTE = [
     0xffffe119, 0xff42d4f4, 0xfff032e6, 0xfff58231, 0xff808080,
 ]
 OVERFLOW_COLOR = 0xffff00ff
-
-SPEC_KEYS = {"rule", "init_recipe", "seed", "width", "height"}
-OPTIONAL_SPEC_KEYS = {"init_hash", "init_name", "rule_origin", "steps", "time_bins",
-                      "code_version"}
-
 
 class InitHashMismatch(ValueError):
     pass
@@ -49,27 +45,23 @@ class Replay:
 
 
 def replay_from_record(record: dict, store: RecipeStore, strict_keys: bool = False) -> Replay:
-    """The replay spec of a run record. `strict_keys`: only run-spec keys are allowed (for a
-    spec given by hand); records may have metric columns too."""
-    if not isinstance(record, dict):
-        raise ValueError("A run record must be a JSON object")
-    missing = SPEC_KEYS - record.keys()
-    if missing:
-        raise ValueError(f"Run record lacks {', '.join(sorted(missing))}; "
-                         f"required: {', '.join(sorted(SPEC_KEYS))}")
+    """The replay of a run record (`strict_keys`: a spec given by hand, which has exactly the
+    trajectory keys and optionally init_hash)."""
     if strict_keys:
-        extra = record.keys() - SPEC_KEYS - OPTIONAL_SPEC_KEYS
-        if extra:
-            raise ValueError(f"Unknown keys in the run spec: {', '.join(sorted(extra))}; "
-                             f"allowed: {', '.join(sorted(SPEC_KEYS | OPTIONAL_SPEC_KEYS))}")
-    recipe = store.resolve(str(record["init_recipe"]))
+        trajectory = Trajectory.from_json(record, optional={"init_hash"})
+    else:
+        trajectory = Trajectory.from_record(record)
+    init_hash = record.get("init_hash")
+    if init_hash is not None and (isinstance(init_hash, bool) or not isinstance(init_hash, int)):
+        raise ValueError(f"init_hash must be an integer, got {init_hash!r}")
+    recipe = store.resolve(trajectory.init_recipe)
     description = (
-        f"rule {record['rule']}, initial state {recipe.name or ''} {recipe.id[:12]}, "
-        f"seed {record['seed']}, size {record['width']}x{record['height']}")
+        f"rule {trajectory.rule}, initial state {recipe.name or ''} {recipe.id[:12]}, "
+        f"seed {trajectory.seed}, size {trajectory.width}x{trajectory.height}")
     return Replay(
-        rule=str(record["rule"]), recipe_id=recipe.id, seed=int(record["seed"]),
-        width=int(record["width"]), height=int(record["height"]),
-        init_hash=record.get("init_hash"), description=description)
+        rule=trajectory.rule, recipe_id=recipe.id, seed=trajectory.seed,
+        width=trajectory.width, height=trajectory.height, init_hash=init_hash,
+        description=description)
 
 
 def check_init_hash(replay: Replay, store: RecipeStore) -> None:

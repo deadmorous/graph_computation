@@ -20,6 +20,7 @@ import numpy as np
 import _ca_gold_pan as core
 
 from ca_gold_pan import columns as columns_mod
+from ca_gold_pan.spec import Protocol, Trajectory
 from ca_gold_pan.store import RecipeStore
 
 # Runs per call of the C++ batch runner: bounds memory, gives progress granularity.
@@ -50,13 +51,6 @@ def given_rule(code: str, origin: str) -> Rule:
 
 
 @dataclass(frozen=True)
-class Protocol:
-    steps: int
-    time_bins: int
-    metrics: tuple[str, ...]
-
-
-@dataclass(frozen=True)
 class RunSpec:
     rule: Rule
     recipe_id: str
@@ -64,6 +58,10 @@ class RunSpec:
     width: int
     height: int
     seed: int
+
+    @property
+    def trajectory(self) -> Trajectory:
+        return Trajectory(self.rule.code, self.recipe_id, self.width, self.height, self.seed)
 
 
 def rules_from(codes: Iterable[str], files: Iterable[str], dirs: Iterable[str]) -> list[Rule]:
