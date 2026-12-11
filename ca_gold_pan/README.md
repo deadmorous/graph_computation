@@ -121,28 +121,41 @@ a replay needs; `gc --spec` takes exactly these keys (and optionally `init_hash`
 depend on the number of threads. `show` uses `$CA_GOLD_PAN_GC_VISUAL`, set by the launcher to
 the build's `gc_visual` when it is built.
 
-## The scan tool (C++, to be replaced by the Python command)
+### Scans
+
+A **scan** runs what a description file says and writes Parquet, resumably:
 
 ```bash
-./build/release/ca_gold_pan/src/ca_gold_pan scan ca_gold_pan/configs/example_rules.yaml -o <output_dir>
-./build/release/ca_gold_pan/src/ca_gold_pan metrics    # list metrics
+ca_gold_pan scan template > my-scan.yaml          # the annotated template: every key
+ca_gold_pan scan start my-scan.yaml --dry-run     # what it would run, a time estimate
+ca_gold_pan scan start my-scan.yaml               # run it (Ctrl+C stops it)
+ca_gold_pan scan resume my-scan                   # run what is missing
+ca_gold_pan scan list
+ca_gold_pan scan info my-scan                     # spec summary, status, log
+ca_gold_pan show --run my-scan:1234               # replay run 1234 of the scan
 ```
 
-A scan runs every rule from every initial condition, with every field size and seed, and
-measures each run. The configuration format is documented in
-[`include/ca_gold_pan/scan_config.hpp`](include/ca_gold_pan/scan_config.hpp).
-
-Output directory:
-
-| File | Contents |
-|------|----------|
-| `config.yaml` | Copy of the configuration |
-| `scan.json` | Metadata: code version (`git describe --dirty`), metrics, run count, timing |
-| `runs.jsonl` | One JSON record per run: the run id (`rule`, `rule_origin`, `init`, `width`, `height`, `seed`, `steps`), then the metric columns |
-
-Results are deterministic: the same configuration and code version give the same
-`runs.jsonl`, whatever the number of threads.
-
-Scan configurations and results belong in the separate data repository, `ca_gold_pan_data`,
-checked out next to this one (`../ca_gold_pan_data`). `configs/` here only holds examples and
-smoke tests.
+- **Descriptions:** the keys are documented in [`scans/TEMPLATE.yaml`](scans/TEMPLATE.yaml),
+  generated from the schema in `python/ca_gold_pan/scan_spec.py` (a test keeps them equal; after
+  changing the schema, `ca_gold_pan scan template > ca_gold_pan/scans/TEMPLATE.yaml`).
+  Examples: [`scans/example-rules.yaml`](scans/example-rules.yaml) (all example rules),
+  [`scans/2n-exhaustive.yaml`](scans/2n-exhaustive.yaml),
+  [`scans/3n-uniform.yaml`](scans/3n-uniform.yaml). Every key is required except
+  `description`; unknown keys are errors.
+- **Frozen spec:** `scan start` resolves the description into `spec.json` (rule codes read
+  from `.rul` files, recipe ids after flip closure, which state counts each recipe applies to,
+  seeds and metrics spelled out). Later commands read only `spec.json`, so the scan directory
+  and the recipe store reproduce every run.
+- **Run ids** are `SCAN:INDEX`. With J recipes, K sizes and L seeds, the run of rule slot r,
+  recipe j, size k and seed l has index `((r*J + j)*K + k)*L + l`, rules outermost as in `run`;
+  rule slots count given rules, then family indices of each `enum`/`uniform` range. An index
+  gives no run (a gap) for a non-canonical `enum` table (unless `flip_sym: off`) and for a
+  recipe that doesn't apply to the rule's state count.
+- **Directory** `$CA_GOLD_PAN_DATA/scans/<name>/`: `description.yaml` (as given), `spec.json`,
+  `log.jsonl` (start, resume, unit, interrupted, finished; code version and host), and
+  `units/u<8 digits>.parquet`: unit u holds the runs of indices `[u*65536, (u+1)*65536)`,
+  written whole (zero rows if it has no runs). A crash or Ctrl+C loses at most the unit in
+  progress. Resuming with another code version is allowed, with a warning.
+- **Rows** are `run` records plus `scan` and `run_index`, typed from the column registry
+  (array columns are Parquet lists, NaN is null), zstd level 3. Read them with e.g.
+  `duckdb -c "select * from read_parquet('$CA_GOLD_PAN_DATA/scans/<name>/units/*.parquet')"`.

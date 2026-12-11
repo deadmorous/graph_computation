@@ -114,7 +114,7 @@ Types formerly in `gc::` / `common::` namespaces are now provided by the **mpk_m
 | `plot_visual/` | Time-series charts: painter backend and OpenGL 3.3 backend with incremental GPU upload |
 | `ca/` | Standalone cellular automaton library (no `gc`, Qt or `mpk::mix` dependencies): sum-based rules, stepping, deterministic initial states (counter-based RNG), runs with streaming metrics (`ca::metrics`) producing records of named columns; per-cell code shared with `ca_cuda` in `ca/cell/` (`CA_HOST_DEVICE`); reference CPU code for the `ca_gold_pan` research (see `vibes/000001_interesting-ca-rules.md`) |
 | `ca_cuda/` | Optional CUDA backend of `ca`: whole batches of runs on the GPU, one thread block per run, using the shared per-cell functions in `ca/include/ca/cell/` (currently a spike: torus, activity metric only) |
-| `ca_gold_pan/` | Research tools on top of `ca` and `gc*`: a C++ library (batch runs with results as columns, initial-state recipes as `gc` graphs) bound to Python with nanobind; rule families and the flip symmetry; the Python command `ca_gold_pan` (`run`, `gc`, `show`, `recipe`, `columns`, ...) in `ca_gold_pan/python`; the column registry `ca_gold_pan/columns.yaml` (every record column; new metrics must be registered) and golden records guarding metric values; the older C++ `scan` tool until M3 of `vibes/000003_scanner-plan.md`; see `ca_gold_pan/README.md` |
+| `ca_gold_pan/` | Research tools on top of `ca` and `gc*`: a C++ library (batch runs with results as columns, initial-state recipes as `gc` graphs) bound to Python with nanobind; rule families and the flip symmetry; the Python command `ca_gold_pan` (`scan`, `run`, `gc`, `show`, `recipe`, `columns`, ...) in `ca_gold_pan/python`; scans write Parquet units into `$CA_GOLD_PAN_DATA/scans/<name>` from description files (`ca_gold_pan/scans/`, keys documented in the generated `scans/TEMPLATE.yaml`); the column registry `ca_gold_pan/columns.yaml` (every record column; new metrics must be registered) and golden records guarding metric values; see `ca_gold_pan/README.md` |
 | `sieve/` | Image metrics nodes (`i8_image_metrics`) |
 | `agc_rt/`, `agc_app/`, `agc_app_rt/`, `agc_perf/` | Experimental activation graph (JIT code-gen path) |
 | `3p/` | Git submodules: googletest, benchmark, magic_enum, quill, yaml-cpp, mpk_mix, nanobind |
@@ -154,4 +154,4 @@ Types formerly in `gc::` / `common::` namespaces are now provided by the **mpk_m
 | magic_enum | Enum reflection |
 | googletest / Google Benchmark | Tests / benchmarks |
 | nanobind | Python bindings of `ca_gold_pan` (optional) |
-| numpy, PyYAML, pytest | Python side of `ca_gold_pan` (`.venv`, `ca_gold_pan/python/requirements.txt`) |
+| numpy, PyYAML, pytest, pyarrow, duckdb | Python side of `ca_gold_pan` (`.venv`, `ca_gold_pan/python/requirements.txt`); pyarrow writes scan Parquet files, duckdb reads them |

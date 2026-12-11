@@ -571,7 +571,8 @@ lineage.
 ## M3 in detail (2026-12-11)
 
 Status: decisions 1–8 confirmed by the user (2026-12-11); compression (section 5) and the
-documentation approach (section 6a) added after the user's questions.
+documentation approach (section 6a) added after the user's questions. Implemented
+(2026-12-11), see Progress.
 
 ### Facts and what M1/M2 already settled
 
@@ -905,3 +906,37 @@ Open points:
 - Golden values are pinned on this machine; bit identity across compilers/CPUs can't be
   guaranteed. Decided 2026-12-11: golden records compare floats with an absolute tolerance
   (1e-9). Rule-family golden values are integer-only and stay exact.
+
+**2026-12-11, M3 implemented** (commits `a296212` .. this one):
+
+- `scan_spec.py`: the description schema (one table of `Field`s) drives the strict parser and
+  the annotated template (`scan template`, `ca_gold_pan/scans/TEMPLATE.yaml`, kept equal by a
+  test); resolution into `spec.json`; index layout v1 (`runs(start, stop)`, `run_at(index)`
+  with the reason for gaps); `expected_runs`.
+- `scan.py`: units, Parquet (pyarrow, zstd 3, schema from the registry), `log.jsonl`, a lock
+  against two processes running one scan, a spec-hash check on resume, progress with ETA,
+  Ctrl+C; `scan start [--dry-run] | resume | list | info | template`; `gc` / `show --run`.
+- Examples: `example-rules.yaml`, `2n-exhaustive.yaml`, `3n-uniform.yaml`; registry columns
+  `scan` (59) and `run_index` (60); pyarrow 26.0.1 and duckdb 2.0.1 pinned.
+- The C++ tool is gone (`main.cpp`, `scan.cpp`, `scan_config.cpp`, tests, `configs/`); yaml-cpp
+  stays linked: `recipe.cpp` uses it.
+- Checks: index order equals `run`'s expansion for all three `flip_sym` modes; rows equal
+  `run` records; interrupted (Ctrl+C mid-unit) + resumed equals uninterrupted, with different
+  thread counts (pytest); the example-rules scan (3762 runs, 17 s), interrupted with SIGINT
+  after 3 of 8 units (`--unit-slots 500`) and resumed, has exactly the rows of an
+  uninterrupted one; `2n-exhaustive` ran in 7 min (207 522 runs, ~490 runs/s, 7 units,
+  116 MB, ~560 bytes per run), every run index once.
+- A note for testing interruption by hand: a process started with `&` from a non-interactive
+  script ignores SIGINT (inherited), so `kill -INT` doesn't stop it; send it from an
+  interactive shell, or press Ctrl+C.
+
+Decisions made while implementing:
+
+- **Every key of a description is required** except `description`, following the "everything
+  specified" principle (vibe 000002, Session 6); the template shows sensible values.
+- **YAML 1.2 booleans** in descriptions: PyYAML follows YAML 1.1, where `off` is false, which
+  broke `flip_sym: off`; descriptions are read with a loader that knows only `true`/`false`.
+- Unit size and a unit limit are hidden options (`--unit-slots`, `--max-units`) for tests.
+- `--dry-run` also times a short batch (2 runs per thread) for an estimate; it may add
+  `~flip` recipes to the store (not a scan).
+- Compaction of unit files: in the backlog (`backlog/000002_compact-scan-units.md`, low).
