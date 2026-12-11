@@ -140,6 +140,7 @@ Types formerly in `gc::` / `common::` namespaces are now provided by the **mpk_m
 - Read relevant notes there for background on design intent before larger changes.
 - Notes may be speculative or stale: when a note and the code disagree, trust the code.
 - When asked to record a brainstorm, design discussion, or idea, write it to `vibes/` following those conventions.
+- `vibes/backlog/` is the backlog: one issue per file with `key: value` fields (project, type, priority, status) for filtering with grep/rg; conventions in `vibes/backlog/README.md`. Park work that is wanted but not scheduled there.
 
 ### Dependencies
 

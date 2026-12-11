@@ -641,7 +641,7 @@ Open points:
 
 - For N = 2, `pixel-1~flip` and `pixel-0-on-1` make the same field under different ids, so a
   suite with both runs those twice. Decided 2026-12-11: not merged now; parked in the backlog
-  (`000004_backlog.md`, low priority).
+  (`backlog/000001_merge-equal-recipes.md`, low priority).
 - Golden values are pinned on this machine; bit identity across compilers/CPUs can't be
   guaranteed. Decided 2026-12-11: golden records compare floats with an absolute tolerance
   (1e-9). Rule-family golden values are integer-only and stay exact.

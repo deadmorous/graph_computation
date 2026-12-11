@@ -16,6 +16,11 @@ The code is the source of truth for how things work now.
 - Say at the top of a note what it is (brainstorm, design proposal, decision, open question)
   and, when it changes, what became of it (implemented, rejected, superseded by another note).
 
+## Backlog
+
+`backlog/` holds unscheduled work, one issue per file with grep-able fields (project, type,
+priority, status); see `backlog/README.md`.
+
 ## Later
 
 Once enough material accumulates, the stable parts may be distilled into a more organized
