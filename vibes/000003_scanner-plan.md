@@ -51,7 +51,8 @@ Goal: everything needed to name a run and to say what its columns are.
 
 ### M3. The `scan` command
 
-Goal: a Python `scan` that replaces the C++ tool, writing Parquet.
+Goal: a Python `scan` that replaces the C++ tool, writing Parquet. Detailed below: "M3 in
+detail".
 
 - Scan description (format, strict validation; brainstorm below), expansion into batches grouped
   by state count and size, run indices (scan, 64-bit index), Parquet chunk files, scan metadata,
@@ -566,6 +567,265 @@ What the spec contains (sketch): search method (`table` with explicit rules or r
 `exhaustive`, `uniform` with key and count), state counts, init specs, sizes, seeds, protocol,
 metrics, batch size, output directory. Adaptive methods (later) add their own parameters and log
 lineage.
+
+## M3 in detail (2026-12-11)
+
+Status: decisions 1–8 confirmed by the user (2026-12-11); compression (section 5) and the
+documentation approach (section 6a) added after the user's questions.
+
+### Facts and what M1/M2 already settled
+
+- `run` already does the product rules × recipes × sizes × seeds in Python, grouped into
+  `run_batch` calls by (N, `count_self`, size), with registry-checked records, flip closure,
+  rule families, Ctrl+C. What it lacks for scans: a description file, run ids, durable output,
+  resume. It holds all runs and records in memory (hence its 10⁶ rules guard).
+- `sum9-enum/v1` and `sum9-uniform/v1` give rule i of a family by arithmetic (enum) or a
+  counter-based draw (uniform), so a rule is restored from (family, space, index) alone.
+- The C++ tool (`src/main.cpp`, `scan.cpp`, `scan_config.cpp`, their tests,
+  `configs/example_rules.yaml`) is used by nothing else; yaml-cpp is linked to `ca_gold_pan`
+  only for `scan_config.cpp`. `parallel.hpp` (the thread pool) stays: `run_batch` uses it.
+- Speed today: ~500 runs/s (64², 1000 steps, all metrics, 32 threads), i.e. ~1.8·10⁶ runs/hour.
+- Not installed yet: pyarrow, duckdb (current pip versions 26.0.1 and 2.0.1).
+
+### Scope
+
+In: the scan description (YAML, strict) and its resolution into a frozen spec; run indices
+(scan, 64-bit index) with index → run by arithmetic; execution in fixed units of indices, one
+Parquet file per unit; scan metadata and a log; resume; progress and cancellation;
+`gc` / `show --run SCAN:INDEX`; `scan` subcommands; retiring the C++ tool; the example-rules
+scan re-run in the new format.
+Out: catalog views, marks (M4); links (M5); compaction of unit files, grades, retention,
+adaptive search (later; adaptive methods will need a stored rule per run, see vibe 000002,
+Session 4).
+
+### 1. The scan description (option 3 of the brainstorm: data, YAML for now)
+
+A scan is described by data; a YAML file is its usual form, and Python code may build the same
+structure. Strict: every key known, required keys present, errors list the expected keys and
+types (the `mpk::mix::serial::yaml` principles, in Python, extending `spec.py`'s checks).
+
+```yaml
+# ca_gold_pan/scans/example-rules.yaml
+name: example-rules          # the scan id: [a-z0-9][a-z0-9.-]*, unique in the data directory
+description: All rules from examples/cell_aut/rules, the preset recipes.   # optional
+rules:                       # rule sources, in order; each item has exactly one key
+  - dir: ../../examples/cell_aut/rules     # paths relative to this file
+  # - file: some.rul
+  # - code: 2n:00-100000
+  # - enum: 2n                 # all of sum9-enum/v1 for the space; or 2n:0..999
+  # - uniform: 3n:0..99999     # sum9-uniform/v1, an index range
+flip_sym: cover              # cover | canonical | off, as in `run`
+inits: [fill-uniform, fill-sparse, pixel-1, pixel-0-on-1, patch-5, disk-16]   # name, id, path
+sizes: [64, 128]             # N or WxH
+seeds: 1..3                  # as in `run`: 1..3, 5, 1..3,10
+protocol:
+  steps: 1000
+  time_bins: 16
+  metrics: all               # or a list
+```
+
+Execution settings that don't change results (threads, unit size override for tests) are
+command-line options, not part of the description.
+
+### 2. Resolution: the frozen spec
+
+`scan start` resolves the description into `spec.json` in the scan directory, the only thing
+later steps read (resume, index → run, `show --run`):
+
+- `rules`: a list of **rule blocks**, each `{kind: list, codes: [...], origins: [...]}` (from
+  `code`, `file`, `dir`: the codes are read now, so later edits of `.rul` files don't matter)
+  or `{kind: family, family: sum9-uniform/v1, space: 3n, first, last}`. Under `cover` /
+  `canonical` explicit codes stay as given (as in `run`); family rules are canonical.
+- `recipes`: recipe ids with names, after flip closure (`~flip` variants included), each with
+  the state counts it applies to (checked once at resolution, for every N the rules have).
+- `sizes`, `seeds` (an explicit list), `protocol` with `metrics` expanded, `flip_sym`,
+  `index_version: 1`, and the original description (verbatim text) for reference.
+- `spec_hash`: SHA-256 of the canonical JSON of the above; recorded in the metadata.
+
+The recipes are in the store (content-addressed), so the scan directory plus the store
+reproduce every run.
+
+### 3. Run index (index layout `v1`)
+
+- **Slots:** rule slot r ∈ [0, R), recipe j, size k, seed l;
+  `index = ((r·J + j)·K + k)·L + l` (rules outermost, as in `run`). R is the sum of block
+  slot counts: a list block has one slot per code, a family block one per family index in
+  [first, last].
+- **Gaps:** a slot that gives no run is simply not written: a non-canonical table in
+  `sum9-enum` under `cover`/`canonical` (about half of them), and a recipe not applicable to
+  the rule's N. So index → run is pure arithmetic (no replay of skips), and "is index i a run"
+  is decided by the same arithmetic plus `canonical`/applicability.
+- The product must be < 2⁶³ (fits Parquet's int64), checked at resolution.
+- Changing this layout means `index_version: 2`; the code keeps v1.
+
+### 4. Execution in units; the scan directory
+
+```
+$CA_GOLD_PAN_DATA/scans/<name>/
+  description.yaml        the description as given (copy)
+  spec.json               the frozen spec (section 2)
+  log.jsonl               one line per event: start, resume, unit written (runs, seconds),
+                          interrupted, finished; with code_version and host
+  units/u00000000.parquet one file per unit, written whole (temp file, then rename)
+```
+
+- A **unit** is a fixed range of slots, `[u·U, (u+1)·U)`, with U = `unit_slots` stored in
+  `spec.json` (default 65 536; at ~500 runs/s about 2 min of work). Its runs are grouped into
+  `run_batch` calls by (N, `count_self`, size) as in `run`; rows are written in index order.
+  A unit with no runs still writes a file with zero rows, so "done" = all unit files exist.
+- **Resume:** `scan resume <name>` runs the missing units. A crash or Ctrl+C loses at most the
+  open unit. Resuming with a different `code_version` is allowed with a warning (every row
+  carries `code_version`; the log shows when it changed).
+- **Progress** on stderr: runs, units, runs/s, ETA. **Ctrl+C** stops the current batch (as in
+  `run`), logs "interrupted", and prints the resume command.
+- Memory is bounded by one unit, so the 10⁶-rules guard of `run` doesn't apply to scans.
+
+### 5. Parquet rows
+
+- A row is **exactly a `run` record** (same columns, registry-checked) plus two new registered
+  columns first: `scan` (the scan name) and `run_index` (int64). Identity columns that are
+  derivable from the spec (`rule`, `init_recipe`, `steps`, ...) are stored anyway, as vibe
+  000002 (Session 4) suggested: per-unit constants and sorted indices cost almost nothing in
+  Parquet (dictionary / delta encoding), and every row is then self-contained for queries
+  across scans and for `gc` / `show` from a row.
+- Types from the registry: `i64`/`u64` → int64/uint64, `f64` → float64, `bool`, `str`
+  (dictionary-encoded); array columns are Parquet lists. NaN → null, as in JSON lines.
+  float64 kept (decided in vibe 000002, Session 2).
+- **zstd** compression, level 3 (pyarrow's default level). Written with **pyarrow**; DuckDB reads them (`read_parquet('.../units/*.parquet')`)
+  and is used in a test now; the catalog of views is M4.
+
+#### Compression: what it does and costs (measured 2026-12-11)
+
+- **Not per row.** Parquet stores a file as row groups, each row group column by column; a
+  column chunk is split into pages (~1 MB). Values are first *encoded* (dictionary, run-length,
+  delta), then each page is *compressed* as a whole. So zstd sees long runs of one column's
+  values, which is what makes it effective; a query decompresses only the pages of the columns
+  it reads.
+- **Measured** on 20 000 real records (3n uniform rules, 2 recipes, 64², 1000 steps, all
+  metrics, 59 columns), pyarrow 26 / DuckDB 2.0, file in the page cache:
+
+  | Codec | Bytes/run | Write 20k rows | Filter query | Sort query (+ list column) |
+  |-------|----------:|---------------:|-------------:|---------------------------:|
+  | JSON lines (for reference) | 5043 | | | |
+  | Parquet, none | 1223 | 0.14 s | 1.4 ms | 6.5 ms |
+  | snappy | 989 | 0.15 s | 1.5 ms | 8.4 ms |
+  | zstd 1 | 902 | 0.19 s | 1.6 ms | 11.9 ms |
+  | zstd 3 | 871 | 0.19 s | 1.5 ms | 13.0 ms |
+  | zstd 9 | 866 | 0.31 s | 1.7 ms | 13.5 ms |
+
+- **Ratio:** most of the gain is Parquet's encoding (JSON → 1223 B, ×4); zstd adds ×1.4 on top
+  (→ 871 B). Metric floats are close to random bits, so no codec does much better; float32
+  would (a later decision, if size starts to matter).
+- **Compression cost:** ~10 µs per row against ~2 ms of computing per run (0.5 %).
+- **Decompression cost:** a selective filter query is unaffected; a query reading a wide list
+  column takes up to ×2 when the file is already in RAM. When files come from disk, reading
+  30 % fewer bytes compensates, roughly (NVMe at 2–3 GB/s reads 10⁸ runs of zstd in ~35 s,
+  uncompressed in ~50 s).
+- **Use:** zstd is a standard Parquet codec (in the format since 2.4); it is the default codec
+  of Apache Iceberg tables and of Polars' Parquet writer; Spark and pyarrow default to snappy.
+  Every Parquet reader we'd use (DuckDB, pyarrow, Polars, Spark) reads it.
+- **Not a lock-in:** the codec is recorded per column chunk, files with different codecs are
+  read together, and a unit file can be rewritten with another codec at any time (e.g. by a
+  later compaction step).
+
+### 6. Commands
+
+- `ca_gold_pan scan start DESC.yaml [-j N] [--dry-run]`: resolve, create the directory, run.
+  Refuses if a scan of that name exists (the message points to `resume`). `--dry-run` prints
+  the resolved spec summary: slots, expected runs (exact for list/uniform blocks, estimated for
+  enum gaps), units, a time estimate from a short timing batch, and writes nothing.
+- `ca_gold_pan scan resume NAME [-j N]`.
+- `ca_gold_pan scan list` (name, status, runs done / expected, created) and
+  `scan info NAME` (the spec summary, log, units missing).
+- `ca_gold_pan gc --run NAME:INDEX` and `show --run NAME:INDEX` (with `--twin`): the
+  trajectory from `spec.json` by index arithmetic; `init_hash` is checked if the row exists
+  (read from its unit file), otherwise replayed unchecked with a note. A gap index is an error
+  saying why (non-canonical table, recipe not applicable).
+- `run` stays for ad-hoc JSON lines; it and `scan` share the expansion, batching and record
+  code (`run` becomes a thin layer over the same module).
+
+### 6a. Documentation of the scan description
+
+Requirement (user): a reference for every key the description accepts, plus examples, easy
+to keep in step with the code.
+
+- **One source of truth: the schema in code.** `scan_spec.py` declares the description as data:
+  per key its type, whether it is required, the default, allowed values and a one-line doc.
+  The strict parser is driven by it (unknown keys, missing keys, types and error messages
+  come from the same table), so the parser and the documentation can't disagree.
+- **An annotated template generated from it:** `ca_gold_pan scan template` prints a complete
+  description with every key, its doc, type, default and allowed values as comments;
+  alternatives (e.g. the other rule source kinds) are commented-out lines. The template is
+  itself a valid description (it runs a tiny scan), so a user copies and edits it.
+- **Checked in and guarded by tests:** `ca_gold_pan/scans/TEMPLATE.yaml` is the generated
+  template; a test fails if it differs from what the code generates (regenerate with
+  `scan template > ...`, as with golden records), and another test resolves it.
+- **Examples** in `ca_gold_pan/scans/` (`example-rules.yaml`, `2n-exhaustive.yaml`,
+  `3n-uniform.yaml`), each resolved by a test (`--dry-run`), so a schema change that breaks
+  one fails the tests.
+- **README**: a short section on what a scan is, pointing to the template and examples
+  instead of repeating the key list.
+
+### 7. Retiring the C++ tool
+
+Delete `src/main.cpp`, `scan.cpp`, `scan_config.cpp`, their headers and tests, the executable
+target, and `configs/` (its config becomes `ca_gold_pan/scans/example-rules.yaml`); drop
+yaml-cpp from `ca_gold_pan`'s link libraries if nothing else needs it. The Python command has
+`metrics` and `version`. README and CLAUDE.md lose the C++ scan section.
+
+### 8. Example-rules scan
+
+`scan start ca_gold_pan/scans/example-rules.yaml`: all example rules × the six presets (plus
+`~flip` variants) × 64, 128 × seeds 1..3. Checks: rows equal `run`'s records for the same
+runs; an interrupted and resumed scan has the same rows as an uninterrupted one;
+`show --run example-rules:<i>` opens a run.
+
+### Layout
+
+```
+ca_gold_pan/python/ca_gold_pan/
+  scan_spec.py     description parsing (strict), resolution, frozen spec, index ↔ run
+  scan.py          execution in units, Parquet writing, resume, log, list/info
+  run.py           shared expansion / batching / records (refactored), `run`
+ca_gold_pan/scans/example-rules.yaml
+```
+
+### Steps
+
+1. Dependencies: pyarrow, duckdb pinned in `requirements.txt`; registry entries `scan`,
+   `run_index`.
+2. `scan_spec.py`: strict description parsing, resolution, `spec.json`, index ↔ run (pytest:
+   index → run equals the expansion order of `run`; gaps; strict errors; the 2⁶³ limit).
+3. Refactor `run.py` so `run` and `scan` share batching and records (golden test unchanged).
+4. `scan.py`: units, Parquet, log, `start` / `resume` / `list` / `info`, progress, Ctrl+C
+   (pytest: rows equal `run` records; interrupted + resumed = uninterrupted; units independent
+   of `-j`; DuckDB reads the scan).
+5. `gc` / `show --run`.
+6. The schema-driven template (`scan template`, `scans/TEMPLATE.yaml`) and the example
+   descriptions, with their tests.
+7. Retire the C++ tool; run the example-rules scan.
+8. Docs: README, CLAUDE.md, Progress.
+
+**Done when:** `ca_gold_pan scan start ca_gold_pan/scans/example-rules.yaml` writes the scan,
+interrupted with Ctrl+C and resumed it gives the same rows, DuckDB reads it, and
+`ca_gold_pan show --run example-rules:<i>` opens a run in `gc_visual`; the C++ tool is gone.
+
+### Decisions (confirmed 2026-12-11)
+
+1. Description: YAML (or the same structure built in Python), strict; `name` is the scan id,
+   unique in the data directory; execution settings only on the command line.
+2. Frozen `spec.json` resolves everything (rule codes read from files, recipe ids after flip
+   closure, applicability, seeds, metrics); scan dir + store reproduce every run.
+3. Run index: mixed radix over (rule slot, recipe, size, seed), rules outermost; gaps for
+   non-canonical enum tables and inapplicable recipes; < 2⁶³; layout versioned.
+4. Fixed units of 65 536 slots, one Parquet file per unit, zero-row files for empty units; no
+   compaction in M3 (backlog).
+5. Parquet row = the `run` record + `scan`, `run_index`; float64; zstd; pyarrow writes, duckdb
+   in tests.
+6. Resume across code versions allowed with a warning.
+7. Replay by `--run NAME:INDEX` (not positional `<scan> <index>`, which would clash with the
+   records-file argument); the URL scheme of M5 will carry the same `NAME:INDEX`.
+8. The C++ executable goes entirely (Python has `metrics`, `version`).
 
 ## Progress
 
