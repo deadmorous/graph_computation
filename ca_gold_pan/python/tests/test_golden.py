@@ -1,8 +1,10 @@
 """Golden records: a guard against silent changes of metric values.
 
 A fixed set of runs (rules x recipes x seeds, small fields, all metrics) is recomputed and
-compared with the stored records exactly. If this test fails, the values of some columns have
-changed. Decide (vibes/000003_scanner-plan.md, M2, "Golden records"):
+compared with the stored records: integers, strings and booleans exactly, floating-point
+values with the absolute tolerance ABS_TOL (results are not bit-identical across compilers and
+CPUs; the largest stored values are about 10^2, so 1e-9 is far above rounding noise and far
+below any real change). If this test fails, the values of some columns have changed. Decide (vibes/000003_scanner-plan.md, M2, "Golden records"):
 - a change of a column's meaning (e.g. a bug fix in a metric): give the column a new name and
   id in columns.yaml and retire the old one; then
 - regenerate the golden file in the same commit:
@@ -22,6 +24,20 @@ from ca_gold_pan.cli import main
 GOLDEN = Path(__file__).parent / "golden"
 RECORDS = GOLDEN / "records.jsonl"
 IGNORED = {"code_version"}
+ABS_TOL = 1e-9
+
+
+def same(got, want) -> bool:
+    """Equal values, floats within ABS_TOL (an int in JSON may stand for a whole float)."""
+    if isinstance(got, list) and isinstance(want, list):
+        return len(got) == len(want) and all(same(g, w) for g, w in zip(got, want))
+    if isinstance(got, float) or isinstance(want, float):
+        if isinstance(got, bool) or isinstance(want, bool):
+            return False
+        if not isinstance(got, (int, float)) or not isinstance(want, (int, float)):
+            return False
+        return abs(got - want) <= ABS_TOL
+    return type(got) is type(want) and got == want
 
 
 def compute(tmp_path) -> list[dict]:
@@ -53,8 +69,9 @@ def test_golden_records(tmp_path, monkeypatch, request):
     assert len(records) == len(expected)
     for k, (got, want) in enumerate(zip(records, expected)):
         got = strip(got)
-        if got != want:
-            changed = sorted(c for c in got.keys() | want.keys() if got.get(c) != want.get(c))
+        changed = sorted(c for c in got.keys() | want.keys()
+                         if c not in got or c not in want or not same(got[c], want[c]))
+        if changed:
             pytest.fail(f"Golden record {k + 1} ({want.get('rule')}, {want.get('init_name')}, "
                         f"seed {want.get('seed')}) differs in: {', '.join(changed)}. See this "
                         f"file's docstring for what to do.")

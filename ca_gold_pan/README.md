@@ -88,8 +88,9 @@ it. `run` refuses records with unregistered or mismatching columns, and a test c
 registry and the code agree: register a new metric's columns, and give a column whose meaning
 changes a new name.
 
-`python/tests/test_golden.py` recomputes 30 fixed runs and compares them exactly with
-`python/tests/golden/records.jsonl`, so no metric changes silently. For an intended change:
+`python/tests/test_golden.py` recomputes 30 fixed runs and compares them with
+`python/tests/golden/records.jsonl` (floats within an absolute tolerance of 1e-9, everything
+else exactly), so no metric changes silently. For an intended change:
 new column names as above, then `pytest ca_gold_pan/python/tests/test_golden.py
 --update-golden` in the same commit.
 
