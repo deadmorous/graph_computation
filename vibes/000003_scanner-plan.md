@@ -495,7 +495,9 @@ frozen once used.
 
 - A small fixed set of runs (a few rules × presets × seeds, small fields, all metrics) with
   their full records stored in `ca_gold_pan/python/tests/golden/records.jsonl`.
-- A test recomputes them and compares bit for bit (as JSON). Any change of a metric's values
+- A test recomputes them and compares them: integers and strings exactly, floating-point
+  values with an absolute tolerance (1e-9), since bit-identical results across compilers and
+  CPUs can't be guaranteed (decided 2026-12-11). Any change of a metric's values
   fails it, forcing an explicit decision: a bug fix that changes meaning → new column name and
   id; otherwise regenerate the golden file (`--update-golden`) in the same commit.
 - This is what makes "a column name means one definition" enforceable.
@@ -638,6 +640,8 @@ Decisions made while implementing:
 Open points:
 
 - For N = 2, `pixel-1~flip` and `pixel-0-on-1` make the same field under different ids, so a
-  suite with both runs those twice; detecting equal fields could merge them (M3).
-- Golden values are pinned on this machine; whether all metrics are bit-identical across
-  compilers/CPUs (`log2` in `finish()`) is untested.
+  suite with both runs those twice. Decided 2026-12-11: not merged now; parked in the backlog
+  (`000004_backlog.md`, low priority).
+- Golden values are pinned on this machine; bit identity across compilers/CPUs can't be
+  guaranteed. Decided 2026-12-11: golden records compare floats with an absolute tolerance
+  (1e-9). Rule-family golden values are integer-only and stay exact.
