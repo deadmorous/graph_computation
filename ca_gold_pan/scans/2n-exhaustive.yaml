@@ -1,0 +1,14 @@
+# Every 2-state rule without count_self (3^9 tables of sum9-enum/v1; the canonical half runs,
+# the flip closure of the recipes covers the twins), from a few initial states.
+name: 2n-exhaustive
+description: All 2n rules, canonical tables, flip-closed recipes, 64x64, 3 seeds.
+rules:
+  - enum: 2n
+flip_sym: cover
+inits: [fill-uniform, fill-sparse, pixel-1, patch-5]
+sizes: [64]
+seeds: 1..3
+protocol:
+  steps: 1000
+  time_bins: 16
+  metrics: all

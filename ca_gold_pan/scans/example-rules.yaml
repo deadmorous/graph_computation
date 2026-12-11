@@ -1,0 +1,15 @@
+# All rules from examples/cell_aut/rules from the preset recipes: a first look at the metrics
+# on known rules (replaces the C++ tool's configs/example_rules.yaml).
+#   ca_gold_pan scan start ca_gold_pan/scans/example-rules.yaml
+name: example-rules
+description: All example rules from the preset recipes, 64 and 128, 3 seeds.
+rules:
+  - dir: ../../examples/cell_aut/rules
+flip_sym: cover
+inits: [fill-uniform, fill-sparse, pixel-1, pixel-0-on-1, patch-5, disk-16]
+sizes: [64, 128]
+seeds: 1..3
+protocol:
+  steps: 1000
+  time_bins: 16
+  metrics: all

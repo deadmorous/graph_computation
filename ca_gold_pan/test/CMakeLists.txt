@@ -8,9 +8,7 @@ add_executable(
     ca_gold_pan-test
     test_batch.cpp
     test_recipe.cpp
-    test_rule_family.cpp
-    test_scan.cpp
-    test_scan_config.cpp)
+    test_rule_family.cpp)
 
 target_link_libraries(
     ca_gold_pan-test

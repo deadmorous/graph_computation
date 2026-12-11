@@ -16,6 +16,8 @@ import subprocess
 from ca_gold_pan import columns as columns_mod
 from ca_gold_pan import gc_export
 from ca_gold_pan import run as run_mod
+from ca_gold_pan import scan as scan_mod
+from ca_gold_pan import scan_spec
 from ca_gold_pan.store import RecipeStore, data_dir, preset_names
 
 
@@ -93,14 +95,70 @@ def cmd_columns(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_scan_start(args: argparse.Namespace) -> int:
+    scan_mod.start(Path(args.description), RecipeStore(), args.threads, dry_run=args.dry_run,
+                   unit_slots=args.unit_slots, max_units=args.max_units, warn=warn)
+    return 0
+
+
+def cmd_scan_resume(args: argparse.Namespace) -> int:
+    scan_mod.resume(args.name, RecipeStore(), args.threads, max_units=args.max_units)
+    return 0
+
+
+def cmd_scan_list(args: argparse.Namespace) -> int:
+    for scan in scan_mod.list_scans():
+        state, done, runs = scan_mod.status(scan)
+        print(f"{scan.name:24} {state:18} units {done}/{scan.spec.units:<6} runs {runs}")
+    return 0
+
+
+def cmd_scan_info(args: argparse.Namespace) -> int:
+    scan_mod.print_info(scan_mod.ScanDir(args.name), sys.stdout)
+    return 0
+
+
+def cmd_scan_template(args: argparse.Namespace) -> int:
+    sys.stdout.write(scan_spec.template())
+    return 0
+
+
+def parse_run_id(text: str) -> tuple[str, int]:
+    name, sep, index = text.rpartition(":")
+    try:
+        if sep and name and int(index) >= 0:
+            return name, int(index)
+    except ValueError:
+        pass
+    raise ValueError(f"Invalid run id '{text}': expected SCAN:INDEX, e.g. example-rules:42")
+
+
+def replay_of_run(run_id: str, store: RecipeStore) -> gc_export.Replay:
+    """The replay of a scan's run: the trajectory from the scan's spec by index arithmetic,
+    init_hash from its row if written."""
+    name, index = parse_run_id(run_id)
+    scan = scan_mod.ScanDir(name)
+    run = scan.spec.run_at(index)
+    row = scan.find_row(index, ["init_hash"])
+    if row is None:
+        warn(f"run {run_id} is not written yet: replaying without the init_hash check")
+    record = {"rule": run.rule.code, "init_recipe": run.recipe_id, "width": run.width,
+              "height": run.height, "seed": run.seed,
+              "init_hash": row["init_hash"] if row else None}
+    return gc_export.replay_from_record(record, store)
+
+
 def _replay(args: argparse.Namespace, store: RecipeStore) -> gc_export.Replay:
-    if args.spec is not None:
-        if args.records is not None:
-            raise ValueError("Give either a records file or --spec, not both")
+    given = [x for x in (args.records, args.spec, args.run) if x is not None]
+    if len(given) > 1:
+        raise ValueError("Give one of: a records file, --spec, --run")
+    if args.run is not None:
+        replay = replay_of_run(args.run, store)
+    elif args.spec is not None:
         replay = gc_export.replay_from_record(json.loads(args.spec), store, strict_keys=True)
     else:
         if args.records is None:
-            raise ValueError("Give a records file (JSON lines), - for stdin, or --spec")
+            raise ValueError("Give a records file (JSON lines), - for stdin, --spec, or --run")
         replay = gc_export.replay_from_record(
             gc_export.read_record(args.records, args.line), store)
     if not args.ignore_hash:
@@ -151,6 +209,8 @@ def add_replay_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--spec", metavar="JSON",
                    help="the run spec instead of a record: {rule, init_recipe, seed, width, "
                         "height}, optionally init_hash")
+    p.add_argument("--run", metavar="SCAN:INDEX",
+                   help="a run of a scan, by the scan's name and the run's index")
     p.add_argument("--twin", action="store_true",
                    help="replay the rule's flipped twin from the flipped initial state (the "
                         "same frames, states flipped); for a run (R, I~flip) of a "
@@ -221,6 +281,36 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--output", required=True,
                    help="output file (JSON lines), or - for stdout")
     p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser(
+        "scan", help="run scans: descriptions in, Parquet out, resumable",
+        description="A scan runs what a description file says (see `scan template`) into "
+                    "$CA_GOLD_PAN_DATA/scans/<name>: one Parquet file per unit of run "
+                    "indices; interrupted scans are resumed.")
+    ssub = p.add_subparsers(dest="scan_command", required=True, metavar="<scan command>")
+    q = ssub.add_parser("start", help="resolve a description and run the scan")
+    q.add_argument("description", help="the scan description (YAML)")
+    q.add_argument("--dry-run", action="store_true",
+                   help="only show what would run (and a time estimate); writes no scan")
+    q.add_argument("-j", "--threads", type=int, default=0,
+                   help="threads (default: all hardware threads)")
+    q.add_argument("--unit-slots", type=int, help=argparse.SUPPRESS)
+    q.add_argument("--max-units", type=int, help=argparse.SUPPRESS)
+    q.set_defaults(func=cmd_scan_start)
+    q = ssub.add_parser("resume", help="run the missing units of a scan")
+    q.add_argument("name", help="the scan's name")
+    q.add_argument("-j", "--threads", type=int, default=0,
+                   help="threads (default: all hardware threads)")
+    q.add_argument("--max-units", type=int, help=argparse.SUPPRESS)
+    q.set_defaults(func=cmd_scan_resume)
+    q = ssub.add_parser("list", help="list scans")
+    q.set_defaults(func=cmd_scan_list)
+    q = ssub.add_parser("info", help="show a scan's spec, status and log")
+    q.add_argument("name", help="the scan's name")
+    q.set_defaults(func=cmd_scan_info)
+    q = ssub.add_parser("template",
+                        help="print the annotated template of a scan description")
+    q.set_defaults(func=cmd_scan_template)
 
     p = sub.add_parser(
         "columns", help="list the column registry",

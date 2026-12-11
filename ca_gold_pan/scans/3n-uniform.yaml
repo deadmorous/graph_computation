@@ -1,0 +1,14 @@
+# A random sample of 3-state rules without count_self: 100 000 draws of sum9-uniform/v1, each
+# run as its canonical form, from flip-closed recipes.
+name: 3n-uniform
+description: 100k random 3n rules, canonical, flip-closed recipes, 64x64, one seed.
+rules:
+  - uniform: 3n:0..99999
+flip_sym: cover
+inits: [fill-uniform, pixel-1, pixel-0-on-1, patch-5]
+sizes: [64]
+seeds: 1
+protocol:
+  steps: 1000
+  time_bins: 16
+  metrics: all

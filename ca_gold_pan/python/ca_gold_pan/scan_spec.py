@@ -1,0 +1,684 @@
+"""Scan descriptions, their resolution into a frozen spec, and run indices.
+
+See vibes/000003_scanner-plan.md, "M3 in detail".
+
+- A **description** is data (usually a YAML file) saying what to run. Its keys are declared
+  once, in `DESCRIPTION` below: the strict parser and the annotated template
+  (`ca_gold_pan scan template`, checked in as `ca_gold_pan/scans/TEMPLATE.yaml`) are both
+  driven by that table, so the documentation can't drift from the parser.
+- **Resolution** turns a description into a `ScanSpec` (`spec.json` in the scan directory):
+  rule codes read from files, recipe ids after flip closure, which state counts each recipe
+  applies to, explicit seeds and metrics. Later steps read only the spec.
+- **Run index** (layout v1): rule slot r, recipe j, size k, seed l give
+  `index = ((r * J + j) * K + k) * L + l`. A slot gives no run (a gap) for a non-canonical
+  table of `sum9-enum/v1` (unless `flip_sym: off`) and for a recipe that doesn't apply to the
+  rule's state count. Index -> run is arithmetic.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import textwrap
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+import yaml
+
+import _ca_gold_pan as core
+
+from ca_gold_pan import run as run_mod
+from ca_gold_pan.run import Rule, RunSpec
+from ca_gold_pan.spec import Protocol
+from ca_gold_pan.store import RecipeStore
+
+INDEX_VERSION = 1
+DEFAULT_UNIT_SLOTS = 65536
+MAX_SLOTS = 2**63
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
+FAMILIES = {"enum": "sum9-enum/v1", "uniform": "sum9-uniform/v1"}
+
+
+class DescriptionError(ValueError):
+    pass
+
+
+class _Loader(yaml.SafeLoader):
+    """YAML 1.2 booleans: only true/false (YAML 1.1 also reads yes/no/on/off as booleans, which
+    would turn `flip_sym: off` into false)."""
+
+
+_Loader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers if tag != "tag:yaml.org,2002:bool"]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()}
+_Loader.add_implicit_resolver("tag:yaml.org,2002:bool", re.compile(r"^(?:true|false)$"),
+                              list("tf"))
+
+
+# ---------------------------------------------------------------------------------------------
+# The description schema: one table drives parsing and the template.
+
+@dataclass(frozen=True)
+class Field:
+    key: str
+    type: str                      # for people: "string", "list of ..."
+    doc: str
+    example: Any                   # the value shown (and used) in the template
+    parse: Callable[[Any, str, Path], Any]   # (value, where, base_dir) -> parsed value
+    required: bool = True
+    choices: tuple[str, ...] = ()
+    fields: tuple["Field", ...] = ()          # for a mapping: its keys
+    alternatives: tuple["Field", ...] = ()    # for a list of one-key items: the item kinds
+    in_template: bool = True                  # alternatives: active (or commented out)
+
+
+def _fail(where: str, message: str) -> DescriptionError:
+    return DescriptionError(f"{where}: {message}")
+
+
+def _str(value: Any, where: str) -> str:
+    if not isinstance(value, str):
+        raise _fail(where, f"expected a string, got {value!r}")
+    return value
+
+
+def _int(value: Any, where: str, low: int, high: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise _fail(where, f"expected an integer in [{low}, {high}], got {value!r}")
+    return value
+
+
+def _list(value: Any, where: str) -> list:
+    if not isinstance(value, list) or not value:
+        raise _fail(where, f"expected a non-empty list, got {value!r}")
+    return value
+
+
+def _parse_name(value, where, base):
+    name = _str(value, where)
+    if not NAME_RE.match(name):
+        raise _fail(where, f"'{name}' is not a scan name: lower-case letters, digits, '.' and "
+                           f"'-', starting with a letter or digit")
+    return name
+
+
+def _parse_text(value, where, base):
+    return _str(value, where)
+
+
+def _parse_flip_sym(value, where, base):
+    return _str(value, where)          # choices are checked generically
+
+
+def _parse_inits(value, where, base):
+    refs = []
+    for k, item in enumerate(_list(value, where)):
+        ref = _str(item, f"{where}[{k}]")
+        if ref.endswith(".gc"):
+            ref = os.path.normpath(base / ref)
+        refs.append(ref)
+    return refs
+
+
+def _parse_sizes(value, where, base):
+    sizes = []
+    for k, item in enumerate(_list(value, where)):
+        w = f"{where}[{k}]"
+        if isinstance(item, int) and not isinstance(item, bool):
+            item = str(item)
+        try:
+            width, height = run_mod.parse_size(_str(item, w))
+        except ValueError as e:
+            raise _fail(w, str(e)) from None
+        _int(width, w + " width", 1, 2**15)
+        _int(height, w + " height", 1, 2**15)
+        sizes.append((width, height))
+    return sizes
+
+
+def _parse_seeds(value, where, base):
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = str(value)
+    try:
+        seeds = run_mod.parse_seeds(_str(value, where))
+    except ValueError as e:
+        raise _fail(where, str(e)) from None
+    if len(set(seeds)) != len(seeds):
+        raise _fail(where, "seeds repeat")
+    return seeds
+
+
+def _parse_steps(value, where, base):
+    return _int(value, where, 1, 2**32 - 1)
+
+
+def _parse_metrics(value, where, base):
+    if value == "all":
+        return list(core.metric_names())
+    names = [_str(m, f"{where}[{k}]") for k, m in enumerate(_list(value, where))]
+    unknown = sorted(set(names) - set(core.metric_names()))
+    if unknown:
+        raise _fail(where, f"unknown metrics {', '.join(unknown)}; known: "
+                           f"{', '.join(core.metric_names())}")
+    return names
+
+
+def _parse_code(value, where, base):
+    code = _str(value, where)
+    try:
+        return ("list", [core.rule_code(*core.parse_rule_code(code))], ["inline"])
+    except ValueError as e:
+        raise _fail(where, str(e)) from None
+
+
+def _parse_file(value, where, base):
+    origin = _str(value, where)
+    path = base / origin
+    if not path.is_file():
+        raise _fail(where, f"no rule file {path}")
+    return ("list", [core.read_rule_file(str(path))], [origin])
+
+
+def _parse_dir(value, where, base):
+    origin = _str(value, where)
+    path = base / origin
+    if not path.is_dir():
+        raise _fail(where, f"no directory {path}")
+    files = sorted(path.rglob("*.rul"), key=lambda p: p.relative_to(path).as_posix())
+    if not files:
+        raise _fail(where, f"no .rul files in {path}")
+    origins = [f"{origin.rstrip('/')}/{f.relative_to(path).as_posix()}" for f in files]
+    return ("list", [core.read_rule_file(str(f)) for f in files], origins)
+
+
+def _parse_family(kind: str):
+    def parse(value, where, base):
+        spec = _str(value, where)
+        family = FAMILIES[kind]
+        space, sep, rng = spec.partition(":")
+        try:
+            n, count_self = run_mod.parse_space(space)
+            if sep:
+                first, last = run_mod.parse_range(rng)
+            elif kind == "enum":
+                size = core.enum_space_size(n, count_self)
+                if size is None:
+                    raise ValueError(f"{space} has 2^64 rules or more: give a range")
+                first, last = 0, size - 1
+            else:
+                raise ValueError(f"give an index range, e.g. {space}:0..999")
+            if kind == "enum":
+                size = core.enum_space_size(n, count_self)
+                if size is None or last >= size:
+                    raise ValueError(f"{space} has {size} rules; the range ends at {last}")
+        except ValueError as e:
+            raise _fail(where, str(e)) from None
+        return ("family", family, f"{n}{'s' if count_self else 'n'}", first, last)
+    return parse
+
+
+def _parse_rules(value, where, base):
+    blocks = []
+    kinds = {a.key: a for a in RULE_SOURCES}
+    for k, item in enumerate(_list(value, where)):
+        w = f"{where}[{k}]"
+        if not isinstance(item, dict) or len(item) != 1:
+            raise _fail(w, f"expected a mapping with exactly one key, one of "
+                           f"{', '.join(kinds)}; got {item!r}")
+        (key, v), = item.items()
+        if key not in kinds:
+            raise _fail(w, f"unknown rule source '{key}'; expected one of {', '.join(kinds)}")
+        blocks.append(kinds[key].parse(v, f"{w}.{key}", base))
+    return blocks
+
+
+def _parse_mapping(fields: tuple[Field, ...]):
+    def parse(value, where, base):
+        return parse_mapping(value, fields, where, base)
+    return parse
+
+
+RULE_SOURCES = (
+    Field("code", "string", "A rule code, e.g. 2n:00-100000 (Life). Runs as given.",
+          "2n:00-100000", _parse_code),
+    Field("file", "string", "A .rul file, relative to this file. Runs as given.",
+          "../../examples/cell_aut/rules/2-state/life.rul", _parse_file, in_template=False),
+    Field("dir", "string",
+          "All .rul files in a directory and its subdirectories, relative to this file, in "
+          "order of their paths. Run as given.",
+          "../../examples/cell_aut/rules", _parse_dir, in_template=False),
+    Field("enum", "string",
+          "Rules of sum9-enum/v1 (every table numbered): SPACE or SPACE:A..B, e.g. 2n (all "
+          "3^9 rules of 2 states, count_self off) or 3s:0..9999. SPACE is the state count "
+          "followed by n (count_self off) or s (on). Spaces of 2^64 rules or more need a "
+          "range. Unless flip_sym is off, only canonical tables run (the others are gaps).",
+          "2n:0..99", _parse_family("enum"), in_template=False),
+    Field("uniform", "string",
+          "Rules of sum9-uniform/v1 (independent random tables, every entry uniform over "
+          "the N states and NoChange): SPACE:A..B, e.g. 3n:0..99999. Unless flip_sym is off, "
+          "each draw runs as its canonical form.",
+          "3n:0..9", _parse_family("uniform")),
+)
+
+PROTOCOL = (
+    Field("steps", "integer >= 1", "Steps per run.", 1000, _parse_steps),
+    Field("time_bins", "integer >= 1",
+          "Time bins of the time-series columns: steps 1..steps are split into this many "
+          "contiguous bins of nearly equal length.", 16, _parse_steps),
+    Field("metrics", "all, or a list of metric names",
+          "The metrics to measure (`ca_gold_pan metrics` lists them).", "all",
+          _parse_metrics),
+)
+
+DESCRIPTION = (
+    Field("name", "string",
+          "The scan's name and id: lower-case letters, digits, '.' and '-'. Unique in the "
+          "data directory ($CA_GOLD_PAN_DATA/scans/<name>).", "template", _parse_name),
+    Field("description", "string", "What the scan is for.",
+          "The annotated template: every key of a scan description.", _parse_text,
+          required=False),
+    Field("rules", "list of rule sources",
+          "Where the rules come from, in order. Each item has exactly one key:",
+          None, _parse_rules, alternatives=RULE_SOURCES),
+    Field("flip_sym", "string",
+          "Flip symmetry (states v -> N-1-v). cover: canonical family rules, and each "
+          "initial state's flipped variant (<name>~flip) is added, so both twins of a rule "
+          "are covered; canonical: canonical family rules, initial states as given; off: "
+          "family rules as drawn. Rules from code, file and dir always run as given.",
+          "cover", _parse_flip_sym, choices=run_mod.FLIP_SYM_MODES),
+    Field("inits", "list of strings",
+          "Initial-state recipes: preset names (ca_gold_pan/recipes), stored names or ids, or "
+          ".gc files relative to this file. A recipe that doesn't apply to a rule's state "
+          "count is skipped for it.", ["fill-uniform", "pixel-0-on-1"], _parse_inits),
+    Field("sizes", "list of N or WxH", "Field sizes (torus).", [64, "96x64"], _parse_sizes),
+    Field("seeds", "string or integer",
+          "Seeds of the initial states: e.g. 1..3, 5, or 1..3,10.", "1..2", _parse_seeds),
+    Field("protocol", "mapping", "How each run is measured.", None,
+          _parse_mapping(PROTOCOL), fields=PROTOCOL),
+)
+
+
+def parse_mapping(value: Any, fields: tuple[Field, ...], where: str, base: Path) -> dict:
+    """Strictly parsed mapping: every required key, no unknown keys."""
+    expected = ", ".join(f"{f.key} ({f.type}{'' if f.required else ', optional'})"
+                         for f in fields)
+    if not isinstance(value, dict):
+        raise _fail(where, f"expected a mapping with keys {expected}; got {value!r}")
+    known = {f.key: f for f in fields}
+    missing = [f.key for f in fields if f.required and f.key not in value]
+    unknown = [k for k in value if k not in known]
+    if missing or unknown:
+        problems = []
+        if missing:
+            problems.append(f"missing {', '.join(missing)}")
+        if unknown:
+            problems.append(f"unknown {', '.join(map(str, unknown))}")
+        raise _fail(where, f"{'; '.join(problems)}; expected keys: {expected}")
+    result = {}
+    for f in fields:
+        if f.key not in value:
+            continue
+        w = f"{where}.{f.key}" if where else f.key
+        v = value[f.key]
+        if f.choices and v not in f.choices:
+            raise _fail(w, f"expected one of {', '.join(f.choices)}, got {v!r}")
+        result[f.key] = f.parse(v, w, base)
+    return result
+
+
+@dataclass(frozen=True)
+class Description:
+    name: str
+    description: str
+    rules: list[tuple]            # parsed rule sources (blocks)
+    flip_sym: str
+    inits: list[str]
+    sizes: list[tuple[int, int]]
+    seeds: list[int]
+    protocol: Protocol
+    source: str                   # the text it was parsed from
+
+
+def parse_description(text: str, base_dir: Path) -> Description:
+    try:
+        data = yaml.load(text, Loader=_Loader)
+    except yaml.YAMLError as e:
+        raise DescriptionError(f"Not valid YAML: {e}") from None
+    d = parse_mapping(data, DESCRIPTION, "", base_dir)
+    p = d["protocol"]
+    return Description(
+        name=d["name"], description=d.get("description", ""), rules=d["rules"],
+        flip_sym=d["flip_sym"], inits=d["inits"], sizes=d["sizes"], seeds=d["seeds"],
+        protocol=Protocol(steps=p["steps"], time_bins=p["time_bins"],
+                          metrics=tuple(p["metrics"])),
+        source=text)
+
+
+def read_description(path: Path) -> Description:
+    path = Path(path)
+    try:
+        return parse_description(path.read_text(), path.parent)
+    except DescriptionError as e:
+        raise DescriptionError(f"{path}: {e}") from None
+
+
+# ---------------------------------------------------------------------------------------------
+# The annotated template, generated from the schema.
+
+TEMPLATE_HEADER = """\
+# The annotated template of a ca_gold_pan scan description.
+#
+# Generated by `ca_gold_pan scan template` from the description schema in
+# ca_gold_pan/python/ca_gold_pan/scan_spec.py; don't edit by hand (a test compares it with
+# the generated text). Copy it, edit it, then run it:
+#   ca_gold_pan scan start my-scan.yaml --dry-run    # check it, see what it would run
+#   ca_gold_pan scan start my-scan.yaml
+#
+# Every key is required unless marked optional. Paths are relative to the description file.
+# Each key's comment gives its type and meaning; alternatives are commented out.
+"""
+
+
+def _comment(text: str, indent: str) -> list[str]:
+    return [f"{indent}# {line}" if line else f"{indent}#"
+            for line in textwrap.wrap(text, 92 - len(indent))]
+
+
+def _flow(value: Any) -> str:
+    return yaml.safe_dump(value, default_flow_style=True, width=1000).strip().removesuffix(
+        "\n...").removesuffix("...").strip()
+
+
+def _field_lines(f: Field, indent: str) -> list[str]:
+    head = f"{f.key}: {f.type}"
+    if not f.required:
+        head += ", optional"
+    if f.choices:
+        head += f"; one of {' | '.join(f.choices)}"
+    lines = _comment(f"{head}. {f.doc}", indent)
+    if f.fields:
+        lines.append(f"{indent}{f.key}:")
+        for sub in f.fields:
+            lines += _field_lines(sub, indent + "  ")
+    elif f.alternatives:
+        lines.append(f"{indent}{f.key}:")
+        for alt in f.alternatives:
+            lines += _comment(f"{alt.key}: {alt.doc}", indent + "  ")
+            item = f"{indent}  - {alt.key}: {_flow(alt.example)}"
+            lines.append(item if alt.in_template else f"{indent}  # - {alt.key}: "
+                                                      f"{_flow(alt.example)}")
+    else:
+        lines.append(f"{indent}{f.key}: {_flow(f.example)}")
+    return lines
+
+
+def template() -> str:
+    lines = [TEMPLATE_HEADER]
+    for f in DESCRIPTION:
+        lines += _field_lines(f, "")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+# ---------------------------------------------------------------------------------------------
+# The frozen spec.
+
+@dataclass(frozen=True)
+class RuleBlock:
+    kind: str                                   # "list" or "family"
+    codes: tuple[str, ...] = ()                 # list
+    origins: tuple[str, ...] = ()               # list
+    family: str | None = None                   # family
+    space: str | None = None                    # family, e.g. "3n"
+    first: int = 0                              # family
+    last: int = -1                              # family
+
+    @property
+    def slots(self) -> int:
+        return len(self.codes) if self.kind == "list" else self.last - self.first + 1
+
+    def state_counts(self) -> set[int]:
+        if self.kind == "list":
+            return {core.parse_rule_code(c)[0] for c in self.codes}
+        return {run_mod.parse_space(self.space)[0]}
+
+    def rules(self, start: int, stop: int, canonical: bool) -> list[tuple[int, Rule]]:
+        """(local slot, rule) for slots start..stop-1 that give a rule."""
+        if self.kind == "list":
+            return [(i, run_mod.given_rule(self.codes[i], self.origins[i]))
+                    for i in range(start, stop)]
+        n, count_self = run_mod.parse_space(self.space)
+        got = run_mod.family_block_rules(self.family, n, count_self, self.first + start,
+                                         self.first + stop - 1, canonical)
+        return [(r.index - self.first, r) for r in got]
+
+    def to_json(self) -> dict:
+        if self.kind == "list":
+            return {"kind": "list", "codes": list(self.codes), "origins": list(self.origins)}
+        return {"kind": "family", "family": self.family, "space": self.space,
+                "first": self.first, "last": self.last}
+
+    @staticmethod
+    def from_json(data: dict) -> RuleBlock:
+        if data.get("kind") == "list":
+            return RuleBlock("list", codes=tuple(data["codes"]), origins=tuple(data["origins"]))
+        return RuleBlock("family", family=data["family"], space=data["space"],
+                         first=int(data["first"]), last=int(data["last"]))
+
+
+@dataclass(frozen=True)
+class SpecRecipe:
+    id: str
+    name: str | None
+    state_counts: tuple[int, ...]   # the scan's state counts this recipe applies to
+
+
+class Gap(ValueError):
+    """An index that gives no run."""
+
+
+@dataclass
+class ScanSpec:
+    name: str
+    description: str
+    blocks: list[RuleBlock]
+    flip_sym: str
+    recipes: list[SpecRecipe]
+    sizes: list[tuple[int, int]]
+    seeds: list[int]
+    protocol: Protocol
+    unit_slots: int
+    source: str
+    index_version: int = INDEX_VERSION
+    _offsets: list[int] = field(default_factory=list, repr=False)
+
+    def __post_init__(self):
+        self._offsets = []
+        total = 0
+        for b in self.blocks:
+            self._offsets.append(total)
+            total += b.slots
+        self.rule_slots = total
+        self.per_rule = len(self.recipes) * len(self.sizes) * len(self.seeds)
+        self.total_slots = self.rule_slots * self.per_rule
+        if self.total_slots >= MAX_SLOTS:
+            raise ValueError(f"The scan has {self.total_slots} index slots; at most 2^63 - 1 "
+                             f"(rules x recipes x sizes x seeds)")
+        if self.unit_slots < 1:
+            raise ValueError("unit_slots must be positive")
+
+    @property
+    def canonical(self) -> bool:
+        return self.flip_sym != "off"
+
+    @property
+    def units(self) -> int:
+        return -(-self.total_slots // self.unit_slots)
+
+    def unit_range(self, unit: int) -> tuple[int, int]:
+        return unit * self.unit_slots, min((unit + 1) * self.unit_slots, self.total_slots)
+
+    def decompose(self, index: int) -> tuple[int, int, int, int]:
+        """index -> (rule slot, recipe, size, seed) positions."""
+        rest, l = divmod(index, len(self.seeds))
+        rest, k = divmod(rest, len(self.sizes))
+        r, j = divmod(rest, len(self.recipes))
+        return r, j, k, l
+
+    def rules(self, start: int, stop: int) -> list[tuple[int, Rule]]:
+        """(rule slot, rule) for rule slots start..stop-1 that give a rule."""
+        result = []
+        for block, offset in zip(self.blocks, self._offsets):
+            lo, hi = max(start, offset), min(stop, offset + block.slots)
+            if lo < hi:
+                result += [(offset + i, rule)
+                           for i, rule in block.rules(lo - offset, hi - offset,
+                                                      self.canonical)]
+        return result
+
+    def runs(self, start: int, stop: int) -> list[tuple[int, RunSpec]]:
+        """(index, run) for the indices start..stop-1 that give a run, in index order."""
+        if start >= stop:
+            return []
+        r0, r1 = start // self.per_rule, (stop - 1) // self.per_rule + 1
+        result = []
+        for slot, rule in self.rules(r0, r1):
+            n = core.parse_rule_code(rule.code)[0]
+            base = slot * self.per_rule
+            for index in range(max(start, base), min(stop, base + self.per_rule)):
+                _, j, k, l = self.decompose(index)
+                recipe = self.recipes[j]
+                if n not in recipe.state_counts:
+                    continue
+                width, height = self.sizes[k]
+                result.append((index, RunSpec(rule, recipe.id, recipe.name, width, height,
+                                              self.seeds[l])))
+        return result
+
+    def run_at(self, index: int) -> RunSpec:
+        """The run of an index; raises Gap (with the reason) if the index gives no run."""
+        if not 0 <= index < self.total_slots:
+            raise Gap(f"Index {index} is out of range: scan {self.name} has indices "
+                      f"0..{self.total_slots - 1}")
+        got = self.runs(index, index + 1)
+        if got:
+            return got[0][1]
+        r, j, _, _ = self.decompose(index)
+        if not self.rules(r, r + 1):
+            block, offset = next((b, o) for b, o in zip(self.blocks, self._offsets)
+                                 if o <= r < o + b.slots)
+            raise Gap(f"Index {index} is a gap: rule slot {r} is {block.family} index "
+                      f"{block.first + r - offset}, a non-canonical table (its twin runs "
+                      f"instead)")
+        recipe = self.recipes[j]
+        raise Gap(f"Index {index} is a gap: recipe {recipe.name or recipe.id[:12]} doesn't "
+                  f"apply to the rule's state count")
+
+    def expected_runs(self, exact_limit: int = 1_000_000) -> tuple[int, bool]:
+        """(runs, exact): the number of runs; enum blocks under canonical are counted
+        exactly up to exact_limit slots, estimated (half) beyond."""
+        total, exact = 0, True
+        per_n = {}
+        for b in self.blocks:
+            for n in b.state_counts():
+                per_n[n] = sum(1 for r in self.recipes if n in r.state_counts)
+        ks = len(self.sizes) * len(self.seeds)
+        for b in self.blocks:
+            if b.kind == "list":
+                for code in b.codes:
+                    total += per_n[core.parse_rule_code(code)[0]] * ks
+                continue
+            n = run_mod.parse_space(b.space)[0]
+            if b.family == FAMILIES["enum"] and self.canonical:
+                if b.slots <= exact_limit:
+                    count = len(b.rules(0, b.slots, True))
+                else:
+                    count, exact = b.slots // 2, False
+            else:
+                count = b.slots
+            total += count * per_n[n] * ks
+        return total, exact
+
+    # ---- JSON
+
+    def to_json(self) -> dict:
+        return {
+            "format": "ca_gold_pan scan spec",
+            "index_version": self.index_version,
+            "name": self.name,
+            "description": self.description,
+            "rule_blocks": [b.to_json() for b in self.blocks],
+            "flip_sym": self.flip_sym,
+            "recipes": [{"id": r.id, "name": r.name, "state_counts": list(r.state_counts)}
+                        for r in self.recipes],
+            "sizes": [list(s) for s in self.sizes],
+            "seeds": list(self.seeds),
+            "protocol": self.protocol.to_json(),
+            "unit_slots": self.unit_slots,
+            "source": self.source,
+        }
+
+    @staticmethod
+    def from_json(data: dict) -> ScanSpec:
+        keys = {"format", "index_version", "name", "description", "rule_blocks", "flip_sym",
+                "recipes", "sizes", "seeds", "protocol", "unit_slots", "source"}
+        if not isinstance(data, dict) or data.keys() != keys:
+            raise ValueError(f"Not a scan spec: expected keys {', '.join(sorted(keys))}")
+        if data["index_version"] != INDEX_VERSION:
+            raise ValueError(f"Scan spec has index layout v{data['index_version']}; this code "
+                             f"knows v{INDEX_VERSION}")
+        return ScanSpec(
+            name=data["name"], description=data["description"],
+            blocks=[RuleBlock.from_json(b) for b in data["rule_blocks"]],
+            flip_sym=data["flip_sym"],
+            recipes=[SpecRecipe(r["id"], r["name"], tuple(r["state_counts"]))
+                     for r in data["recipes"]],
+            sizes=[tuple(s) for s in data["sizes"]], seeds=list(data["seeds"]),
+            protocol=Protocol.from_json(data["protocol"]), unit_slots=data["unit_slots"],
+            source=data["source"])
+
+    def hash(self) -> str:
+        text = json.dumps(self.to_json(), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(text.encode()).hexdigest()
+
+
+def resolve(desc: Description, store: RecipeStore, unit_slots: int = DEFAULT_UNIT_SLOTS,
+            warn: Callable[[str], None] = lambda m: None) -> ScanSpec:
+    blocks = []
+    for item in desc.rules:
+        if item[0] == "list":
+            blocks.append(RuleBlock("list", codes=tuple(item[1]), origins=tuple(item[2])))
+        else:
+            _, family, space, first, last = item
+            blocks.append(RuleBlock("family", family=family, space=space, first=first,
+                                    last=last))
+    state_counts = sorted(set().union(*(b.state_counts() for b in blocks)))
+
+    refs = desc.inits
+    if desc.flip_sym == "cover":
+        ids = run_mod.close_under_flip(refs, store, warn)
+    else:
+        ids = []
+        for ref in refs:
+            rid = store.resolve(ref).id
+            if rid not in ids:
+                ids.append(rid)
+    recipes = []
+    for rid in ids:
+        name = store.name_of(rid)
+        ok = []
+        for n in state_counts:
+            problem = run_mod.recipe_problem(store, rid, n)
+            if problem is None:
+                ok.append(n)
+            else:
+                warn(f"Recipe {name or rid[:12]} doesn't apply to {n} states (skipped for "
+                     f"them): {problem}")
+        recipes.append(SpecRecipe(rid, name, tuple(ok)))
+    return ScanSpec(name=desc.name, description=desc.description, blocks=blocks,
+                    flip_sym=desc.flip_sym, recipes=recipes, sizes=list(desc.sizes),
+                    seeds=list(desc.seeds), protocol=desc.protocol, unit_slots=unit_slots,
+                    source=desc.source)

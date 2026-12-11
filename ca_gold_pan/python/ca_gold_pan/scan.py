@@ -1,0 +1,370 @@
+"""Scans: running a frozen spec in units, one Parquet file per unit, with resume.
+
+A scan directory (`$CA_GOLD_PAN_DATA/scans/<name>/`) holds:
+
+    description.yaml          the description as given
+    spec.json                 the frozen spec (scan_spec.ScanSpec)
+    log.jsonl                 events: start, resume, unit, interrupted, finished
+    units/u00000000.parquet   unit u: the runs of indices [u * U, (u + 1) * U), U = unit_slots
+
+A unit file is written whole (a temporary file, then renamed), so a crash or Ctrl+C loses at
+most the unit in progress; `resume` runs the missing units. A row is a `run` record plus the
+columns `scan` and `run_index`. See vibes/000003_scanner-plan.md, "M3 in detail".
+"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime
+import fcntl
+import json
+import os
+import socket
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Iterator
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+import _ca_gold_pan as core
+
+from ca_gold_pan import columns as columns_mod
+from ca_gold_pan import run as run_mod
+from ca_gold_pan.scan_spec import ScanSpec, read_description, resolve
+from ca_gold_pan.store import RecipeStore, data_dir
+
+COMPRESSION = "zstd"
+COMPRESSION_LEVEL = 3
+ARROW_TYPES = {"str": pa.string(), "bool": pa.bool_(), "i64": pa.int64(),
+               "u64": pa.uint64(), "f64": pa.float64()}
+# Columns of a scan row before the run record's own columns.
+SCAN_COLUMNS = ("scan", "run_index")
+# The run-spec columns of a record, in order (run.make_record), then init_hash.
+RECORD_SPEC_COLUMNS = ("rule", "rule_canonical", "rule_flipped", "rule_family", "rule_index",
+                       "rule_origin", "init_recipe", "init_name", "seed", "width", "height",
+                       "steps", "time_bins", "code_version", "init_hash")
+
+
+def scans_dir() -> Path:
+    return data_dir() / "scans"
+
+
+def _now() -> str:
+    return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def arrow_schema(spec: ScanSpec, registry: columns_mod.Registry) -> pa.Schema:
+    """The columns of every unit file of a scan, in order."""
+    metrics = set(spec.protocol.metrics)
+    names = list(SCAN_COLUMNS) + list(RECORD_SPEC_COLUMNS) + [
+        c.name for c in registry.columns if c.status == "active" and c.metric in metrics]
+    fields = []
+    for name in names:
+        column = registry.by_name[name]
+        t = ARROW_TYPES[column.type]
+        fields.append(pa.field(name, t if column.shape == "scalar" else pa.list_(t)))
+    return pa.schema(fields)
+
+
+class ScanDir:
+    def __init__(self, name: str, root: Path | None = None):
+        self.name = name
+        self.path = (root or scans_dir()) / name
+        self._spec: ScanSpec | None = None
+
+    @property
+    def spec_path(self) -> Path:
+        return self.path / "spec.json"
+
+    @property
+    def log_path(self) -> Path:
+        return self.path / "log.jsonl"
+
+    @property
+    def units_dir(self) -> Path:
+        return self.path / "units"
+
+    def exists(self) -> bool:
+        return self.spec_path.exists()
+
+    @property
+    def spec(self) -> ScanSpec:
+        if self._spec is None:
+            if not self.exists():
+                raise KeyError(f"No scan {self.name} in {self.path.parent}")
+            self._spec = ScanSpec.from_json(json.loads(self.spec_path.read_text()))
+        return self._spec
+
+    def unit_path(self, unit: int) -> Path:
+        return self.units_dir / f"u{unit:08d}.parquet"
+
+    def done_units(self) -> set[int]:
+        if not self.units_dir.exists():
+            return set()
+        return {int(p.stem[1:]) for p in self.units_dir.glob("u*.parquet")}
+
+    def missing_units(self) -> list[int]:
+        done = self.done_units()
+        return [u for u in range(self.spec.units) if u not in done]
+
+    def log(self, event: str, **fields) -> None:
+        line = {"time": _now(), "event": event, **fields}
+        with self.log_path.open("a") as f:
+            f.write(json.dumps(line) + "\n")
+
+    def events(self) -> list[dict]:
+        if not self.log_path.exists():
+            return []
+        return [json.loads(line) for line in self.log_path.read_text().splitlines() if line]
+
+    @contextlib.contextmanager
+    def lock(self) -> Iterator[None]:
+        with (self.path / "lock").open("w") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError(f"Scan {self.name} is being run by another process") from None
+            yield
+
+    def find_row(self, index: int, columns: list[str]) -> dict | None:
+        """The given columns of the row of a run index, or None if its unit isn't written."""
+        path = self.unit_path(index // self.spec.unit_slots)
+        if not path.exists():
+            return None
+        table = pq.read_table(path, columns=["run_index"] + columns,
+                              filters=[("run_index", "==", index)])
+        return table.to_pylist()[0] if table.num_rows else None
+
+
+@dataclass
+class Progress:
+    """Progress on stderr: units, runs, runs/s, ETA (from the slot rate of this session)."""
+    spec: ScanSpec
+    units_total: int
+    units_done: int = 0
+    runs: int = 0
+    slots_left: int = 0
+    session_slots: int = 0
+    started: float = 0.0
+    enabled: bool = True
+
+    def show(self, extra_runs: int = 0, extra_slots: int = 0) -> None:
+        if not self.enabled:
+            return
+        elapsed = time.monotonic() - self.started
+        slots = self.session_slots + extra_slots
+        rate = (self.runs + extra_runs) / elapsed if elapsed > 0 else 0.0
+        eta = ""
+        if slots and elapsed > 1:
+            seconds = (self.slots_left - extra_slots) * elapsed / slots
+            eta = f", ETA {datetime.timedelta(seconds=round(seconds))}"
+        print(f"\r{self.spec.name}: unit {self.units_done}/{self.units_total}, "
+              f"{self.runs + extra_runs} runs, {rate:.0f} runs/s{eta}   ", end="",
+              file=sys.stderr, flush=True)
+
+    def finish(self) -> None:
+        if self.enabled:
+            print(file=sys.stderr)
+
+
+def run_unit(scan: ScanDir, unit: int, store: RecipeStore, schema: pa.Schema, threads: int,
+             progress: Callable[[int], None] | None = None) -> int:
+    """Runs one unit and writes its file; returns the number of runs."""
+    spec = scan.spec
+    start, stop = spec.unit_range(unit)
+    runs = spec.runs(start, stop)
+    records = run_mod.run_all([r for _, r in runs], spec.protocol, store, threads,
+                              progress=(lambda d, t: progress(d)) if progress else None)
+    names = schema.names
+    rows = []
+    for (index, _), record in zip(runs, records):
+        row = {"scan": spec.name, "run_index": index, **record}
+        if set(row) != set(names):
+            raise ValueError(f"Columns of run {index} differ from the scan's schema: "
+                             f"{sorted(set(row) ^ set(names))}")
+        rows.append(row)
+    table = pa.Table.from_pylist(rows, schema=schema)
+    scan.units_dir.mkdir(parents=True, exist_ok=True)
+    path = scan.unit_path(unit)
+    tmp = path.with_name(path.name + ".tmp")
+    pq.write_table(table, tmp, compression=COMPRESSION, compression_level=COMPRESSION_LEVEL)
+    os.replace(tmp, path)
+    return len(runs)
+
+
+def execute(scan: ScanDir, store: RecipeStore, threads: int, event: str,
+            max_units: int | None = None, show_progress: bool = True) -> bool:
+    """Runs the missing units (at most max_units); returns True if the scan is complete."""
+    spec = scan.spec
+    with scan.lock():
+        events = scan.events()
+        starts = [e for e in events if e["event"] == "start"]
+        if starts and starts[0].get("spec_hash") != spec.hash():
+            raise ValueError(f"{scan.spec_path} was changed after the scan started (its hash "
+                             f"differs from the one logged at the start)")
+        version = core.code_version()
+        earlier = [e["code_version"] for e in events if e["event"] in ("start", "resume")]
+        if earlier and earlier[-1] != version:
+            print(f"warning: the code version changed since the last session of scan "
+                  f"{spec.name} ({earlier[-1]} -> {version}); rows record theirs in "
+                  f"code_version", file=sys.stderr)
+        missing = scan.missing_units()
+        scan.log(event, code_version=version, host=socket.gethostname(),
+                 spec_hash=spec.hash(), units_missing=len(missing))
+        registry = columns_mod.load()
+        schema = arrow_schema(spec, registry)
+        todo = missing if max_units is None else missing[:max_units]
+        progress = Progress(spec, spec.units, units_done=spec.units - len(missing),
+                            slots_left=sum(len(range(*spec.unit_range(u))) for u in missing),
+                            started=time.monotonic(), enabled=show_progress)
+        try:
+            for unit in todo:
+                t0 = time.monotonic()
+                slots = len(range(*spec.unit_range(unit)))
+
+                n = run_unit(scan, unit, store, schema, threads,
+                             lambda done: progress.show(extra_runs=done))
+                scan.log("unit", unit=unit, runs=n,
+                         seconds=round(time.monotonic() - t0, 3))
+                progress.units_done += 1
+                progress.runs += n
+                progress.session_slots += slots
+                progress.slots_left -= slots
+                progress.show()
+        except KeyboardInterrupt:
+            progress.finish()
+            scan.log("interrupted")
+            print(f"Scan {spec.name} interrupted; continue it with: ca_gold_pan scan resume "
+                  f"{spec.name}", file=sys.stderr)
+            raise
+        progress.finish()
+        complete = not scan.missing_units()
+        if complete:
+            scan.log("finished")
+        return complete
+
+
+def start(description: Path, store: RecipeStore, threads: int, dry_run: bool = False,
+          unit_slots: int | None = None, max_units: int | None = None,
+          show_progress: bool = True, warn: Callable[[str], None] = lambda m: None,
+          root: Path | None = None) -> ScanDir:
+    desc = read_description(description)
+    scan = ScanDir(desc.name, root)
+    if scan.exists() and not dry_run:
+        raise ValueError(f"Scan {desc.name} exists ({scan.path}); continue it with "
+                         f"`ca_gold_pan scan resume {desc.name}`, or rename the scan")
+    kwargs = {"unit_slots": unit_slots} if unit_slots else {}
+    spec = resolve(desc, store, warn=warn, **kwargs)
+    if dry_run:
+        print_summary(spec, sys.stdout)
+        estimate_time(spec, store, threads, sys.stdout)
+        return scan
+    scan.units_dir.mkdir(parents=True, exist_ok=True)
+    (scan.path / "description.yaml").write_text(desc.source)
+    scan.spec_path.write_text(json.dumps(spec.to_json(), indent=1) + "\n")
+    scan._spec = spec
+    execute(scan, store, threads, "start", max_units, show_progress)
+    return scan
+
+
+def resume(name: str, store: RecipeStore, threads: int, max_units: int | None = None,
+           show_progress: bool = True, root: Path | None = None) -> ScanDir:
+    scan = ScanDir(name, root)
+    if not scan.exists():
+        raise KeyError(f"No scan {name} in {scan.path.parent}")
+    if not scan.missing_units():
+        print(f"Scan {name} is complete", file=sys.stderr)
+        return scan
+    execute(scan, store, threads, "resume", max_units, show_progress)
+    return scan
+
+
+# ---- reports
+
+def print_summary(spec: ScanSpec, out) -> None:
+    runs, exact = spec.expected_runs()
+    print(f"scan {spec.name}: {spec.description}".rstrip(": "), file=out)
+    for b in spec.blocks:
+        if b.kind == "list":
+            shown = list(dict.fromkeys(b.origins))
+            more = f", ... ({len(shown)} sources)" if len(shown) > 3 else ""
+            print(f"  rules: {b.slots} given ({', '.join(shown[:3])}{more})", file=out)
+        else:
+            print(f"  rules: {b.family} {b.space}:{b.first}..{b.last} ({b.slots} slots)",
+                  file=out)
+    print(f"  flip_sym: {spec.flip_sym}", file=out)
+    for r in spec.recipes:
+        print(f"  recipe {r.name or ''} {r.id[:12]}, for state counts "
+              f"{', '.join(map(str, r.state_counts)) or 'none'}", file=out)
+    print(f"  sizes: {', '.join(f'{w}x{h}' for w, h in spec.sizes)}; seeds: "
+          f"{len(spec.seeds)}; steps {spec.protocol.steps}, time bins "
+          f"{spec.protocol.time_bins}, {len(spec.protocol.metrics)} metrics", file=out)
+    print(f"  index slots: {spec.total_slots}; units: {spec.units} of {spec.unit_slots} slots",
+          file=out)
+    print(f"  runs: {'' if exact else '~'}{runs}", file=out)
+
+
+def estimate_time(spec: ScanSpec, store: RecipeStore, threads: int, out) -> None:
+    """Times a short batch from the start of the scan; prints the rate and an estimate."""
+    want = 2 * (threads or os.cpu_count() or 1)
+    runs, start = [], 0
+    while len(runs) < want and start < spec.total_slots:
+        stop = min(spec.total_slots, start + spec.unit_slots)
+        runs += [r for _, r in spec.runs(start, stop)]
+        start = stop
+    runs = runs[:want]
+    if not runs:
+        print("  no runs", file=out)
+        return
+    t0 = time.monotonic()
+    run_mod.run_all(runs, spec.protocol, store, threads)
+    rate = len(runs) / (time.monotonic() - t0)
+    total, exact = spec.expected_runs()
+    seconds = round(total / rate)
+    print(f"  timing batch: {len(runs)} runs, {rate:.0f} runs/s; estimated time "
+          f"{'' if exact else '~'}{datetime.timedelta(seconds=seconds)}", file=out)
+
+
+def status(scan: ScanDir) -> tuple[str, int, int]:
+    """(status, units done, runs written)."""
+    events = scan.events()
+    done = len(scan.done_units() & set(range(scan.spec.units)))
+    runs = sum(e["runs"] for e in events if e["event"] == "unit")
+    if done == scan.spec.units:
+        state = "finished"
+    elif events and events[-1]["event"] == "interrupted":
+        state = "interrupted"
+    elif events and events[-1]["event"] in ("start", "resume", "unit"):
+        state = "running or crashed"
+    else:
+        state = "incomplete"
+    return state, done, runs
+
+
+def list_scans(root: Path | None = None) -> list[ScanDir]:
+    base = root or scans_dir()
+    if not base.exists():
+        return []
+    return [ScanDir(p.name, base) for p in sorted(base.iterdir()) if (p / "spec.json").exists()]
+
+
+def print_info(scan: ScanDir, out) -> None:
+    print_summary(scan.spec, out)
+    state, done, runs = status(scan)
+    print(f"  status: {state}; units done {done}/{scan.spec.units}; runs written {runs}",
+          file=out)
+    print(f"  directory: {scan.path}", file=out)
+    missing = scan.missing_units()
+    if missing and len(missing) < scan.spec.units:
+        shown = ", ".join(map(str, missing[:20])) + (" ..." if len(missing) > 20 else "")
+        print(f"  missing units: {shown}", file=out)
+    print("  log:", file=out)
+    for e in scan.events():
+        if e["event"] == "unit":
+            continue
+        extra = {k: v for k, v in e.items() if k not in ("time", "event")}
+        print(f"    {e['time']} {e['event']} {json.dumps(extra) if extra else ''}".rstrip(),
+              file=out)

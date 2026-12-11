@@ -117,6 +117,13 @@ def family_rules_from(family: str, spec: str, canonical: bool) -> list[Rule]:
     if last - first + 1 > MAX_FAMILY_RULES:
         raise ValueError(f"{family} {spec}: {last - first + 1} rules; at most "
                          f"{MAX_FAMILY_RULES} per spec (give a smaller range)")
+    return family_block_rules(family, n, count_self, first, last, canonical)
+
+
+def family_block_rules(family: str, n: int, count_self: bool, first: int, last: int,
+                       canonical: bool) -> list[Rule]:
+    """Rules first..last (inclusive) of a family. With `canonical`, sum9-enum/v1 gives only the
+    indices whose table is canonical, sum9-uniform/v1 the canonical form of each draw."""
     got = core.family_rules(family, n, count_self, first, last, canonical)
     rules = []
     for code, index, flipped in zip(got["code"], got["index"], got["flipped"]):
@@ -190,18 +197,27 @@ def expand(rules: list[Rule], recipes: list[str], sizes: list[tuple[int, int]],
         for recipe in stored:
             key = (recipe.id, n)
             if key not in applicable:
-                try:
-                    core.initial_state(store.resolved_text(recipe.id), 16, 16, 0, n)
-                    applicable[key] = True
-                except ValueError as e:
-                    applicable[key] = False
-                    warn(f"Skipping recipe {recipe.name or recipe.id[:12]} for {n} states: {e}")
+                problem = recipe_problem(store, recipe.id, n)
+                applicable[key] = problem is None
+                if problem is not None:
+                    warn(f"Skipping recipe {recipe.name or recipe.id[:12]} for {n} states: "
+                         f"{problem}")
             if not applicable[key]:
                 continue
             for width, height in sizes:
                 for seed in seeds:
                     runs.append(RunSpec(rule, recipe.id, recipe.name, width, height, seed))
     return runs
+
+
+def recipe_problem(store: RecipeStore, recipe_id: str, n: int) -> str | None:
+    """Why a recipe doesn't apply to rules with n states (its field breaks the contract), or
+    None if it does."""
+    try:
+        core.initial_state(store.resolved_text(recipe_id), 16, 16, 0, n)
+        return None
+    except ValueError as e:
+        return str(e)
 
 
 def run_all(runs: list[RunSpec], protocol: Protocol, store: RecipeStore, threads: int,

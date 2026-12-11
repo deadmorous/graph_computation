@@ -20,8 +20,6 @@ add_library(ca_gold_pan-lib STATIC
     parallel.cpp
     recipe.cpp
     rule_family.cpp
-    scan.cpp
-    scan_config.cpp
     ${CA_GOLD_PAN_VERSION_CPP})
 
 add_library(ca_gold_pan::lib ALIAS ca_gold_pan-lib)
@@ -40,15 +38,7 @@ target_link_libraries(ca_gold_pan-lib
         yaml-cpp::yaml-cpp
         Threads::Threads)
 
-add_executable(ca_gold_pan main.cpp)
-
-target_link_libraries(ca_gold_pan
-    PRIVATE
-        ca_gold_pan::lib)
-
 if (GRAPH_COMPUTATION_SANITIZE_ADDRESS)
-    foreach(target ca_gold_pan-lib ca_gold_pan)
-        target_compile_options(${target} PRIVATE -fsanitize=address)
-        target_link_libraries(${target} PRIVATE -lasan)
-    endforeach()
+    target_compile_options(ca_gold_pan-lib PRIVATE -fsanitize=address)
+    target_link_libraries(ca_gold_pan-lib PRIVATE -lasan)
 endif()

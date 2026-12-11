@@ -475,3 +475,17 @@
   status: active
   since: 2026-12-07
   doc: "Radius of gyration of occupied cells around the center / (min(width, height)/2)."
+- id: 59
+  name: scan
+  type: str
+  shape: scalar
+  status: active
+  since: 2026-12-11
+  doc: "The scan the run belongs to (its name); in scan output only."
+- id: 60
+  name: run_index
+  type: i64
+  shape: scalar
+  status: active
+  since: 2026-12-11
+  doc: "The run's index in its scan (index layout v1: ((rule slot * recipes + recipe) * sizes + size) * seeds + seed); in scan output only."
