@@ -64,11 +64,11 @@ detail".
 
 ### M4. Querying and marks
 
-Goal: look at results by SQL and mark runs.
+Goal: look at results by SQL and mark runs. Detailed below: "M4 in detail".
 
 - `catalog.sql` (views over all scans, derived quantities as views/macros), marks
-  (`marks.csv`, `aspects.yaml`, latest-wins view, pivot), a small Python/CLI helper to add marks.
-- Try the DuckDB UI on real data.
+  (`marks.csv`, `aspects.yaml`, pivot), the `mark` and `sql` commands over a Python API that a
+  later web UI uses as its backend.
 
 ### M5. Links
 
@@ -92,7 +92,8 @@ Goal: data to learn what the metrics mean.
 - Grades, thresholds, audit sampling, retention (threshold 0 until M6 says otherwise).
 - Keyed permutation sampler; evolutionary and QD (quality-diversity) search.
 - Formula families, other rule classes (general 3×3, outer-totalistic).
-- The data repository / gallery.
+- The data repository (its own milestone, designed separately) / gallery.
+- Our own web UI to explore scan results and mark runs (e.g. Streamlit), on M4's Python API.
 
 ## M1 in detail (2026-12-09)
 
@@ -827,6 +828,172 @@ interrupted with Ctrl+C and resumed it gives the same rows, DuckDB reads it, and
 7. Replay by `--run NAME:INDEX` (not positional `<scan> <index>`, which would clash with the
    records-file argument); the URL scheme of M5 will carry the same `NAME:INDEX`.
 8. The C++ executable goes entirely (Python has `metrics`, `version`).
+
+## M4 in detail (2026-12-11)
+
+Status: approved (2026-12-12, second iteration), being implemented.
+
+### Facts and what earlier work settled
+
+- Scans write Parquet units (`$CA_GOLD_PAN_DATA/scans/<name>/units/*.parquet`); each row is a
+  `run` record plus `scan`, `run_index`. Scans with different metric lists have different
+  column sets (`read_parquet(..., union_by_name = true)` handles that).
+- Earlier sessions settled: **marks on runs** (Session 4 of vibe 000002), long format, latest
+  line wins per (target, aspect, author), an aspect vocabulary (`aspects.yaml`), a pivot for
+  sorting, derived quantities as views/macros, not stored columns (Session 2).
+- DuckDB 2.0 (Python): `PIVOT` with values taken from the data can't be used in a view; a view
+  needs the values listed (`PIVOT ... ON aspect IN (...)`). The aspect vocabulary gives that
+  list, so the pivot view is generated from `aspects.yaml`.
+- The DuckDB CLI is not installed. The DuckDB UI is a DuckDB extension (`ui`, a native
+  library downloaded from extensions.duckdb.org on first use) that runs an HTTP server inside
+  the process holding the connection; the browser page (any current browser, no browser
+  extension) is fetched from `ui.duckdb.org` through that server, so it needs internet.
+- The user's data directory already has the example-rules scan.
+
+### Scope
+
+In: what a mark refers to; the labels files and their validation; the `mark` command (set,
+remove, list); the catalog (views over all scans, scans and their status, marks, derived
+quantities); `ca_gold_pan sql` with paginated and machine-readable output; a Python API
+under these commands that a future GUI calls directly.
+Out:
+- the data directory as a git repository: its own milestone later, with its own design;
+- `mark review` (a terminal loop with `show`): too rigid; our own UI replaces it;
+- the DuckDB UI command; our own web UI (e.g. Streamlit) is a later milestone, and M4 is its
+  backend;
+- grades, thresholds (later); links and the HTML table (M5, to revisit: a local web UI can
+  start `show` itself); marks aware of the flip symmetry (see 1).
+
+### 1. What a mark refers to: the trajectory (settled)
+
+- A mark's **target is the trajectory key** `rule|init_recipe|WxH|seed` (M2's
+  `Trajectory.key`, with the full recipe id). What the user judges is what they see in
+  `gc_visual`: the sequence of frames, not the measurement protocol of one scan.
+- So a mark joins to every run of that trajectory in any scan, and needs no scan to exist.
+- The run id the mark was given from (`scan:index`) is kept as provenance, not as the target.
+- **Twins:** (R, I~flip) and (flip R, I) are the same frames with states flipped. Not in M4;
+  a backlog item covers joining twins.
+
+### 2. Labels files
+
+```
+$CA_GOLD_PAN_DATA/labels/
+  aspects.yaml     the vocabulary
+  marks.csv        the marks
+```
+
+Location and separation from scan data: settled.
+
+`aspects.yaml` (starting aspects, settled: `overall`, `moving_structures`, `texture`):
+
+```yaml
+- name: overall
+  doc: How interesting the run is, all things considered.
+  zero: Nothing to see (frozen, empty, uniform noise, a trivial cycle).
+  one: Worth showing to someone.
+  since: 2026-12-12
+  status: active          # or retired (kept, so old marks stay readable)
+```
+
+`marks.csv` (header fixed, one mark per line):
+
+```
+target,aspect,value,author,time,run,note
+2n:00-100000|bacb2970…|64x64|1,overall,0.8,stepan,2026-12-12T20:15:00+00:00,example-rules:12,gliders after ~200 steps
+```
+
+- `value` in [0, 1]; `author`: `$CA_GOLD_PAN_AUTHOR`, else the login name.
+- Validation (by the `mark` command and `labels check`): known, active aspect; value range;
+  target parses as a trajectory key; the recipe id exists in the store.
+- Aspect names follow the column-name rules (lower case, `_`), since the pivot turns them into
+  columns.
+- **An append-only log** (settled 2026-12-12): the commands offer set / change / remove; the
+  file keeps the history (latest wins per (target, aspect, author), removal = a line with an
+  empty value). `ca_gold_pan labels compact` drops superseded and removed lines, to really
+  erase mistakes. Arguments: history is data (rater drift, AI raters vs. humans, what a
+  result was based on); appending a line is safe with several writers (a CLI and a GUI);
+  undo and crash safety. Cost: growth (~100 bytes per mark), awkward hand edits.
+- "Latest" is by `time` (microseconds; the writer keeps times strictly increasing in file
+  order), so SQL (which has no reliable line numbers) and Python agree; `labels check`
+  reports times out of order (e.g. after a hand edit).
+
+### 3. The `mark` command
+
+```bash
+ca_gold_pan mark example-rules:12 overall=0.8 --note "gliders after ~200 steps"   # set / change
+ca_gold_pan mark --spec '{...trajectory...}' overall=0                         # without a scan
+ca_gold_pan mark example-rules:12 --remove overall                             # remove
+ca_gold_pan mark list [--run SCAN:INDEX | --aspect A | --author X] [--json]
+ca_gold_pan aspects [--json]
+```
+
+### 4. The catalog
+
+| View / macro | What |
+|---|---|
+| `runs` | all rows of all scans (`union_by_name`), plus `trajectory` (the key, computed) |
+| `scans` | one row per scan from `spec.json` and `log.jsonl`: name, description, flip_sym, protocol, created, code versions, units done / total, status |
+| `aspects` | the vocabulary |
+| `marks_log` | `marks.csv` as written |
+| `marks` | the current mark per (target, aspect, author) |
+| `marks_wide` | one row per target, one column per active aspect (mean over authors), `mark_count` |
+| `runs_marked` | `runs` left-joined with `marks_wide` |
+| macros | derived quantities: `tail_mean(list, fraction)`, `head_mean`, `series_trend(list)`, `is_frozen(activity)`, `is_noise(state_entropy, ...)` (first guesses, tuned in M6) |
+
+- Derived quantities are SQL, never stored: changing an idea changes a macro.
+- The user's own views and macros: `$CA_GOLD_PAN_DATA/local.sql`, appended if present.
+- **The form** (settled 2026-12-12, option (c)): a SQL file in this repository
+  (`ca_gold_pan/sql/catalog.sql`) is the source of truth, rendered into an in-memory
+  connection by every command; `ca_gold_pan catalog --db FILE` writes a DuckDB database file
+  with the same views, a generated file for outside tools (regenerate it when the vocabulary
+  or the code changes). Rejected: (a) alone (outside tools need more work), (b) a database
+  file as the source (one writer at a time, stale view copies, binary, version-bound).
+
+### 5. `sql` and the backend API
+
+- Python API (`catalog.py`), what a GUI imports: `connect(data_dir) -> connection`,
+  `query(sql, params, order_by, offset, limit) -> Page` with `columns` (names, types), `rows`,
+  `total` (count of the unpaginated query), `offset`; plus `scans()`, `aspects()`,
+  `marks(target | run)`, `set_mark(...)`, `remove_mark(...)`, `run_record(scan, index)`.
+- `ca_gold_pan sql "SELECT ..."` (or `-f query.sql`): a table (DuckDB's box format), or
+  `--csv` / `--json` (JSON: columns, rows, total, offset); `--page N --page-size K` (default
+  page size 50, `--page-size 0` for all); the footer says `rows 51-100 of 3762`.
+- `ca_gold_pan sql` without a query: an interactive prompt (Python's line editing, history in
+  `$CA_GOLD_PAN_DATA/.sql_history`).
+- `ca_gold_pan catalog -o FILE` writes the rendered SQL (and `--db FILE`, if (c) is chosen).
+
+### Layout
+
+```
+ca_gold_pan/sql/catalog.sql            the catalog (templated)
+ca_gold_pan/python/ca_gold_pan/
+  labels.py        aspects, marks: read, validate, set, remove, current marks
+  catalog.py       rendering, the connection, paginated queries; sql / catalog commands
+```
+
+### Steps
+
+1. `labels.py`: aspects and marks, validation, set / remove, current marks (pytest).
+2. `catalog.sql` and `catalog.py` (pytest: views over a tiny scan and marks; pivot columns
+   from aspects; union of scans with different metrics; macros on known series; pages and
+   totals).
+3. `sql`, `catalog`; `mark` set / remove / list, `aspects`.
+4. Docs: README, CLAUDE.md, Progress.
+
+**Done when:** marks set on example-rules runs from the command line show in
+`ca_gold_pan sql "SELECT ... FROM runs_marked ORDER BY overall DESC NULLS LAST"`, a page of a
+large result prints with its total, and `--json` gives the same page as the Python API.
+
+### Decisions
+
+1. Target = trajectory key, run id as provenance, twins later (backlog). **Settled.**
+2. Labels in `$CA_GOLD_PAN_DATA/labels/`, apart from scan data, as an append-only log
+   with `labels compact`. **Settled.** Data repository: **not in M4** (own milestone).
+3. Starting aspects `overall`, `moving_structures`, `texture`. **Settled.**
+4. Catalog: option (c). **Settled.**
+5. No `mark review` in M4. **Settled.**
+6. No DuckDB UI command; our own web UI later, with M4's Python API as its backend.
+   **Settled.**
 
 ## Progress
 
