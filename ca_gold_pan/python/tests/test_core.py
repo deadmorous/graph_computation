@@ -92,3 +92,24 @@ def test_run_batch_errors():
 
 def test_empty_batch():
     assert batch(np.zeros((0, 9)), [], []) == {}
+
+
+def test_step_field():
+    """step_field equals a numpy model of a sum rule on a torus (NoChange keeps the state)."""
+    rng = np.random.default_rng(7)
+    for n, count_self in ((2, False), (5, True), (254, False)):
+        table = rng.integers(0, n, core.required_map_size(n, count_self)).astype(np.uint8)
+        table[::7] = 255
+        code = core.rule_code(n, count_self, table)
+        field = rng.integers(0, n, (13, 17)).astype(np.uint8)
+        expected = field.copy()
+        for _ in range(5):
+            f = expected.astype(np.int64)
+            s = sum(np.roll(np.roll(f, dy, 0), dx, 1) for dy in (-1, 0, 1) for dx in (-1, 0, 1))
+            s = s if count_self else s - f
+            new = table[s]
+            expected = np.where(new == 255, expected, new).astype(np.uint8)
+        assert np.array_equal(core.step_field(code, field, 5), expected)
+    glider = np.zeros((8, 8), np.uint8)
+    glider[[1, 2, 3, 3, 3], [2, 3, 1, 2, 3]] = 1
+    assert np.array_equal(core.step_field("2n:00-100000", glider, 4), np.roll(glider, (1, 1), (0, 1)))

@@ -17,6 +17,7 @@
 #include "ca/metrics/basic.hpp"
 #include "ca/metrics/metric.hpp"
 #include "ca/rule_code.hpp"
+#include "ca/step.hpp"
 #include "ca/sum_rule.hpp"
 
 #include <nanobind/nanobind.h>
@@ -148,6 +149,26 @@ auto initial_state(
 auto frame_hash(InArray<uint8_t, 2> field) -> uint64_t
 { return ca::metrics::frame_hash({field.data(), field.size()}); }
 
+auto step_field(std::string_view code, InArray<uint8_t, 2> field, uint32_t steps)
+    -> nb::object
+{
+    auto rule = ca::parse_rule_code(code);
+    auto height = field.shape(0);
+    auto width = field.shape(1);
+    auto size = ca::Size{static_cast<uint32_t>(width), static_cast<uint32_t>(height)};
+    auto a = std::vector<ca::State>(field.data(), field.data() + field.size());
+    auto b = std::vector<ca::State>(a.size());
+    {
+        auto no_gil = nb::gil_scoped_release{};
+        for (auto t = uint32_t{0}; t < steps; ++t)
+        {
+            ca::step(b, a, size, rule, ca::Topology::Torus);
+            std::swap(a, b);
+        }
+    }
+    return to_numpy(std::move(a), {height, width});
+}
+
 auto parse_rule_code(std::string_view code)
     -> std::tuple<uint8_t, bool, nb::object>
 {
@@ -258,6 +279,9 @@ running; Ctrl+C stops the batch.)");
 
     m.def("frame_hash", &frame_hash, "field"_a,
           "The frame hash of a field (as init_hash in batch results).");
+
+    m.def("step_field", &step_field, "code"_a, "field"_a, "steps"_a,
+          "The field (height, width) of uint8 after `steps` steps of a rule on a torus.");
 
     m.def("parse_rule_code", &parse_rule_code, "code"_a,
           "(state_count, count_self, table) of a rule code such as '2n:00-100000'.");

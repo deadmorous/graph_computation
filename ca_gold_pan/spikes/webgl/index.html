@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ca_gold_pan WebGL spike</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 12px; background: #1b1b1b; color: #ddd; }
+  input, button { font: inherit; }
+  input[type=text] { width: 34em; }
+  #controls > * { margin: 0 6px 6px 0; }
+  canvas { image-rendering: pixelated; display: block; margin-top: 8px; background: #000; }
+  #stats { font-family: ui-monospace, monospace; white-space: pre; }
+  #log { font-family: ui-monospace, monospace; white-space: pre-wrap; color: #9c9; }
+  .bad { color: #f88; }
+</style>
+</head>
+<body>
+<div id="controls">
+  <input id="case" type="text" value="run=example-rules:3500" title="case query: run=SCAN:INDEX[&size=WxH] or synthetic=N&size=WxH&seed=S[&count_self=1]">
+  <button id="load">Load</button>
+  <button id="play">Play</button>
+  <button id="step">Step</button>
+  steps/frame <input id="spf" type="number" value="1" min="1" max="10000" style="width:6em">
+  <button id="verify">Verify 1000 steps</button>
+</div>
+<div id="stats"></div>
+<canvas id="canvas"></canvas>
+<div id="log"></div>
+
+<script>
+"use strict";
+// One step on the GPU: a fragment shader per cell, integer textures (R8UI), ping-pong.
+// The rule table is a 2D R8UI texture TABLE_WIDTH wide (a 1D table wrapped into rows, since
+// WebGL2 guarantees only 2048 texels per side; 254 states need 2278 entries).
+const TABLE_WIDTH = 256;
+const NO_CHANGE = 255;
+
+const VERTEX = `#version 300 es
+in vec2 a_pos;
+void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }`;
+
+const STEP = `#version 300 es
+precision highp float; precision highp int; precision highp usampler2D;
+uniform usampler2D u_field;
+uniform usampler2D u_table;
+uniform bool u_count_self;
+out uint o_state;
+uint at(ivec2 p) { return texelFetch(u_field, p, 0).r; }
+void main() {
+  ivec2 size = textureSize(u_field, 0);
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  int xl = (p.x + size.x - 1) % size.x, xr = (p.x + 1) % size.x;
+  int yl = (p.y + size.y - 1) % size.y, yr = (p.y + 1) % size.y;
+  uint c = at(p);
+  uint s = at(ivec2(xl, yl)) + at(ivec2(p.x, yl)) + at(ivec2(xr, yl))
+         + at(ivec2(xl, p.y))                     + at(ivec2(xr, p.y))
+         + at(ivec2(xl, yr)) + at(ivec2(p.x, yr)) + at(ivec2(xr, yr));
+  if (u_count_self) s += c;
+  int i = int(s);
+  uint v = texelFetch(u_table, ivec2(i % ${TABLE_WIDTH}, i / ${TABLE_WIDTH}), 0).r;
+  o_state = v == ${NO_CHANGE}u ? c : v;
+}`;
+
+const SHOW = `#version 300 es
+precision highp float; precision highp int; precision highp usampler2D;
+uniform usampler2D u_field;
+uniform sampler2D u_palette;
+uniform vec2 u_canvas;
+out vec4 o_color;
+void main() {
+  ivec2 size = textureSize(u_field, 0);
+  // Row 0 of the field at the top, as in gc_visual and numpy.
+  vec2 uv = vec2(gl_FragCoord.x, u_canvas.y - gl_FragCoord.y) / u_canvas;
+  ivec2 p = min(ivec2(uv * vec2(size)), size - 1);
+  uint s = texelFetch(u_field, p, 0).r;
+  o_color = texelFetch(u_palette, ivec2(int(s), 0), 0);
+}`;
+
+const $ = id => document.getElementById(id);
+const canvas = $("canvas");
+const gl = canvas.getContext("webgl2", { antialias: false, preserveDrawingBuffer: false });
+const log = (text, bad) => {
+  const line = document.createElement("div");
+  line.textContent = text;
+  if (bad) line.className = "bad";
+  $("log").appendChild(line);
+};
+
+function compile(type, source) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, source);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+function program(fragment) {
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(gl.VERTEX_SHADER, VERTEX));
+  gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fragment));
+  gl.bindAttribLocation(p, 0, "a_pos");
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  return p;
+}
+
+const stepProgram = program(STEP);
+const showProgram = program(SHOW);
+const quad = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+
+function texture(internal, format, type, w, h, data) {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, format, type, data);
+  for (const p of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER])
+    gl.texParameteri(gl.TEXTURE_2D, p, gl.NEAREST);
+  for (const p of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
+    gl.texParameteri(gl.TEXTURE_2D, p, gl.CLAMP_TO_EDGE);
+  return t;
+}
+const fieldTexture = (w, h, data) => texture(gl.R8UI, gl.RED_INTEGER, gl.UNSIGNED_BYTE, w, h, data);
+
+function palette(n) {
+  const rgba = new Uint8Array(256 * 4);
+  for (let s = 0; s < 256; ++s) {
+    let r = 255, g = 0, b = 255;               // out of range: magenta
+    if (s === 0) r = g = b = 0;
+    else if (s < n) {
+      const h = (s - 1) / Math.max(1, n - 1) * 300, x = 1 - Math.abs((h / 60) % 2 - 1);
+      const [rr, gg, bb] = h < 60 ? [1, x, 0] : h < 120 ? [x, 1, 0] : h < 180 ? [0, 1, x]
+                         : h < 240 ? [0, x, 1] : [x, 0, 1];
+      [r, g, b] = n === 2 ? [255, 255, 255] : [rr, gg, bb].map(c => Math.round(255 * c));
+    }
+    rgba.set([r, g, b, 255], 4 * s);
+  }
+  return texture(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, 256, 1, rgba);
+}
+
+// ---- the automaton state
+let ca = null;   // {query, w, h, textures[2], fbos[2], cur, table, palette, steps}
+
+function load(query, caseData) {
+  if (ca) {
+    for (const t of [...ca.textures, ca.table, ca.palette]) gl.deleteTexture(t);
+    for (const f of ca.fbos) gl.deleteFramebuffer(f);
+  }
+  const w = caseData.width, h = caseData.height;
+  const field = Uint8Array.from(atob(caseData.field), c => c.charCodeAt(0));
+  const rows = Math.ceil(caseData.table.length / TABLE_WIDTH);
+  const table = new Uint8Array(rows * TABLE_WIDTH).fill(NO_CHANGE);
+  table.set(caseData.table);
+  const textures = [fieldTexture(w, h, field), fieldTexture(w, h, null)];
+  const fbos = textures.map(t => {
+    const f = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE)
+      throw new Error("R8UI framebuffer incomplete");
+    return f;
+  });
+  ca = { query, w, h, textures, fbos, cur: 0, steps: 0, label: caseData.label,
+         table: texture(gl.R8UI, gl.RED_INTEGER, gl.UNSIGNED_BYTE, TABLE_WIDTH, rows, table),
+         palette: palette(caseData.state_count), countSelf: caseData.count_self };
+  const scale = Math.max(1, Math.floor(768 / Math.max(w, h)));
+  canvas.width = w * scale; canvas.height = h * scale;
+  canvas.style.width = Math.min(w * scale, 1024) + "px";
+  gl.useProgram(stepProgram);
+  gl.uniform1i(gl.getUniformLocation(stepProgram, "u_field"), 0);
+  gl.uniform1i(gl.getUniformLocation(stepProgram, "u_table"), 1);
+  gl.uniform1i(gl.getUniformLocation(stepProgram, "u_count_self"), ca.countSelf ? 1 : 0);
+  gl.useProgram(showProgram);
+  gl.uniform1i(gl.getUniformLocation(showProgram, "u_field"), 0);
+  gl.uniform1i(gl.getUniformLocation(showProgram, "u_palette"), 1);
+  show();
+}
+
+function steps(n) {
+  gl.useProgram(stepProgram);
+  gl.viewport(0, 0, ca.w, ca.h);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, ca.table);
+  gl.activeTexture(gl.TEXTURE0);
+  for (let i = 0; i < n; ++i) {
+    gl.bindTexture(gl.TEXTURE_2D, ca.textures[ca.cur]);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, ca.fbos[1 - ca.cur]);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    ca.cur = 1 - ca.cur;
+  }
+  ca.steps += n;
+}
+
+function show() {
+  gl.useProgram(showProgram);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.uniform2f(gl.getUniformLocation(showProgram, "u_canvas"), canvas.width, canvas.height);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, ca.palette);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, ca.textures[ca.cur]);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+
+// The current field, row-major uint8 (integer read-back must use RGBA_INTEGER / UNSIGNED_INT).
+function readField(w = ca.w, h = ca.h) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, ca.fbos[ca.cur]);
+  const rgba = new Uint32Array(w * h * 4);
+  gl.readPixels(0, 0, w, h, gl.RGBA_INTEGER, gl.UNSIGNED_INT, rgba);
+  const out = new Uint8Array(w * h);
+  for (let i = 0; i < out.length; ++i) out[i] = rgba[4 * i];
+  return out;
+}
+const finish = () => readField(1, 1);    // waits for the GPU (gl.finish() may not)
+
+function base64(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+async function getJson(url, body) {
+  const r = await fetch(url, body === undefined ? {} :
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await r.json();
+  if (data.error) throw new Error(data.error);
+  return data;
+}
+
+async function loadQuery(query) {
+  load(query, await getJson("/api/case?" + query));
+}
+
+async function verify(query, n) {
+  await loadQuery(query);
+  const t0 = performance.now();
+  steps(n);
+  const field = readField();
+  const gpuMs = performance.now() - t0;
+  show();
+  const r = await getJson("/api/check", { case: query, steps: n, field: base64(field) });
+  return { query, label: ca.label, steps: n, equal: r.equal, mismatches: r.mismatches,
+           first: r.first, gpu_ms_incl_readback: +gpuMs.toFixed(1),
+           cpu_reference_steps_per_second: +r.cpu_steps_per_second.toFixed(1) };
+}
+
+async function bench(query, n) {
+  await loadQuery(query);
+  steps(50); finish();                     // warm up
+  const chunk = 100;
+  const t0 = performance.now();
+  for (let done = 0; done < n; done += chunk) steps(Math.min(chunk, n - done));
+  finish();
+  const s = (performance.now() - t0) / 1000;
+  show();
+  return { query, label: ca.label, steps: n, seconds: +s.toFixed(3),
+           steps_per_second: +(n / s).toFixed(1),
+           cells_per_second: +(n * ca.w * ca.h / s).toExponential(3) };
+}
+
+function rendererInfo() {
+  const ext = gl.getExtension("WEBGL_debug_renderer_info");
+  return { renderer: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
+           vendor: ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR),
+           max_texture_size: gl.getParameter(gl.MAX_TEXTURE_SIZE), user_agent: navigator.userAgent };
+}
+
+// ---- interactive use
+let playing = false, frames = [];
+function frame(now) {
+  if (!playing || !ca) return;
+  const n = Math.max(1, +$("spf").value | 0);
+  steps(n); show();
+  frames.push([now, n]);
+  while (frames.length && now - frames[0][0] > 1000) frames.shift();
+  const span = frames.length > 1 ? (now - frames[0][0]) / 1000 : 0;
+  const total = frames.slice(1).reduce((a, f) => a + f[1], 0);
+  stats(span ? { fps: (frames.length - 1) / span, sps: total / span } : {});
+  requestAnimationFrame(frame);
+}
+function stats(rates = {}) {
+  $("stats").textContent = ca ? `${ca.label}\nstep ${ca.steps}` +
+    (rates.sps ? `   ${rates.sps.toFixed(0)} steps/s   ${rates.fps.toFixed(0)} frames/s` : "") : "";
+}
+$("load").onclick = async () => {
+  try { await loadQuery($("case").value); stats(); } catch (e) { log(e.message, true); }
+};
+$("play").onclick = () => {
+  playing = !playing; $("play").textContent = playing ? "Pause" : "Play";
+  frames = []; if (playing) requestAnimationFrame(frame);
+};
+$("step").onclick = () => { if (ca) { steps(1); show(); stats(); } };
+$("verify").onclick = async () => {
+  try {
+    const r = await verify($("case").value, 1000);
+    log(`${r.equal ? "EQUAL" : "DIFFERENT"} to C++ after ${r.steps} steps: ${r.label}`, !r.equal);
+    stats();
+  } catch (e) { log(e.message, true); }
+};
+
+// ---- automatic run (?auto=1): checks, benchmarks, report to the server
+async function auto() {
+  const report = { renderer: rendererInfo(), checks: [], benchmarks: [] };
+  try {
+    const suite = await getJson("/api/suite");
+    for (const [q, n] of suite.checks) {
+      const r = await verify(q, n); report.checks.push(r);
+      log(`${r.equal ? "EQUAL" : "DIFFERENT"} ${r.label}, ${n} steps`, !r.equal);
+    }
+    for (const [q, n] of suite.benchmarks) {
+      const r = await bench(q, n); report.benchmarks.push(r);
+      log(`${r.steps_per_second} steps/s  ${r.label}`);
+    }
+  } catch (e) { report.error = e.message; log(e.message, true); }
+  await getJson("/api/report", report);
+}
+
+const params = new URLSearchParams(location.search);
+if (params.get("case")) $("case").value = params.get("case");
+if (params.get("auto") === "1") auto();
+else $("load").onclick();
+</script>
+</body>
+</html>

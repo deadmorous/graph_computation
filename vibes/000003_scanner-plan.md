@@ -1152,3 +1152,36 @@ Decisions made while implementing:
   ties in the last event go to the later kind (start/resume < unit < interrupted < finished).
 - The total row count of a page runs the query a second time (`count(*)` over it); fine at
   today's sizes.
+
+**2026-12-12, M5 spike: CA stepping in a web page (WebGL2)** (`ca_gold_pan/spikes/webgl/`)
+
+Question: can our own UI show runs natively in a browser, exactly and fast: 1024² at
+hundreds of steps per second, rule tables up to 254 states (2278 entries)?
+
+- Approach: field in two `R8UI` textures (ping-pong), a fragment shader per step (9
+  `texelFetch` on the torus, sum, table lookup, NoChange keeps the state), the table as an
+  `R8UI` texture 256 wide with the 1D table wrapped into rows (WebGL2 guarantees 2048 texels
+  per side only), a palette shader for display. Inputs from a small Python server; a new
+  binding `step_field(code, field, steps)` (`ca::step` on a torus) is the reference.
+- **Exact:** after 1000 steps the page's field equals C++ cell for cell, on both GPUs, for
+  example-rules:3500 (5 states) at 64² and 1024², random rules with 2, 10 (count_self) and
+  254 states at 1024², 254 states at 1000×600 (not a power of two) and a 1×7 torus.
+- **Speed** (headless Chrome 158, ANGLE on OpenGL, no display; steps/s):
+
+  | Field | States | Intel iGPU (Raptor Lake) | RTX 4070 Laptop |
+  |---|---:|---:|---:|
+  | 1024² | 2 | 1 310 | 17 800 |
+  | 1024² | 10 | 1 200 | 26 600 |
+  | 1024² | 254 | 1 170 | 29 700 |
+  | 2048² | 10 | 314 | 10 100 |
+  | 4096² | 10 | 100 | 2 080 |
+
+  The state count costs nothing (the table lookup is one fetch). For comparison, C++ `ca::step` on
+  one CPU thread: 350–1300 steps/s at 1024².
+- Not measured: display at 60 frames/s while stepping (no screen in headless mode; the page
+  shows steps/s and frames/s when played); Firefox; WebGPU (not needed).
+- Conclusion: feasible and fast; the viewer of our own UI can run in the browser, with
+  initial fields from the server (recipes are `gc` graphs evaluated in C++).
+- Headless Chrome with `--use-angle=vulkan` crashed the GPU process here; `--use-angle=gl`
+  works. On this hybrid-graphics laptop Chrome picks the Intel GPU unless PRIME offload is
+  requested.
