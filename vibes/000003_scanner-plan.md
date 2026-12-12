@@ -70,13 +70,10 @@ Goal: look at results by SQL and mark runs. Detailed below: "M4 in detail".
   (`marks.csv`, `aspects.yaml`, pivot), the `mark` and `sql` commands over a Python API that a
   later web UI uses as its backend.
 
-### M5. Links
+### M5. Our own web UI (reframed 2026-12-12; was "Links")
 
-Goal: from a run in a table to `gc_visual` in one click. (`gc` and `show` for a record exist
-since M1; `show <scan> <index>` since M3.)
-
-- URL scheme handler (Linux `.desktop` registration, strict parsing), a generated HTML table with
-  a link column (e.g. Tabulator).
+Goal: explore scans and mark runs in a local web UI: tables from SQL, runs played in the page
+(WebGL), marks, "open in `gc_visual`". Detailed below: "M5 in detail".
 
 ### M6. First corpus
 
@@ -93,7 +90,6 @@ Goal: data to learn what the metrics mean.
 - Keyed permutation sampler; evolutionary and QD (quality-diversity) search.
 - Formula families, other rule classes (general 3×3, outer-totalistic).
 - The data repository (its own milestone, designed separately) / gallery.
-- Our own web UI to explore scan results and mark runs (e.g. Streamlit), on M4's Python API.
 
 ## M1 in detail (2026-12-09)
 
@@ -997,6 +993,158 @@ large result prints with its total, and `--json` gives the same page as the Pyth
 5. No `mark review` in M4. **Settled.**
 6. No DuckDB UI command; our own web UI later, with M4's Python API as its backend.
    **Settled.**
+
+## M5 in detail (2026-12-12)
+
+Status: approved (2026-12-12, all eight decisions), being implemented. The user's notes:
+sorting by a column is ORDER BY over the whole result, then one page (as `query()` does);
+the palette is to be revisited later (any reasonable one for now); keys must be
+discoverable in the UI.
+
+M5 is reframed: from "links" (a URL scheme opening `gc_visual` from a generated table) to
+**our own web UI**, the explorer: browse scans and runs, watch runs in the page, mark them.
+
+### Facts and what earlier work settled
+
+- M4 is the backend: `catalog.query()` (pages with totals, `order_by`), the views (`runs`,
+  `runs_marked`, `scans`, `marks*`), `labels` (set / remove marks, aspects), `run_at(index)`,
+  `gc_export` (replays, `init_hash` check), `show` (starts `gc_visual`).
+- The WebGL spike (Progress, 2026-12-12) showed the browser steps our rules exactly (equal to
+  `ca::step`) and fast: 1024² at ~1200 steps/s on the Intel iGPU, ~27 000 on the RTX 4070,
+  up to 254 states; the user saw 165 frames/s in Firefox and Chrome (display-bound).
+- Initial fields come from recipes (`gc` graphs, C++): the server makes them
+  (`core.initial_state`), the page steps them.
+- `gc_visual`'s palette (`gc_export.PALETTE`): 10 colours for states 0..9, magenta beyond.
+
+### Scope
+
+In: a local web server and the `ca_gold_pan ui` command; a JSON API over M4's functions; the
+pages: scans, runs table (SQL, server-side pages and sorting), run view (the WebGL viewer,
+the run's metrics and time series, marks); keyboard navigation and marking through a
+result; "open in `gc_visual`".
+Out: remote / multi-user access; editing aspects in the UI; video export; saved queries
+beyond the browser's history (later); the gallery; DuckDB UI. The old M5 items (URL scheme
+handler, generated HTML table) are dropped: the UI replaces them.
+
+### 1. Architecture
+
+- **Server:** FastAPI on uvicorn (new pinned dependencies `fastapi`, `uvicorn`; `httpx` for
+  tests), in-process with the `ca_gold_pan` package, so the API calls the M4 functions
+  directly. Typed endpoints, request validation, generated API docs at `/docs`: the API is
+  the contract a CLI and other clients can rely on too. Alternative: the standard library's
+  `http.server` (as the spike): no dependencies, but routing, validation and errors by hand.
+- **Database:** a new DuckDB connection with the rendered catalog per request (a few ms), so
+  new scans, units and marks are always seen and threads share nothing.
+- **Frontend:** no build step, no Node: plain ES modules, HTML, CSS, served as static files;
+  small vendored libraries with their licences: **Tabulator** (MIT; tables with remote
+  pagination and sorting) and **uPlot** (MIT; fast time-series plots). Works offline.
+- **Layout:**
+  ```
+  ca_gold_pan/python/ca_gold_pan/ui/
+    server.py        app, security, static files, `ui` command
+    api.py           endpoints
+    static/          index.html, app.js, viewer.js (WebGL, from the spike), table.js,
+                     run.js, marks.js, style.css
+    static/vendor/   tabulator, uplot (+ LICENSE, VERSIONS)
+  ```
+  The spike directory is removed once the viewer is in the UI (it stays in git history).
+
+### 2. The `ui` command and security
+
+```bash
+ca_gold_pan ui [--port 8765] [--no-browser]
+```
+
+- Listens on 127.0.0.1 only; opens the browser (`webbrowser`) unless `--no-browser`; prints
+  the URL; Ctrl+C stops it.
+- The API can write marks and start processes (`gc_visual`), and any web page the user
+  visits could send requests to localhost. So: a random **session token** per server start,
+  in the URL the command opens, then kept in a cookie (`SameSite=Strict`, `HttpOnly`); every
+  API request needs it; the `Host` header must be `127.0.0.1:<port>` or `localhost:<port>`
+  (against DNS rebinding). No CORS.
+
+### 3. API (JSON)
+
+| Endpoint | What |
+|---|---|
+| `GET /api/scans` | the `scans` view |
+| `POST /api/query` `{sql, order_by, offset, limit}` | a `Page` (columns, types, rows, total) |
+| `GET /api/columns` | views and their columns (for the column chooser and SQL help) |
+| `GET /api/run/{scan}/{index}` | the run's row (all columns), its trajectory key, marks of all authors |
+| `GET /api/trajectory?key=...&size=WxH` | the rule table, state count, count_self, size, and the run's `init_hash` check result |
+| `GET /api/trajectory/field?key=...&size=WxH` | the initial field, raw bytes (1 MB at 1024²) |
+| `POST /api/trajectory/check` `{key, size, steps, field}` | compare a field after n steps with `ca::step` (debugging aid from the spike) |
+| `GET /api/aspects` | the vocabulary |
+| `POST /api/marks` `{target, values, remove, note, run}` | set / change / remove marks (`labels`) |
+| `GET /api/marks?target=...` | current marks of a target, all authors |
+| `POST /api/show` `{target or run, size}` | start `gc_visual` on it (as `ca_gold_pan show`) |
+
+- Trajectories are addressed by key (`rule|init_recipe|WxH|seed`), so the viewer also plays a
+  trajectory at another size or one typed by hand (a playground: rule code + recipe), not
+  only scan runs.
+- Errors: HTTP 400 with `{error}` (the messages of the CLI's `ValueError`s).
+
+### 4. Pages
+
+**Scans:** the `scans` view as a table; a click opens the runs of that scan.
+
+**Runs table:**
+- A SQL box (default `SELECT * FROM runs_marked WHERE scan = '...'`), run with Ctrl+Enter;
+  history in the browser (localStorage). Presets: "unmarked runs, random order", "highest
+  `overall`", "not frozen".
+- Server-side pages (`query()` with offset / limit) and sorting by clicking a header
+  (`order_by`), so tables of 10^6 rows stay fast.
+- Column chooser (shown columns remembered per browser); time-series columns as small
+  sparklines; NULL shown as empty.
+- A click on a row opens the run view; the result's order is the navigation order there.
+
+**Run view:**
+- **Viewer** (the spike's shader, as a module): play / pause, steps per frame, single step,
+  reset, "go to step n" (stepped fast, not drawn), current step, zoom (integer scales) and
+  pan for fields larger than the window; palette: `gc_visual`'s 10 colours for states 0..9,
+  generated colours beyond (up to 254), so both views of a run look the same.
+- **Size override:** play the same rule, recipe and seed at another size (another
+  trajectory: its key is shown, marks then go to it).
+- **Run data:** the trajectory and provenance; scalar metrics in a compact table; time
+  series as uPlot charts (x: time bins mapped to steps), with a marker at the viewer's
+  current step.
+- **Marks:** one slider (0..1, step 0.1, or empty) per active aspect, a note, Save; the
+  current marks of all authors.
+- "Open in `gc_visual`" (`/api/show`).
+
+**Keyboard** (the review flow, in the GUI rather than a terminal): `j` / `k` next / previous
+run of the result (the next page is fetched when needed), `space` play / pause, `0`..`9` set
+`overall` to 0.0 .. 0.9 and `1` twice in a row (or `shift+1`) for 1.0, `s` save, `?` help.
+
+### Steps
+
+1. Server skeleton: FastAPI app, token and Host checks, static files, `ui` command; pytest
+   with FastAPI's `TestClient` (requests without token or with a foreign Host refused).
+2. API endpoints over M4 (pytest: each endpoint on a tiny scan; marks round trip; field
+   bytes equal `core.initial_state`; `check` against `step_field`).
+3. Viewer module from the spike; run view with viewer and marks.
+4. Runs table (Tabulator, remote pages and sorting, column chooser), scans page, navigation
+   and keys.
+5. Time-series charts (uPlot), sparklines.
+6. Viewer exactness test in headless Chrome when available (skipped otherwise): the page's
+   field after n steps equals `step_field`, as in the spike. Docs (README, CLAUDE.md),
+   Progress; remove the spike.
+
+**Done when:** `ca_gold_pan ui` opens the explorer; the user can go from the scans page to
+a sorted, filtered runs table of example-rules, open runs, watch them at 64² and at 1024²,
+step through the result with the keyboard and mark runs; the marks show in
+`ca_gold_pan marks` and `sql`.
+
+### Decisions (confirmed 2026-12-12)
+
+1. M5 becomes "our own web UI"; the URL scheme handler and the generated table are dropped.
+2. Server: FastAPI + uvicorn (new dependencies) rather than the standard library.
+3. Frontend without a build step: ES modules, vendored Tabulator and uPlot.
+4. Security: localhost only, a session token (URL, then cookie), Host check.
+5. A fresh DuckDB connection with the catalog per request.
+6. Viewer palette: `gc_visual`'s colours for states 0..9, generated beyond.
+7. Keyboard review flow and marking in the run view are part of M5.
+8. Headless-Chrome exactness test of the viewer, skipped where Chrome isn't available.
 
 ## Progress
 
