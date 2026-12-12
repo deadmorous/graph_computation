@@ -189,18 +189,22 @@ def find_gc_visual(explicit: str | None) -> str:
     return candidate
 
 
+def start_gc_visual(replay: gc_export.Replay, store: RecipeStore,
+                    gc_visual: str | None = None) -> Path:
+    """Writes the replay into $CA_GOLD_PAN_DATA/show and starts gc_visual on it."""
+    executable = find_gc_visual(gc_visual)
+    path = gc_export.write_show_file(replay, store, data_dir() / "show")
+    subprocess.Popen([executable, str(path)], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
+    return path
+
+
 def cmd_show(args: argparse.Namespace) -> int:
-    gc_visual = find_gc_visual(args.gc_visual)
     store = RecipeStore()
     replay = _replay(args, store)
-    show_dir = data_dir() / "show"
-    show_dir.mkdir(parents=True, exist_ok=True)
-    safe_rule = replay.rule.replace(":", "_").replace(",", "-")
-    path = show_dir / (f"{safe_rule}_{replay.recipe_id[:12]}_{replay.width}x{replay.height}"
-                       f"_s{replay.seed}.gc")
-    path.write_text(gc_export.make_gc(replay, store))
+    path = start_gc_visual(replay, store, args.gc_visual)
     print(f"{replay.description}\n{path}", file=sys.stderr)
-    subprocess.Popen([gc_visual, str(path)], start_new_session=True)
     return 0
 
 
@@ -450,6 +454,11 @@ def cmd_sql(args: argparse.Namespace) -> int:
     return _print_query(args, sql, con=con)
 
 
+def cmd_ui(args: argparse.Namespace) -> int:
+    from ca_gold_pan.ui.server import serve
+    return serve(args.port, open_browser=not args.no_browser)
+
+
 def add_output_arguments(p: argparse.ArgumentParser, page_size: int) -> None:
     g = p.add_mutually_exclusive_group()
     g.add_argument("--csv", dest="format", action="store_const", const="csv",
@@ -669,6 +678,14 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--db", metavar="FILE", help="write a DuckDB database file with the views")
     p.add_argument("--force", action="store_true", help="overwrite an existing --db file")
     p.set_defaults(func=cmd_catalog)
+
+    p = sub.add_parser(
+        "ui", help="the web UI: browse scans and runs, watch runs, mark them",
+        description="Starts a local web server (127.0.0.1 only) and opens the explorer in the "
+                    "browser. The printed URL carries a session token; Ctrl+C stops it.")
+    p.add_argument("--port", type=int, default=8765, help="port (default 8765)")
+    p.add_argument("--no-browser", action="store_true", help="don't open a browser")
+    p.set_defaults(func=cmd_ui)
 
     return parser
 

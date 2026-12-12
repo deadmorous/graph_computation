@@ -216,3 +216,29 @@ ca_gold_pan catalog --db catalog.duckdb           # a database file with the vie
 - **Python API** (for scripts and a future GUI): `ca_gold_pan.catalog` (`Catalog().connect()`,
   `query(con, sql, params, order_by, offset, limit) -> Page`) and `ca_gold_pan.labels`
   (`Labels().set_marks`, `remove_marks`, `current`, `aspects`, `compact`, `check`).
+
+### Web UI
+
+```bash
+ca_gold_pan ui                    # starts the explorer and opens it in the browser
+ca_gold_pan ui --port 8800 --no-browser
+```
+
+- **Pages:** *Scans* (click one to query its runs); *Runs*: any SQL over the catalog's views
+  (presets: unmarked runs in a stable random order, highest `overall`, not frozen / not
+  noise, ...), pages and sorting done by the server (a click on a header orders the whole
+  result), a column chooser, time series as sparklines; *run view*: the run played in the
+  page (WebGL2, equal to `ca::step` cell for cell; play, steps per frame, go to step, zoom,
+  pan, another size), the run's metrics and time-series charts with the viewer's step, marks
+  (a slider per aspect, a note), "Open in gc_visual", "Check against C++"; *Playground*: any
+  rule code from any stored recipe.
+- **Keys:** `?` lists them (they are also in the buttons' tooltips). In the run view: `j` /
+  `k` next / previous run of the query result, `Space` play, `0`..`9` set `overall` to
+  0.0..0.9, `Shift+1` to 1.0, `s` save. Unsaved marks are saved when you leave a run.
+- **Security:** the server listens on 127.0.0.1 only; each start makes a session token
+  (in the URL it opens, then a `SameSite=Strict` cookie), and the `Host` header is checked,
+  so other web pages can't use the API. The API is documented at `/docs`.
+- **Code:** `python/ca_gold_pan/ui/` (`server.py`, `api.py`, `static/`); no build step:
+  plain ES modules with the vendored libraries Tabulator and uPlot
+  (`static/vendor/VERSIONS.md`). `tests/test_ui.py` checks the viewer against `ca::step` in
+  headless Chrome (software WebGL) when Chrome or Chromium is installed.

@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ca_gold_pan viewer self-test</title>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<pre id="log"></pre>
+<script type="module">
+// Steps the cases of /api/selftest/cases with the viewer, checks each field against ca::step
+// (/api/trajectory/check) and posts a report (server started with selftest; tests/test_ui.py).
+import { Viewer, base64 } from "/static/viewer.js";
+
+const log = text => { document.getElementById("log").textContent += text + "\n"; };
+async function json(url, body) {
+  const r = await fetch(url, body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || JSON.stringify(data));
+  return data;
+}
+
+const report = { checks: [] };
+try {
+  const viewer = new Viewer(document.getElementById("canvas"));
+  report.renderer = viewer.rendererName();
+  for (const c of await json("/api/selftest/cases")) {
+    const meta = await json("/api/trajectory?key=" + encodeURIComponent(c.key));
+    const field = new Uint8Array(await (await fetch(
+      "/api/trajectory/field?key=" + encodeURIComponent(c.key))).arrayBuffer());
+    viewer.load(meta, field);
+    await viewer.goTo(c.steps);
+    const r = await json("/api/trajectory/check",
+                         { key: c.key, steps: c.steps, field: base64(viewer.readField()) });
+    report.checks.push({ key: c.key.slice(0, 60), steps: c.steps, equal: r.equal,
+                         mismatches: r.mismatches, first: r.first });
+    log(`${r.equal ? "EQUAL" : "DIFFERENT"} ${c.key.slice(0, 60)} after ${c.steps} steps`);
+  }
+} catch (e) {
+  report.error = String(e.message || e);
+  log("error: " + report.error);
+}
+await json("/api/selftest/report", report);
+</script>
+</body>
+</html>

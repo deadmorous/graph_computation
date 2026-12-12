@@ -1,0 +1,307 @@
+"""The JSON API of the web UI: a thin layer over the M4 backend (catalog, labels, scans,
+replays). Every request reads the data directory afresh (a new DuckDB connection with the
+catalog), so new scans, units and marks are always seen.
+
+Errors are HTTP 400 with `{"error": message}` (the messages the CLI prints).
+"""
+
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass
+from pathlib import Path
+
+import duckdb
+import numpy as np
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+
+import _ca_gold_pan as core
+
+from ca_gold_pan import gc_export
+from ca_gold_pan import run as run_mod
+from ca_gold_pan.catalog import Catalog, json_value, query
+from ca_gold_pan.labels import Labels, default_author, parse_target
+from ca_gold_pan.scan import ScanDir
+from ca_gold_pan.spec import Trajectory
+from ca_gold_pan.store import RecipeStore
+
+MAX_PAGE = 10_000
+JS_MAX_SAFE_INTEGER = 2**53 - 1
+NO_CHANGE = 255
+
+
+@dataclass
+class Data:
+    """The data directory the server works on."""
+    root: Path
+
+    @property
+    def store(self) -> RecipeStore:
+        return RecipeStore(self.root / "store")
+
+    @property
+    def labels(self) -> Labels:
+        return Labels(self.root / "labels", store=self.store)
+
+    def catalog(self) -> Catalog:
+        return Catalog(self.root)
+
+    def scan(self, name: str) -> ScanDir:
+        return ScanDir(name, self.root / "scans")
+
+
+def data(request: Request) -> Data:
+    return request.app.state.data
+
+
+def _connect(request: Request) -> duckdb.DuckDBPyConnection:
+    return data(request).catalog().connect()
+
+
+def js_safe(value):
+    """JSON values for JavaScript: integers beyond 2^53 (e.g. init_hash, u64 seeds) as
+    strings, since JavaScript numbers would round them."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and abs(value) > JS_MAX_SAFE_INTEGER:
+        return str(value)
+    if isinstance(value, list):
+        return [js_safe(v) for v in value]
+    if isinstance(value, dict):
+        return {k: js_safe(v) for k, v in value.items()}
+    return value
+
+
+def _rows(con: duckdb.DuckDBPyConnection, sql: str, params: list | None = None) -> list[dict]:
+    rel = con.sql(sql, params=params)
+    return [{c: js_safe(json_value(v)) for c, v in zip(rel.columns, row)}
+            for row in rel.fetchall()]
+
+
+def _quote(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def trajectory_of(d: Data, key: str, size: str | None) -> Trajectory:
+    """The trajectory of a key, with the recipe resolved to its full id (names and id
+    prefixes are accepted), at another size if given."""
+    t = parse_target(key)
+    recipe_id = d.store.resolve(t.init_recipe).id
+    width, height = run_mod.parse_size(size) if size else (t.width, t.height)
+    if width * height > 8192 * 8192:
+        raise ValueError(f"Field {width}x{height} is too large for the viewer")
+    return Trajectory(t.rule, recipe_id, width, height, t.seed)
+
+
+def initial_field(d: Data, t: Trajectory) -> np.ndarray:
+    n = core.parse_rule_code(t.rule)[0]
+    return core.initial_state(d.store.resolved_text(t.init_recipe), t.width, t.height, t.seed, n)
+
+
+# ---- request bodies
+
+class SortKey(BaseModel):
+    field: str
+    dir: str = Field(pattern="^(asc|desc)$")
+
+
+class QueryRequest(BaseModel):
+    sql: str
+    sort: list[SortKey] = []
+    offset: int = Field(0, ge=0)
+    limit: int = Field(50, ge=1, le=MAX_PAGE)
+
+
+class MarksRequest(BaseModel):
+    target: str
+    values: dict[str, float] = {}
+    remove: list[str] = []
+    note: str = ""
+    run: str = ""
+
+
+class CheckRequest(BaseModel):
+    key: str
+    size: str | None = None
+    steps: int = Field(ge=0, le=1_000_000)
+    field: str      # base64, row-major uint8
+
+
+class ShowRequest(BaseModel):
+    key: str
+    size: str | None = None
+
+
+router = APIRouter(prefix="/api")
+
+
+@router.get("/session")
+def session(request: Request) -> dict:
+    d = data(request)
+    return {"author": default_author(), "data_dir": str(d.root),
+            "selftest": request.app.state.selftest}
+
+
+@router.get("/scans")
+def scans(request: Request) -> list[dict]:
+    with _connect(request) as con:
+        return _rows(con, "SELECT * FROM scans ORDER BY name")
+
+
+@router.post("/query")
+def run_query(body: QueryRequest, request: Request) -> dict:
+    order_by = ", ".join(f"{_quote(k.field)} {k.dir.upper()} NULLS LAST" for k in body.sort)
+    with _connect(request) as con:
+        page = query(con, body.sql, order_by=order_by or None, offset=body.offset,
+                     limit=body.limit)
+    return js_safe(page.to_json())
+
+
+@router.get("/columns")
+def columns(request: Request) -> dict[str, list[dict]]:
+    views = ("runs", "runs_marked", "scans", "aspects", "marks", "marks_log", "marks_wide")
+    with _connect(request) as con:
+        return {v: [{"name": r[0], "type": r[1]} for r in con.sql(f"DESCRIBE {v}").fetchall()]
+                for v in views}
+
+
+@router.get("/run/{scan}/{index}")
+def run(scan: str, index: int, request: Request) -> dict:
+    d = data(request)
+    spec_run = d.scan(scan).spec.run_at(index)      # raises for gaps and bad indices
+    key = spec_run.trajectory.key
+    with _connect(request) as con:
+        found = _rows(con, "SELECT * FROM runs_marked WHERE scan = ? AND run_index = ?",
+                      [scan, index])
+    marks = [m.to_json() for m in d.labels.marks_of(key)]
+    return {"scan": scan, "index": index, "key": key, "row": found[0] if found else None,
+            "marks": marks}
+
+
+@router.get("/trajectory")
+def trajectory(request: Request, key: str, size: str | None = None,
+               run: str | None = None) -> dict:
+    """The rule and size of a trajectory; with `run` (SCAN:INDEX, the run of this
+    trajectory), `init_hash_ok` says whether the recipe still makes the run's initial field
+    (None if the run isn't written or has no init_hash)."""
+    d = data(request)
+    t = trajectory_of(d, key, size)
+    n, count_self, table = core.parse_rule_code(t.rule)
+    result = {"key": t.key, "rule": t.rule, "init_recipe": t.init_recipe,
+              "init_name": d.store.name_of(t.init_recipe), "width": t.width,
+              "height": t.height, "seed": t.seed, "state_count": int(n),
+              "count_self": bool(count_self), "table": [int(v) for v in table],
+              "no_change": NO_CHANGE, "init_hash_ok": None}
+    if run is not None:
+        name, _, index = run.rpartition(":")
+        scan = d.scan(name)
+        if scan.spec.run_at(int(index)).trajectory.key != t.key:
+            raise ValueError(f"Run {run} is not the trajectory {t.key}")
+        row = scan.find_row(int(index), ["init_hash"])
+        if row is not None and row["init_hash"] is not None:
+            result["init_hash_ok"] = core.frame_hash(initial_field(d, t)) == row["init_hash"]
+    return result
+
+
+@router.get("/trajectory/field")
+def trajectory_field(request: Request, key: str, size: str | None = None) -> Response:
+    d = data(request)
+    t = trajectory_of(d, key, size)
+    field = initial_field(d, t)
+    return Response(content=np.ascontiguousarray(field, dtype=np.uint8).tobytes(),
+                    media_type="application/octet-stream",
+                    headers={"X-Width": str(t.width), "X-Height": str(t.height)})
+
+
+@router.post("/trajectory/check")
+def trajectory_check(body: CheckRequest, request: Request) -> dict:
+    """Compares a field the page computed with `ca::step` (a debugging aid)."""
+    d = data(request)
+    t = trajectory_of(d, body.key, body.size)
+    expected = core.step_field(t.rule, initial_field(d, t), body.steps)
+    got = np.frombuffer(base64.b64decode(body.field), np.uint8)
+    if got.size != expected.size:
+        raise ValueError(f"The field has {got.size} cells, expected {expected.size}")
+    diff = np.argwhere(got.reshape(expected.shape) != expected)
+    return {"key": t.key, "steps": body.steps, "equal": len(diff) == 0,
+            "mismatches": int(len(diff)), "first": diff[0].tolist() if len(diff) else None}
+
+
+@router.get("/recipes")
+def recipes(request: Request) -> list[dict]:
+    return [{"id": r.id, "name": r.name} for r in data(request).store.list()]
+
+
+@router.get("/aspects")
+def aspects(request: Request) -> list[dict]:
+    return [a.to_json() for a in data(request).labels.aspects()]
+
+
+@router.get("/marks")
+def marks(request: Request, target: str = Query(...)) -> list[dict]:
+    return [m.to_json() for m in data(request).labels.marks_of(target)]
+
+
+@router.post("/marks")
+def set_marks(body: MarksRequest, request: Request) -> list[dict]:
+    labels = data(request).labels
+    parse_target(body.target)
+    if set(body.values) & set(body.remove):
+        raise ValueError("An aspect can't be set and removed at once")
+    if not body.values and not body.remove:
+        raise ValueError("Nothing to save")
+    written = []
+    if body.values:
+        written += labels.set_marks(body.target, body.values, run=body.run, note=body.note)
+    if body.remove:
+        written += labels.remove_marks(body.target, body.remove, run=body.run, note=body.note)
+    return [m.to_json() for m in written]
+
+
+@router.post("/show")
+def show(body: ShowRequest, request: Request) -> dict:
+    from ca_gold_pan.cli import start_gc_visual
+    d = data(request)
+    t = trajectory_of(d, body.key, body.size)
+    replay = gc_export.replay_from_record(t.to_json(), d.store)
+    path = start_gc_visual(replay, d.store)
+    return {"path": str(path)}
+
+
+# ---- the viewer's self-test (only with --selftest; used by tests in headless Chrome)
+
+SELFTEST_CASES = [
+    # [rule code, recipe, size, seed, steps]
+    ["2n:00-100000", "fill-uniform", "64x48", 1, 200],
+    ["3n:0-21--01200120012", "pixel-1", "65x33", 2, 150],
+    ["5s:" + ("01234-" * 7)[:37], "fill-uniform", "128", 3, 120],
+]
+
+
+@router.get("/selftest/cases")
+def selftest_cases(request: Request) -> list[dict]:
+    if not request.app.state.selftest:
+        raise ValueError("Self-test is not enabled")
+    d = data(request)
+    cases = []
+    for rule, recipe, size, seed, steps in SELFTEST_CASES:
+        w, h = run_mod.parse_size(size)
+        recipe_id = d.store.resolve(recipe).id
+        cases.append({"key": Trajectory(rule, recipe_id, w, h, seed).key, "steps": steps})
+    rng = np.random.default_rng(1)
+    table = rng.integers(0, 254, core.required_map_size(254, False)).astype(np.uint8)
+    table[::9] = NO_CHANGE
+    recipe_id = d.store.resolve("fill-uniform").id
+    cases.append({"key": Trajectory(core.rule_code(254, False, table), recipe_id, 96, 80,
+                                    4).key, "steps": 100})
+    return cases
+
+
+@router.post("/selftest/report")
+def selftest_report(report: dict, request: Request) -> dict:
+    if not request.app.state.selftest:
+        raise ValueError("Self-test is not enabled")
+    request.app.state.selftest_reports.append(report)
+    return {"ok": True}

@@ -8,8 +8,10 @@ torus, a palette, and a layout. See vibes/000003_scanner-plan.md, M1.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
+from pathlib import Path
 
 import yaml
 
@@ -186,3 +188,15 @@ def read_record(source: str, line: int | None) -> dict:
     if not text.strip():
         raise ValueError("Empty run record")
     return json.loads(text)
+
+
+def write_show_file(replay: Replay, store: RecipeStore, show_dir: Path) -> Path:
+    """Writes the replay's .gc file into show_dir (named after the trajectory)."""
+    show_dir.mkdir(parents=True, exist_ok=True)
+    safe_rule = replay.rule.replace(":", "_").replace(",", "-")
+    if len(safe_rule) > 80:     # many states: long codes
+        safe_rule = safe_rule[:40] + "_" + hashlib.sha256(replay.rule.encode()).hexdigest()[:12]
+    path = show_dir / (f"{safe_rule}_{replay.recipe_id[:12]}_{replay.width}x{replay.height}"
+                       f"_s{replay.seed}.gc")
+    path.write_text(make_gc(replay, store))
+    return path

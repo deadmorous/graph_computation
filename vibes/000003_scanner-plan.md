@@ -996,7 +996,8 @@ large result prints with its total, and `--json` gives the same page as the Pyth
 
 ## M5 in detail (2026-12-12)
 
-Status: approved (2026-12-12, all eight decisions), being implemented. The user's notes:
+Status: implemented (2026-12-12), awaiting the user's check in a browser; see Progress.
+Approved with all eight decisions; the user's notes:
 sorting by a column is ORDER BY over the whole result, then one page (as `query()` does);
 the palette is to be revisited later (any reasonable one for now); keys must be
 discoverable in the UI.
@@ -1333,3 +1334,41 @@ hundreds of steps per second, rule tables up to 254 states (2278 entries)?
 - Headless Chrome with `--use-angle=vulkan` crashed the GPU process here; `--use-angle=gl`
   works. On this hybrid-graphics laptop Chrome picks the Intel GPU unless PRIME offload is
   requested.
+
+**2026-12-12, M5 implemented: our own web UI** (commits `f9fc707` .. this one):
+
+- `ca_gold_pan ui`: FastAPI on uvicorn at 127.0.0.1; a session token per start (URL, then
+  a `SameSite=Strict`, `HttpOnly` cookie), `Host` check, no CORS; API docs at `/docs`.
+- API (`ui/api.py`): session, scans, query (pages; `sort` = ORDER BY over the whole result),
+  columns, run, trajectory (+ field bytes, + check against `step_field`), recipes, aspects,
+  marks (get / set / remove), show (starts `gc_visual`); a self-test pair for tests.
+- Pages (`ui/static/`, ES modules, no build step; Tabulator 6.7.1 and uPlot 1.6.32 vendored
+  with licences, integrity checked against the npm registry): scans; runs (SQL box, presets,
+  remote pages and sorting, column chooser, sparklines); run view (the spike's viewer as a
+  module: play, steps per frame, step, reset, go to step, zoom / fit / pan, state under the
+  cursor, another size, check against C++; metrics with uPlot charts and the viewer's step;
+  marks with sliders and keys; j / k through the result); playground; a key help overlay
+  (`?`) and keys in tooltips.
+- `gc_export.write_show_file`, `cli.start_gc_visual` shared by `show` and the API.
+- The spike directory is removed (in git history: `cbe551f`).
+- Checks: `tests/test_ui.py` (security, every endpoint on a tiny scan, marks round trip,
+  `show` with a fake `gc_visual`, and the viewer in headless Chrome with software WebGL
+  (SwiftShader): 4 cases incl. 254 states equal `ca::step`). By hand with Playwright driving
+  Chrome over a copy of the example-rules scan: scans → runs → sort by `activity_mean`
+  descending gives run 3500 first (whole-result order) → run view (init_hash ok) → `7`, `j`
+  saves the mark, `Shift+1`, `s`, `k` shows the saved value → play, check against C++ at the
+  reached step and at step 1000 (equal) → help overlay → 1024² view → playground; no console
+  errors.
+
+Decisions made while implementing:
+
+- **Large integers reach JavaScript as strings:** `init_hash` (u64) exceeds 2^53, so a JSON
+  number would be rounded in the page (this showed up as a false "init_hash mismatch"). The
+  UI's API sends integers beyond 2^53 as strings; the init_hash check takes the run id and
+  reads the hash on the server.
+- **Unsaved marks are saved when leaving a run** (j / k, links), so the review flow is
+  "press a digit, press j".
+- `httpx2` instead of `httpx` for FastAPI's test client (Starlette deprecates `httpx`).
+- Time-series charts plot each bin at its last step (pooled bins span the bin; good enough
+  for orientation).
+- Fit zoom: integer scales when the field is smaller than the view, any fraction when larger.
