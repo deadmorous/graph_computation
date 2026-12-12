@@ -13,11 +13,14 @@ import os
 import shutil
 import subprocess
 
+from ca_gold_pan import catalog as catalog_mod
 from ca_gold_pan import columns as columns_mod
 from ca_gold_pan import gc_export
 from ca_gold_pan import run as run_mod
 from ca_gold_pan import scan as scan_mod
 from ca_gold_pan import scan_spec
+from ca_gold_pan.labels import Labels, parse_value
+from ca_gold_pan.spec import Trajectory
 from ca_gold_pan.store import RecipeStore, data_dir, preset_names
 
 
@@ -201,6 +204,266 @@ def cmd_show(args: argparse.Namespace) -> int:
     return 0
 
 
+# ---- marks and the catalog
+
+def target_of(run_id: str | None, spec: str | None, store: RecipeStore) -> tuple[str, str]:
+    """(trajectory key, run id or '') of a run given by id or by a trajectory spec."""
+    if (run_id is None) == (spec is None):
+        raise ValueError("Give the run: SCAN:INDEX or --spec JSON")
+    if run_id is not None:
+        name, index = parse_run_id(run_id)
+        return scan_mod.ScanDir(name).spec.run_at(index).trajectory.key, run_id
+    trajectory = Trajectory.from_json(json.loads(spec))
+    recipe_id = store.resolve(trajectory.init_recipe).id
+    return Trajectory(trajectory.rule, recipe_id, trajectory.width, trajectory.height,
+                      trajectory.seed).key, ""
+
+
+def cmd_mark(args: argparse.Namespace) -> int:
+    run_ids = [x for x in args.items if "=" not in x]
+    if len(run_ids) > 1:
+        raise ValueError(f"More than one run given: {', '.join(run_ids)}")
+    values = {}
+    for item in args.items:
+        if "=" in item:
+            aspect, _, value = item.partition("=")
+            if aspect in values:
+                raise ValueError(f"Aspect '{aspect}' given twice")
+            values[aspect] = parse_value(value)
+    if not values and not args.remove:
+        raise ValueError("Nothing to do: give ASPECT=VALUE marks or --remove ASPECT")
+    if set(values) & set(args.remove):
+        raise ValueError("An aspect can't be set and removed at once")
+    store = RecipeStore()
+    labels = Labels(store=store)
+    target, run = target_of(run_ids[0] if run_ids else None, args.spec, store)
+    note = args.note or ""
+    written = []
+    if values:
+        written += labels.set_marks(target, values, run=run, note=note, author=args.author)
+    if args.remove:
+        written += labels.remove_marks(target, args.remove, run=run, note=note,
+                                       author=args.author)
+    for m in written:
+        what = "removed" if m.value is None else f"= {m.value:g}"
+        print(f"{m.aspect} {what}  ({m.author}, {target})", file=sys.stderr)
+    return 0
+
+
+def cmd_marks(args: argparse.Namespace) -> int:
+    where, params = [], []
+    if args.run is not None or args.spec is not None:
+        target, _ = target_of(args.run, args.spec, RecipeStore())
+        where.append("target = ?")
+        params.append(target)
+    for column, value in (("aspect", args.aspect), ("author", args.author)):
+        if value is not None:
+            where.append(f"{column} = ?")
+            params.append(value)
+    view = "marks_log" if args.log else "marks"
+    sql = f"SELECT * FROM {view}" + (f" WHERE {' AND '.join(where)}" if where else "")
+    return _print_query(args, sql, params, order_by="time")
+
+
+def cmd_aspects(args: argparse.Namespace) -> int:
+    labels = Labels()
+    aspects = labels.aspects()
+    if args.json:
+        print(json.dumps([a.to_json() for a in aspects], indent=1))
+        return 0
+    if not labels.aspects_path.exists():
+        print(f"(the default vocabulary; written to {labels.aspects_path} with the first "
+              "mark)", file=sys.stderr)
+    for a in aspects:
+        status = "" if a.status == "active" else f"  [{a.status}]"
+        print(f"{a.name}{status}  (since {a.since})\n  {a.doc}\n  0: {a.zero}\n  1: {a.one}")
+    return 0
+
+
+def cmd_labels_check(args: argparse.Namespace) -> int:
+    labels = Labels()
+    problems = labels.check()
+    for p in problems:
+        print(p)
+    if problems:
+        return 1
+    print(f"ok: {len(labels.log())} lines, {len(labels.current())} current marks, "
+          f"{len(labels.aspects())} aspects", file=sys.stderr)
+    return 0
+
+
+def cmd_labels_compact(args: argparse.Namespace) -> int:
+    before, after = Labels().compact()
+    print(f"{before} lines -> {after} (current marks)", file=sys.stderr)
+    return 0
+
+
+def cmd_catalog(args: argparse.Namespace) -> int:
+    catalog = catalog_mod.Catalog()
+    if args.db:
+        catalog.write_db(Path(args.db), force=args.force)
+        print(f"wrote {args.db} (generated: regenerate it after new aspects or code "
+              "changes)", file=sys.stderr)
+    if args.output or not args.db:
+        text = catalog.render()
+        if args.output in (None, "-"):
+            sys.stdout.write(text)
+        else:
+            Path(args.output).write_text(text)
+    return 0
+
+
+def _page_window(args: argparse.Namespace) -> tuple[int, int | None]:
+    if args.page < 1 or args.page_size < 0:
+        raise ValueError("--page must be >= 1 and --page-size >= 0")
+    limit = args.page_size or None
+    return (args.page - 1) * (limit or 0), limit
+
+
+def _print_page(page: catalog_mod.Page, fmt: str, out=None) -> None:
+    out = out or sys.stdout
+    if fmt == "json":
+        out.write(json.dumps(page.to_json()) + "\n")
+        return
+    if not page.columns:
+        return
+    if fmt == "csv":
+        import csv
+        writer = csv.writer(out, lineterminator="\n")
+        writer.writerow(page.columns)
+        for row in page.rows:
+            writer.writerow(
+                [json.dumps(catalog_mod.json_value(v)) if isinstance(v, (list, dict)) else
+                 ("" if v is None else v) for v in row])
+    else:
+        width = shutil.get_terminal_size().columns if out.isatty() else 100000
+        page.relation.show(max_rows=len(page.rows) + 1, max_width=width)
+    out.flush()
+    print(f"rows {page.first}-{page.last} of {page.total}" if page.rows
+          else f"no rows (of {page.total})", file=sys.stderr)
+
+
+def _print_query(args: argparse.Namespace, sql: str, params: list | None = None,
+                 order_by: str | None = None, con=None) -> int:
+    con = con or catalog_mod.Catalog().connect()
+    offset, limit = _page_window(args)
+    page = catalog_mod.query(con, sql, params, order_by=args.order_by or order_by,
+                             offset=offset, limit=limit)
+    _print_page(page, args.format)
+    return 0
+
+
+SQL_HELP = """\
+Statements end with ';' (may span lines). Dot commands:
+  .next / .prev       the next / previous page of the last result
+  .page N             page N of the last result
+  .page-size K        rows per page (0: all)
+  .format F           table, csv or json
+  .help, .quit (or Ctrl+D)
+Views: runs, runs_marked, scans, aspects, marks, marks_log, marks_wide
+(`ca_gold_pan catalog` prints their definitions)."""
+
+
+def sql_prompt(con, args: argparse.Namespace) -> int:
+    """An interactive prompt (the DuckDB CLI isn't required)."""
+    try:
+        import readline
+        history = data_dir() / ".sql_history"
+        if history.exists():
+            readline.read_history_file(history)
+    except (ImportError, OSError):
+        readline = None
+    print("ca_gold_pan sql: the catalog's views over " + str(data_dir()) + "; .help for help",
+          file=sys.stderr)
+    last_sql, page_no = None, 1
+    page_size, fmt = args.page_size, args.format
+    buffer = []
+
+    def show() -> None:
+        limit = page_size or None
+        page = catalog_mod.query(con, last_sql, offset=(page_no - 1) * (limit or 0),
+                                 limit=limit)
+        _print_page(page, fmt)
+
+    try:
+        while True:
+            try:
+                line = input("... " if buffer else "sql> ")
+            except EOFError:
+                print(file=sys.stderr)
+                break
+            except KeyboardInterrupt:
+                print(file=sys.stderr)
+                buffer = []
+                continue
+            stripped = line.strip()
+            try:
+                if not buffer and stripped.startswith("."):
+                    command, _, arg = stripped.partition(" ")
+                    if command == ".quit":
+                        break
+                    if command == ".help":
+                        print(SQL_HELP)
+                    elif command in (".next", ".prev", ".page"):
+                        if last_sql is None:
+                            raise ValueError("No result yet")
+                        page_no = (page_no + 1 if command == ".next" else
+                                   max(1, page_no - 1) if command == ".prev" else int(arg))
+                        if page_no < 1:
+                            raise ValueError("Pages start at 1")
+                        show()
+                    elif command == ".page-size":
+                        page_size = int(arg)
+                        if page_size < 0:
+                            raise ValueError("The page size must be >= 0")
+                    elif command == ".format":
+                        if arg not in ("table", "csv", "json"):
+                            raise ValueError("Formats: table, csv, json")
+                        fmt = arg
+                    else:
+                        raise ValueError(f"Unknown command {command} (.help)")
+                    continue
+                buffer.append(line)
+                if not stripped.endswith(";"):
+                    continue
+                last_sql, page_no, buffer = "\n".join(buffer).strip().rstrip(";"), 1, []
+                show()
+            except ValueError as e:
+                print(f"error: {e}", file=sys.stderr)
+    finally:
+        if readline is not None:
+            try:
+                history.parent.mkdir(parents=True, exist_ok=True)
+                readline.write_history_file(history)
+            except OSError:
+                pass
+    return 0
+
+
+def cmd_sql(args: argparse.Namespace) -> int:
+    if args.query is not None and args.file is not None:
+        raise ValueError("Give a query or -f FILE, not both")
+    con = catalog_mod.Catalog().connect()
+    if args.query is None and args.file is None:
+        return sql_prompt(con, args)
+    sql = args.query if args.query is not None else Path(args.file).read_text()
+    return _print_query(args, sql, con=con)
+
+
+def add_output_arguments(p: argparse.ArgumentParser, page_size: int) -> None:
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--csv", dest="format", action="store_const", const="csv",
+                   help="print CSV (lists as JSON)")
+    g.add_argument("--json", dest="format", action="store_const", const="json",
+                   help="print JSON: {columns, rows, total, offset, limit}")
+    p.set_defaults(format="table")
+    p.add_argument("--page", type=int, default=1, help="page number, from 1 (default 1)")
+    p.add_argument("--page-size", type=int, default=page_size,
+                   help=f"rows per page, 0 for all (default {page_size})")
+    p.add_argument("--order-by", metavar="SQL",
+                   help="order the result, e.g. 'overall DESC NULLS LAST, run_index'")
+
+
 def add_replay_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("records", nargs="?",
                    help="JSON-lines file of run records (from `run`), or - for one record "
@@ -336,6 +599,76 @@ def make_parser() -> argparse.ArgumentParser:
                    help="gc_visual executable (default: $CA_GOLD_PAN_GC_VISUAL, "
                         "else gc_visual on PATH)")
     p.set_defaults(func=cmd_show)
+
+    p = sub.add_parser(
+        "mark", help="set, change or remove marks of a run",
+        description="Marks are values in [0, 1] of aspects (see `aspects`), given to the "
+                    "run's trajectory (rule, initial-state recipe, size, seed), so they "
+                    "apply to the same trajectory in every scan. They are appended to "
+                    "$CA_GOLD_PAN_DATA/labels/marks.csv; the latest line wins. Example: "
+                    "ca_gold_pan mark example-rules:12 overall=0.8 --note 'gliders'")
+    p.add_argument("items", nargs="*", metavar="SCAN:INDEX | ASPECT=VALUE",
+                   help="the run, then marks, e.g. overall=0.8 texture=0.3")
+    p.add_argument("--spec", metavar="JSON",
+                   help="the run by its trajectory instead: {rule, init_recipe, seed, width, "
+                        "height}")
+    p.add_argument("--remove", action="append", default=[], metavar="ASPECT",
+                   help="remove your current mark of an aspect (repeatable)")
+    p.add_argument("--note", help="a note stored with the marks")
+    p.add_argument("--author", help="author name (default: $CA_GOLD_PAN_AUTHOR, else the "
+                                    "login name)")
+    p.set_defaults(func=cmd_mark)
+
+    p = sub.add_parser(
+        "marks", help="list marks",
+        description="Lists the current marks (the latest line per target, aspect and "
+                    "author), or with --log every line of the log.")
+    p.add_argument("--run", metavar="SCAN:INDEX", help="only marks of this run's trajectory")
+    p.add_argument("--spec", metavar="JSON", help="only marks of this trajectory")
+    p.add_argument("--aspect", help="only this aspect")
+    p.add_argument("--author", help="only this author")
+    p.add_argument("--log", action="store_true",
+                   help="every line of the log (including changed and removed marks)")
+    add_output_arguments(p, page_size=catalog_mod.DEFAULT_PAGE_SIZE)
+    p.set_defaults(func=cmd_marks)
+
+    p = sub.add_parser("aspects", help="show the aspect vocabulary of marks",
+                       description="Shows $CA_GOLD_PAN_DATA/labels/aspects.yaml (edit it to "
+                                   "add aspects).")
+    p.add_argument("--json", action="store_true", help="print JSON")
+    p.set_defaults(func=cmd_aspects)
+
+    p = sub.add_parser("labels", help="check or compact the labels files")
+    lsub = p.add_subparsers(dest="labels_command", required=True, metavar="<labels command>")
+    q = lsub.add_parser("check", help="validate aspects.yaml and marks.csv")
+    q.set_defaults(func=cmd_labels_check)
+    q = lsub.add_parser("compact",
+                        help="rewrite marks.csv with only the current marks (drops the "
+                             "history of changed and removed marks)")
+    q.set_defaults(func=cmd_labels_compact)
+
+    p = sub.add_parser(
+        "sql", help="query scans and marks with SQL (DuckDB)",
+        description="Runs a query on the catalog's views (runs, runs_marked, scans, aspects, "
+                    "marks, marks_log, marks_wide) and macros (tail_mean, head_mean, "
+                    "series_trend, is_frozen, is_noise, ...). Without a query: an "
+                    "interactive prompt. Pages need a stable order: add ORDER BY or "
+                    "--order-by when paging.")
+    p.add_argument("query", nargs="?", help="the SQL query")
+    p.add_argument("-f", "--file", help="read the query from a file")
+    add_output_arguments(p, page_size=catalog_mod.DEFAULT_PAGE_SIZE)
+    p.set_defaults(func=cmd_sql)
+
+    p = sub.add_parser(
+        "catalog", help="print the catalog's SQL, or write it as a DuckDB database",
+        description="The catalog (ca_gold_pan/sql/catalog.sql, rendered for "
+                    "$CA_GOLD_PAN_DATA) defines the views and macros of `sql`. Use the "
+                    "printed SQL with `duckdb -init FILE`, or --db for a database file with "
+                    "the views (generated: regenerate it after new aspects or code changes).")
+    p.add_argument("-o", "--output", help="write the SQL to a file (default: stdout)")
+    p.add_argument("--db", metavar="FILE", help="write a DuckDB database file with the views")
+    p.add_argument("--force", action="store_true", help="overwrite an existing --db file")
+    p.set_defaults(func=cmd_catalog)
 
     return parser
 

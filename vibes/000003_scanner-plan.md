@@ -831,7 +831,7 @@ interrupted with Ctrl+C and resumed it gives the same rows, DuckDB reads it, and
 
 ## M4 in detail (2026-12-11)
 
-Status: approved (2026-12-12, second iteration), being implemented.
+Status: implemented (2026-12-12); see Progress.
 
 ### Facts and what earlier work settled
 
@@ -923,9 +923,12 @@ target,aspect,value,author,time,run,note
 ca_gold_pan mark example-rules:12 overall=0.8 --note "gliders after ~200 steps"   # set / change
 ca_gold_pan mark --spec '{...trajectory...}' overall=0                         # without a scan
 ca_gold_pan mark example-rules:12 --remove overall                             # remove
-ca_gold_pan mark list [--run SCAN:INDEX | --aspect A | --author X] [--json]
+ca_gold_pan marks [--run SCAN:INDEX | --aspect A | --author X] [--log] [--json]
 ca_gold_pan aspects [--json]
+ca_gold_pan labels check | compact
 ```
+
+(Implemented as `marks` rather than `mark list`: `mark` takes the run as a positional.)
 
 ### 4. The catalog
 
@@ -1107,3 +1110,45 @@ Decisions made while implementing:
 - `--dry-run` also times a short batch (2 runs per thread) for an estimate; it may add
   `~flip` recipes to the store (not a scan).
 - Compaction of unit files: in the backlog (`backlog/000002_compact-scan-units.md`, low).
+
+**2026-12-12, M4 implemented** (commits `1c58a53` .. this one):
+
+- `labels.py`: the vocabulary (`aspects.yaml`, strict; defaults `overall`,
+  `moving_structures`, `texture` written at the first mark; names may not clash with run
+  columns or catalog names), the marks log (`marks.csv`, append under a lock, times in
+  microseconds kept strictly increasing), current marks, removal, `compact`, `check`.
+- `ca_gold_pan/sql/catalog.sql` + `catalog.py`: views `runs` (+ `trajectory`), `scans`,
+  `aspects`, `marks_log`, `marks`, `marks_wide`, `runs_marked`; macros `series_tail`,
+  `series_head`, `tail_mean`, `head_mean`, `series_trend`, `is_frozen`, `is_noise`;
+  `$CA_GOLD_PAN_DATA/local.sql` appended; `query()` returns a `Page` (columns, types, rows,
+  total, offset, limit) with a JSON form; `write_db()` for `catalog --db`.
+- Commands: `mark`, `marks`, `aspects`, `labels check | compact`, `sql` (query, `-f`,
+  interactive prompt with pages, `--csv` / `--json`, `--page`, `--page-size`, `--order-by`),
+  `catalog [-o FILE] [--db FILE]`.
+- Backlog: `backlog/000003_marks-for-twins.md` (decision 1).
+- Checks (pytest, 23 new tests): views on an empty data directory; two scans with different
+  metric lists united; `trajectory` equals `Trajectory.key`; `scans` units and status equal
+  `ScanSpec.units` and `scan.status` (finished, partial); marks views equal
+  `Labels.current()`; aspect columns follow the vocabulary; macros on known series; pages and
+  totals; the CLI end to end, including the prompt with scripted input. On a copy of the
+  example-rules scan: marks set from the command line show in `runs_marked`, a `--db` file
+  opens read-only in DuckDB with the same views. Of the 3762 example-rules runs,
+  `is_frozen` holds for 2319 and `is_noise` for 158 (64 both: frozen random fields), so the
+  macros need tuning in M6 as planned.
+
+Decisions made while implementing:
+
+- **No PIVOT:** `marks_wide` uses `avg(value) FILTER (aspect = '...')` per active aspect,
+  generated from the vocabulary; simpler than DuckDB's PIVOT, which needs the value list in a
+  view anyway.
+- **Empty sources:** where files don't exist yet (no scans, no marks), the catalog renders
+  typed empty sources (for `runs`: every active registry column), so the views always exist.
+  A `--db` file renders the state at the time it is written; regenerate it after the first
+  scan or mark.
+- **Latest by time, not line:** DuckDB's CSV reader gives no reliable line numbers, so
+  "latest" is the `time` column; the writer keeps times strictly increasing, `labels check`
+  reports violations (e.g. after hand edits).
+- **The `scans` status** in SQL follows `scan.status()`; log times have whole seconds, so
+  ties in the last event go to the later kind (start/resume < unit < interrupted < finished).
+- The total row count of a page runs the query a second time (`count(*)` over it); fine at
+  today's sizes.

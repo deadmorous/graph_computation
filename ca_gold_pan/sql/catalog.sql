@@ -1,0 +1,120 @@
+-- The catalog of ca_gold_pan: views and macros over the data directory (scans, labels).
+--
+-- A template: ca_gold_pan/python/ca_gold_pan/catalog.py fills in the {{...}} parts (paths of
+-- the data directory, sources that are empty when no files exist yet, the aspect columns
+-- from labels/aspects.yaml) and runs it in every `ca_gold_pan sql` connection;
+-- `ca_gold_pan catalog` prints it, `ca_gold_pan catalog --db FILE` writes a DuckDB database
+-- file with the same views for outside tools. See vibes/000003_scanner-plan.md, "M4 in detail".
+--
+-- Derived quantities are macros, never stored columns: a changed idea changes a macro.
+
+-- ---- macros on time series (lists of time bins)
+
+-- The last (first) fraction of a series, at least one element.
+CREATE OR REPLACE MACRO series_tail(xs, fraction) AS
+    list_slice(xs, greatest(1, len(xs) - greatest(1, ceil(len(xs) * fraction))::BIGINT + 1),
+               len(xs));
+CREATE OR REPLACE MACRO series_head(xs, fraction) AS
+    list_slice(xs, 1, greatest(1, ceil(len(xs) * fraction))::BIGINT);
+-- Mean of the last (first) fraction of a series.
+CREATE OR REPLACE MACRO tail_mean(xs, fraction) AS list_avg(series_tail(xs, fraction));
+CREATE OR REPLACE MACRO head_mean(xs, fraction) AS list_avg(series_head(xs, fraction));
+-- Mean of the last third minus mean of the first third.
+CREATE OR REPLACE MACRO series_trend(xs) AS tail_mean(xs, 1 / 3) - head_mean(xs, 1 / 3);
+-- First guesses, to be tuned against marks (M6):
+-- nothing changes in the last quarter of the run.
+CREATE OR REPLACE MACRO is_frozen(activity) AS list_max(series_tail(activity, 0.25)) = 0;
+-- states nearly equally frequent and neighbours uncorrelated in the last quarter.
+CREATE OR REPLACE MACRO is_noise(state_entropy, spatial_corr_d1) AS
+    tail_mean(state_entropy, 0.25) > 0.9 AND abs(tail_mean(spatial_corr_d1, 0.25)) < 0.05;
+
+-- ---- runs: every row of every scan, plus the trajectory key that marks refer to
+
+CREATE OR REPLACE VIEW runs AS
+SELECT *,
+       rule || '|' || init_recipe || '|' || width || 'x' || height || '|' || seed AS trajectory
+FROM {{runs_source}};
+
+-- ---- scans: one row per scan, from spec.json, log.jsonl and the unit files
+
+CREATE OR REPLACE VIEW scans AS
+WITH spec AS (
+    SELECT regexp_replace(filename, '/spec\.json$', '') AS dir, *
+    FROM {{spec_source}}
+),
+log AS (
+    SELECT regexp_replace(filename, '/log\.jsonl$', '') AS dir, *,
+           CASE event WHEN 'unit' THEN 1 WHEN 'interrupted' THEN 2 WHEN 'finished' THEN 3
+                      ELSE 0 END AS event_rank
+    FROM {{log_source}}
+),
+log_summary AS (
+    SELECT dir,
+           min(time) FILTER (event = 'start') AS created,
+           max(time) AS last_event_time,
+           -- the last event; times have whole seconds, so ties go to the later kind
+           arg_max(event, (time, event_rank)) AS last_event,
+           coalesce(sum(runs) FILTER (event = 'unit'), 0) AS runs,
+           list(DISTINCT code_version ORDER BY code_version)
+               FILTER (code_version IS NOT NULL) AS code_versions
+    FROM log GROUP BY dir
+),
+unit_files AS (
+    SELECT regexp_replace(file, '/units/[^/]*$', '') AS dir, count(*) AS units_done
+    FROM {{units_source}} GROUP BY dir
+),
+sized AS (
+    SELECT *,
+           list_sum(list_transform(rule_blocks, lambda b: CASE WHEN b.kind = 'list'
+                                                         THEN len(b.codes)::HUGEINT
+                                                         ELSE b."last" - b."first" + 1 END))
+               * len(recipes) * len(sizes) * len(seeds) AS index_slots
+    FROM spec
+)
+SELECT s.name, s.description, s.flip_sym, s.protocol.steps AS steps,
+       s.protocol.time_bins AS time_bins, s.protocol.metrics AS metrics,
+       len(s.recipes) AS recipes, len(s.sizes) AS sizes, len(s.seeds) AS seeds,
+       s.index_slots, s.unit_slots,
+       ((s.index_slots + s.unit_slots - 1) // s.unit_slots)::BIGINT AS units,
+       coalesce(u.units_done, 0) AS units_done,
+       coalesce(l.runs, 0) AS runs,
+       CASE WHEN coalesce(u.units_done, 0) >= (s.index_slots + s.unit_slots - 1) // s.unit_slots
+                THEN 'finished'
+            WHEN l.last_event = 'interrupted' THEN 'interrupted'
+            WHEN l.last_event IN ('start', 'resume', 'unit') THEN 'running or crashed'
+            ELSE 'incomplete' END AS status,
+       l.created, l.last_event_time, l.code_versions, s.dir AS path
+FROM sized s
+LEFT JOIN log_summary l USING (dir)
+LEFT JOIN unit_files u USING (dir);
+
+-- ---- labels: the aspect vocabulary and marks (labels/aspects.yaml, labels/marks.csv)
+
+CREATE OR REPLACE VIEW aspects AS
+SELECT * FROM {{aspects_source}};
+
+-- Every line of the log; value NULL: the line removes a mark.
+CREATE OR REPLACE VIEW marks_log AS
+SELECT * REPLACE (coalesce(run, '') AS run, coalesce(note, '') AS note)
+FROM {{marks_source}};
+
+-- The current marks: the latest line per (target, aspect, author), removed ones dropped.
+CREATE OR REPLACE VIEW marks AS
+SELECT * EXCLUDE (latest)
+FROM (SELECT *, row_number() OVER (PARTITION BY target, aspect, author
+                                   ORDER BY time DESC) AS latest
+      FROM marks_log)
+WHERE latest = 1 AND value IS NOT NULL;
+
+-- One row per marked trajectory: one column per active aspect (mean over authors).
+CREATE OR REPLACE VIEW marks_wide AS
+SELECT target,{{aspect_columns}}
+       count(*) AS mark_count,
+       list(DISTINCT author ORDER BY author) AS mark_authors,
+       max(time) AS mark_time
+FROM marks GROUP BY target;
+
+-- Runs with their marks (NULL where a trajectory has none).
+CREATE OR REPLACE VIEW runs_marked AS
+SELECT r.*, w.* EXCLUDE (target)
+FROM runs r LEFT JOIN marks_wide w ON w.target = r.trajectory;

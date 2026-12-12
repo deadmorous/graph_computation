@@ -159,3 +159,60 @@ ca_gold_pan show --run my-scan:1234               # replay run 1234 of the scan
 - **Rows** are `run` records plus `scan` and `run_index`, typed from the column registry
   (array columns are Parquet lists, NaN is null), zstd level 3. Read them with e.g.
   `duckdb -c "select * from read_parquet('$CA_GOLD_PAN_DATA/scans/<name>/units/*.parquet')"`.
+
+### Marks and SQL
+
+**Marks** are values in [0, 1] of named aspects, given by people (later also AI raters) to
+runs. A mark belongs to the run's **trajectory** (`rule|init_recipe|WxH|seed`): what is
+judged is the sequence of frames, so the mark applies to that trajectory in every scan.
+
+```bash
+ca_gold_pan aspects                               # the vocabulary
+ca_gold_pan mark example-rules:12 overall=0.8 texture=0.3 --note "gliders"
+ca_gold_pan mark example-rules:12 overall=0.6     # change
+ca_gold_pan mark example-rules:12 --remove texture
+ca_gold_pan mark --spec '{"rule": "2n:00-100000", "init_recipe": "fill-uniform",
+    "seed": 1, "width": 64, "height": 64}' overall=0.9            # without a scan
+ca_gold_pan marks [--run SCAN:INDEX] [--aspect A] [--author X] [--log]
+ca_gold_pan labels check                          # validate the labels files
+ca_gold_pan labels compact                        # drop the history of changed marks
+```
+
+- **Files** `$CA_GOLD_PAN_DATA/labels/`: `aspects.yaml` (name, doc, zero, one, since,
+  status; written with the defaults `overall`, `moving_structures`, `texture` at the first
+  mark; edit it to add aspects, retire rather than delete) and `marks.csv`
+  (`target,aspect,value,author,time,run,note`), an **append-only log**: the latest line per
+  (target, aspect, author) is the current mark, an empty value removes it, `run` is the run
+  the mark was given from. Author: `$CA_GOLD_PAN_AUTHOR`, else the login name.
+
+**SQL** over all scans and marks (DuckDB):
+
+```bash
+ca_gold_pan sql "SELECT scan, run_index, rule, init_name, overall, activity_mean
+                 FROM runs_marked WHERE overall IS NOT NULL ORDER BY overall DESC"
+ca_gold_pan sql "SELECT * FROM runs WHERE NOT is_frozen(activity)" --order-by run_index \
+    --page 2 --page-size 20                       # pages; --csv, --json for programs
+ca_gold_pan sql -f query.sql
+ca_gold_pan sql                                   # interactive prompt (.help)
+ca_gold_pan catalog                               # the views' SQL (for duckdb -init FILE)
+ca_gold_pan catalog --db catalog.duckdb           # a database file with the views
+```
+
+- **Views** ([`sql/catalog.sql`](sql/catalog.sql), rendered for the data directory by each
+  command, so new scans, units and marks are always seen): `runs` (every row of every scan,
+  columns united by name, plus `trajectory`), `scans` (one row per scan: protocol, units
+  done / total, runs, status, code versions), `aspects`, `marks_log` (every line), `marks`
+  (current marks), `marks_wide` (one row per trajectory, a column per active aspect: mean
+  over authors, `mark_count`, `mark_authors`), `runs_marked` (`runs` with `marks_wide`).
+- **Macros** for derived quantities (never stored): `tail_mean(xs, fraction)`,
+  `head_mean(xs, fraction)`, `series_tail`, `series_head`, `series_trend(xs)` (last third
+  minus first third), `is_frozen(activity)`, `is_noise(state_entropy, spatial_corr_d1)`
+  (first guesses). Your own views and macros go in `$CA_GOLD_PAN_DATA/local.sql`, appended
+  to the catalog.
+- **Pages:** `--page`, `--page-size` (0: all); the total row count goes to stderr, or into
+  the JSON (`{columns, rows, total, offset, limit}`). Paging needs a stable order (ORDER BY
+  or `--order-by`).
+- `--db` writes a generated file: regenerate it after changing aspects or updating the code.
+- **Python API** (for scripts and a future GUI): `ca_gold_pan.catalog` (`Catalog().connect()`,
+  `query(con, sql, params, order_by, offset, limit) -> Page`) and `ca_gold_pan.labels`
+  (`Labels().set_marks`, `remove_marks`, `current`, `aspects`, `compact`, `check`).

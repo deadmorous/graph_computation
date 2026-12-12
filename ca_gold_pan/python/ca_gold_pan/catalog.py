@@ -1,0 +1,225 @@
+"""The catalog: SQL views over the data directory, and paginated queries on them.
+
+`ca_gold_pan/sql/catalog.sql` is a template; `render()` fills in the data directory's paths,
+empty typed sources where files don't exist yet, and the aspect columns from the vocabulary,
+then appends `$CA_GOLD_PAN_DATA/local.sql` (the user's own views and macros) if present.
+Every connection runs it fresh, so new scans, units and marks are always seen.
+`write_db()` writes the same views into a DuckDB database file for outside tools.
+
+This module, with `labels`, is the backend of the `sql`, `catalog`, `mark` and `marks`
+commands and of a future GUI: `query()` returns one page of a result with its total count.
+See vibes/000003_scanner-plan.md, "M4 in detail".
+"""
+
+from __future__ import annotations
+
+import datetime
+import decimal
+import math
+import re
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import duckdb
+
+from ca_gold_pan import columns as columns_mod
+from ca_gold_pan.labels import ASPECT_KEYS, Labels
+from ca_gold_pan.store import data_dir
+
+TEMPLATE_PATH = Path(__file__).resolve().parents[2] / "sql" / "catalog.sql"
+
+SQL_TYPES = {"str": "VARCHAR", "bool": "BOOLEAN", "i64": "BIGINT", "u64": "UBIGINT",
+             "f64": "DOUBLE"}
+# The keys of spec.json the catalog reads (others are ignored).
+SPEC_COLUMNS = {
+    "name": "VARCHAR", "description": "VARCHAR", "flip_sym": "VARCHAR",
+    "rule_blocks": 'STRUCT(kind VARCHAR, codes VARCHAR[], "first" HUGEINT, "last" HUGEINT)[]',
+    "recipes": "JSON[]", "sizes": "BIGINT[][]", "seeds": "UBIGINT[]",
+    "protocol": "STRUCT(steps BIGINT, time_bins BIGINT, metrics VARCHAR[])",
+    "unit_slots": "BIGINT",
+}
+LOG_COLUMNS = {"time": "TIMESTAMPTZ", "event": "VARCHAR", "code_version": "VARCHAR",
+               "unit": "BIGINT", "runs": "BIGINT"}
+MARK_SQL_COLUMNS = {"target": "VARCHAR", "aspect": "VARCHAR", "value": "DOUBLE",
+                    "author": "VARCHAR", "time": "TIMESTAMPTZ", "run": "VARCHAR",
+                    "note": "VARCHAR"}
+DEFAULT_PAGE_SIZE = 50
+
+
+def sql_string(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
+def _struct(columns: dict[str, str]) -> str:
+    return "{" + ", ".join(f"{sql_string(k)}: {sql_string(v)}" for k, v in columns.items()) + "}"
+
+
+def _empty(columns: dict[str, str]) -> str:
+    """A source with the given columns and no rows."""
+    cols = ", ".join(f'NULL::{t} AS "{name}"' for name, t in columns.items())
+    return f"(SELECT {cols} WHERE false)"
+
+
+def run_columns(registry: columns_mod.Registry | None = None) -> dict[str, str]:
+    """Columns of `runs` when no scan has written anything yet: every active column."""
+    from ca_gold_pan.scan import RECORD_SPEC_COLUMNS, SCAN_COLUMNS
+    registry = registry or columns_mod.load()
+    names = list(SCAN_COLUMNS) + list(RECORD_SPEC_COLUMNS) + [
+        c.name for c in registry.columns if c.status == "active" and c.metric is not None]
+    result = {}
+    for name in names:
+        c = registry.by_name[name]
+        t = SQL_TYPES[c.type]
+        result[name] = t if c.shape == "scalar" else t + "[]"
+    return result
+
+
+class Catalog:
+    def __init__(self, root: Path | None = None):
+        self.root = Path(root) if root is not None else data_dir()
+        self.labels = Labels(self.root / "labels")
+
+    @property
+    def scans_dir(self) -> Path:
+        return self.root / "scans"
+
+    @property
+    def local_sql_path(self) -> Path:
+        return self.root / "local.sql"
+
+    def render(self) -> str:
+        """The catalog's SQL for the current state of the data directory."""
+        scans = self.scans_dir.resolve()
+        if "*" in str(scans) or "?" in str(scans) or "[" in str(scans):
+            raise ValueError(f"The data directory's path must not contain * ? [: {scans}")
+        has_units = any(scans.glob("*/units/u*.parquet"))
+        has_specs = any(scans.glob("*/spec.json"))
+        has_logs = any(scans.glob("*/log.jsonl"))
+        units_glob = sql_string(f"{scans}/*/units/u*.parquet")
+
+        runs = (f"read_parquet({units_glob}, union_by_name = true)" if has_units
+                else _empty(run_columns()))
+        spec = (f"read_json({sql_string(f'{scans}/*/spec.json')}, filename = true, "
+                f"columns = {_struct(SPEC_COLUMNS)})" if has_specs
+                else _empty({"filename": "VARCHAR", **SPEC_COLUMNS}))
+        log = (f"read_json({sql_string(f'{scans}/*/log.jsonl')}, filename = true, "
+               f"format = 'newline_delimited', columns = {_struct(LOG_COLUMNS)})" if has_logs
+               else _empty({"filename": "VARCHAR", **LOG_COLUMNS}))
+        units = f"glob({units_glob})"
+
+        aspects = self.labels.aspects()
+        rows = ", ".join("(" + ", ".join(sql_string(str(v)) for v in a.to_json().values()) + ")"
+                         for a in aspects)
+        names = ", ".join(ASPECT_KEYS)
+        aspects_source = f"(VALUES {rows}) AS t({names})"
+
+        marks_path = self.labels.marks_path.resolve()
+        marks = (f"read_csv({sql_string(str(marks_path))}, header = true, auto_detect = false, "
+                 f"delim = ',', quote = '\"', escape = '\"', "
+                 f"columns = {_struct(MARK_SQL_COLUMNS)})" if marks_path.exists()
+                 else _empty(MARK_SQL_COLUMNS))
+        aspect_columns = "".join(
+            f"\n       avg(value) FILTER (aspect = {sql_string(a.name)}) AS \"{a.name}\","
+            for a in aspects if a.status == "active")
+
+        text = TEMPLATE_PATH.read_text()
+        for key, value in {"runs_source": runs, "spec_source": spec, "log_source": log,
+                           "units_source": units, "aspects_source": aspects_source,
+                           "marks_source": marks, "aspect_columns": aspect_columns}.items():
+            text = text.replace("{{" + key + "}}", value)
+        if re.search(r"\{\{[a-z_]+\}\}", text):
+            raise RuntimeError(f"Unfilled placeholder in {TEMPLATE_PATH}")
+        if self.local_sql_path.exists():
+            text += (f"\n-- ---- {self.local_sql_path}\n\n" + self.local_sql_path.read_text())
+        return text
+
+    def connect(self, database: str = ":memory:") -> duckdb.DuckDBPyConnection:
+        """A connection with the catalog's views and macros."""
+        con = duckdb.connect(database)
+        try:
+            con.execute(self.render())
+        except duckdb.Error as e:
+            con.close()
+            raise ValueError(f"The catalog failed to load (check {self.local_sql_path} if "
+                             f"you have one): {e}") from None
+        return con
+
+    def write_db(self, path: Path, force: bool = False) -> None:
+        """Writes a DuckDB database file with the catalog (a generated file: regenerate it
+        when the vocabulary or the code changes)."""
+        path = Path(path)
+        if path.exists() and not force:
+            raise ValueError(f"{path} exists; give --force to overwrite it")
+        tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            self.connect(str(tmp)).close()
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+            Path(str(tmp) + ".wal").unlink(missing_ok=True)
+
+
+@dataclass
+class Page:
+    """One page of a query result."""
+    columns: list[str]
+    types: list[str]
+    rows: list[tuple]
+    total: int          # rows of the whole result
+    offset: int         # index of the page's first row in the whole result
+    limit: int | None   # page size; None: all rows
+    relation: duckdb.DuckDBPyRelation | None = field(default=None, repr=False)
+
+    @property
+    def first(self) -> int:
+        """1-based number of the first row shown (0 if none)."""
+        return self.offset + 1 if self.rows else 0
+
+    @property
+    def last(self) -> int:
+        return self.offset + len(self.rows)
+
+    def to_json(self) -> dict:
+        return {"columns": [{"name": n, "type": t} for n, t in zip(self.columns, self.types)],
+                "rows": [[json_value(v) for v in row] for row in self.rows],
+                "total": self.total, "offset": self.offset, "limit": self.limit}
+
+
+def json_value(value):
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, (list, tuple)):
+        return [json_value(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): json_value(v) for k, v in value.items()}
+    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
+        return value.isoformat()
+    if isinstance(value, decimal.Decimal):
+        return float(value)
+    if isinstance(value, (bytes, uuid.UUID, datetime.timedelta)):
+        return str(value)
+    return value
+
+
+def query(con: duckdb.DuckDBPyConnection, sql: str, params: list | dict | None = None,
+          order_by: str | None = None, offset: int = 0,
+          limit: int | None = DEFAULT_PAGE_SIZE) -> Page:
+    """One page of a query's result: rows [offset, offset + limit) (all from offset if limit
+    is None), after ordering by `order_by` (a SQL ORDER BY list) if given, and the total row
+    count. A statement without a result (CREATE, SET, ...) gives an empty page."""
+    if offset < 0 or (limit is not None and limit < 1):
+        raise ValueError("offset must be >= 0 and the page size positive")
+    try:
+        rel = con.sql(sql, params=params)
+        if rel is None:
+            return Page([], [], [], 0, 0, limit)
+        if order_by:
+            rel = rel.order(order_by)
+        total = rel.count("*").fetchall()[0][0]
+        page = rel.limit(limit, offset) if limit is not None else rel.limit(2**62, offset)
+        rows = page.fetchall()
+    except duckdb.Error as e:
+        raise ValueError(str(e)) from None
+    return Page(list(page.columns), [str(t) for t in page.types], rows, total, offset, limit,
+                page)

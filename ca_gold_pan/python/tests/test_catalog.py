@@ -1,0 +1,225 @@
+"""Tests of the catalog (views over scans and labels), paginated queries, and the commands
+mark, marks, aspects, labels, sql, catalog."""
+
+import io
+import json
+
+import duckdb
+import pytest
+
+from ca_gold_pan import scan as scan_mod
+from ca_gold_pan.catalog import Catalog, query
+from ca_gold_pan.cli import main
+from ca_gold_pan.labels import Labels
+from ca_gold_pan.store import RecipeStore
+
+TINY = """\
+name: {name}
+rules:
+  - code: 2n:00-100000
+  - code: 3n:0-21--01200120012
+flip_sym: canonical
+inits: [pixel-1, fill-uniform]
+sizes: [16]
+seeds: 1..2
+protocol:
+  steps: 12
+  time_bins: 4
+  metrics: {metrics}
+"""
+
+
+@pytest.fixture
+def data_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("CA_GOLD_PAN_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("CA_GOLD_PAN_AUTHOR", "alice")
+    return tmp_path / "data"
+
+
+def tiny_scan(tmp_path, name="tiny", metrics="all", **kwargs) -> scan_mod.ScanDir:
+    path = tmp_path / f"{name}.yaml"
+    path.write_text(TINY.format(name=name, metrics=metrics))
+    return scan_mod.start(path, RecipeStore(), threads=2, show_progress=False, **kwargs)
+
+
+def rows(con, sql, params=None):
+    return con.sql(sql, params=params).fetchall()
+
+
+def test_empty_data_dir(data_dir):
+    con = Catalog().connect()
+    for view in ("runs", "runs_marked", "scans", "marks", "marks_log", "marks_wide"):
+        assert rows(con, f"SELECT count(*) FROM {view}") == [(0,)]
+    assert rows(con, "SELECT name FROM aspects") == [
+        ("overall",), ("moving_structures",), ("texture",)]
+    # runs has every registered column even without scans.
+    names = [r[0] for r in rows(con, "DESCRIBE runs")]
+    assert names[:2] == ["scan", "run_index"] and "activity" in names and "trajectory" in names
+
+
+def test_runs_and_scans(data_dir, tmp_path):
+    a = tiny_scan(tmp_path, "a")
+    b = tiny_scan(tmp_path, "b", metrics="[activity]", unit_slots=3, max_units=2)
+    con = Catalog().connect()
+    # Union by name: scan b has fewer columns; missing ones are NULL.
+    assert rows(con, "SELECT scan, count(*), count(state_entropy) FROM runs GROUP BY scan "
+                     "ORDER BY scan") == [("a", 8, 8), ("b", 6, 0)]
+    # The trajectory column equals spec.Trajectory.key of each run.
+    expected = sorted((i, r.trajectory.key) for i, r in a.spec.runs(0, a.spec.total_slots))
+    assert rows(con, "SELECT run_index, trajectory FROM runs WHERE scan = 'a' "
+                     "ORDER BY run_index") == expected
+    scans = {r[0]: r for r in rows(con, "SELECT name, units, units_done, runs, status, "
+                                        "index_slots FROM scans")}
+    assert scans["a"] == ("a", a.spec.units, a.spec.units, 8, "finished", a.spec.total_slots)
+    assert scans["b"][1:5] == (b.spec.units, 2, 6, "running or crashed")
+    assert scans["b"][1] == scan_mod.ScanDir("b").spec.units == 3
+
+
+def test_marks_views(data_dir, tmp_path):
+    scan = tiny_scan(tmp_path)
+    labels = Labels()
+    t0 = scan.spec.run_at(0).trajectory.key
+    t1 = scan.spec.run_at(1).trajectory.key
+    labels.set_marks(t0, {"overall": 0.8, "texture": 0.4}, run="tiny:0", note="x")
+    labels.set_marks(t0, {"overall": 0.6})
+    labels.set_marks(t0, {"overall": 0.2}, author="bob")
+    labels.set_marks(t1, {"texture": 1})
+    labels.remove_marks(t1, ["texture"])
+    con = Catalog().connect()
+    assert rows(con, "SELECT count(*) FROM marks_log") == [(6,)]
+    assert sorted(rows(con, "SELECT target, aspect, author, value FROM marks")) == sorted(
+        (m.target, m.aspect, m.author, m.value) for m in labels.current())
+    assert rows(con, "SELECT run, note FROM marks_log WHERE value = 0.6") == [("", "")]
+    wide = rows(con, "SELECT overall, texture, moving_structures, mark_count, mark_authors "
+                     "FROM marks_wide WHERE target = ?", [t0])
+    assert wide == [(pytest.approx(0.4), 0.4, None, 3, ["alice", "bob"])]
+    marked = rows(con, "SELECT run_index, overall FROM runs_marked WHERE overall IS NOT NULL")
+    assert marked == [(0, pytest.approx(0.4))]
+    # The vocabulary decides the columns: a new aspect is a new column, retired ones go.
+    labels.aspects_path.write_text(labels.aspects_text().replace("status: active\n- name: texture",
+                                                                 "status: retired\n- name: texture")
+                                   + "- {name: growth, doc: d, zero: z, one: o, "
+                                     "since: 2026-12-12, status: active}\n")
+    cols = [r[0] for r in rows(Catalog().connect(), "DESCRIBE marks_wide")]
+    assert "growth" in cols and "moving_structures" not in cols and "texture" in cols
+
+
+def test_macros(data_dir):
+    con = Catalog().connect()
+    xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    (got,) = rows(con, "SELECT tail_mean($xs, 0.5), head_mean($xs, 0.5), series_trend($xs), "
+                       "tail_mean($xs, 0.01), series_tail($xs, 0.33), "
+                       "is_frozen([0.5, 0.1, 0, 0]), is_frozen([0.5, 0, 0, 0.1]), "
+                       "is_noise([1, 1, 0.95, 0.95], [0.5, 0.3, 0.01, -0.01])",
+                  {"xs": xs})
+    assert got == (5.0, 2.0, 4.0, 6.0, [5.0, 6.0], True, False, True)
+
+
+def test_local_sql_and_db_file(data_dir, tmp_path):
+    tiny_scan(tmp_path)
+    (data_dir / "local.sql").write_text(
+        "CREATE VIEW mine AS SELECT run_index FROM runs WHERE seed = 1;\n")
+    con = Catalog().connect()
+    assert rows(con, "SELECT count(*) FROM mine") == [(4,)]
+    db = tmp_path / "cat.duckdb"
+    Catalog().write_db(db)
+    with pytest.raises(ValueError, match="exists"):
+        Catalog().write_db(db)
+    Catalog().write_db(db, force=True)
+    with duckdb.connect(str(db), read_only=True) as c:
+        assert c.sql("SELECT count(*) FROM runs_marked").fetchall() == [(8,)]
+        assert c.sql("SELECT count(*) FROM mine").fetchall() == [(4,)]
+    assert list(tmp_path.glob(".cat.duckdb*")) == []
+    (data_dir / "local.sql").write_text("CREATE VIEW broken AS SELECT * FROM nowhere;")
+    with pytest.raises(ValueError, match="local.sql"):
+        Catalog().connect()
+
+
+def test_query_pages(data_dir, tmp_path):
+    tiny_scan(tmp_path)
+    con = Catalog().connect()
+    page = query(con, "SELECT run_index FROM runs", order_by="run_index DESC", offset=2,
+                 limit=3)
+    assert page.rows == [(5,), (4,), (3,)]
+    assert (page.total, page.first, page.last) == (8, 3, 5)
+    assert query(con, "SELECT run_index FROM runs ORDER BY run_index", offset=6,
+                 limit=None).rows == [(6,), (7,)]
+    end = query(con, "SELECT 1 WHERE false")
+    assert (end.rows, end.total, end.first) == ([], 0, 0)
+    assert query(con, "SELECT $n AS x", params={"n": 3}).rows == [(3,)]
+    js = query(con, "SELECT 'nan'::DOUBLE AS a, [1.5, 'inf'::DOUBLE] AS b, "
+                    "TIMESTAMPTZ '2026-12-12 10:00:00+00' AS t").to_json()
+    assert js["columns"][0] == {"name": "a", "type": "DOUBLE"}
+    assert js["rows"][0][:2] == [None, [1.5, None]] and js["rows"][0][2].startswith("2026")
+    with pytest.raises(ValueError, match="nowhere"):
+        query(con, "SELECT * FROM nowhere")
+    with pytest.raises(ValueError):
+        query(con, "SELECT 1", limit=0)
+
+
+def test_cli_mark_and_query(data_dir, tmp_path, capsys):
+    scan = tiny_scan(tmp_path)
+    t2 = scan.spec.run_at(2).trajectory
+    assert main(["mark", "tiny:2", "overall=0.7", "texture=0.1", "--note", "n"]) == 0
+    assert main(["mark", "tiny:2", "overall=0.9"]) == 0
+    assert main(["mark", "tiny:2", "--remove", "texture"]) == 0
+    # By trajectory, with the recipe by name: the target has the full recipe id.
+    spec = {"rule": t2.rule, "init_recipe": RecipeStore().name_of(t2.init_recipe),
+            "width": t2.width, "height": t2.height, "seed": t2.seed}
+    assert main(["mark", "--spec", json.dumps(spec), "moving_structures=0.5"]) == 0
+    capsys.readouterr()
+
+    for bad in (["mark", "tiny:2"], ["mark", "tiny:2", "bogus=1"], ["mark", "tiny:2", "overall=2"],
+                ["mark", "overall=1"], ["mark", "tiny:2", "tiny:3", "overall=1"],
+                ["mark", "tiny:2", "overall=1", "--remove", "overall"],
+                ["mark", "tiny:2", "--remove", "texture"], ["mark", "tiny:999", "overall=1"]):
+        assert main(bad) == 2, bad
+    capsys.readouterr()
+
+    assert main(["marks", "--run", "tiny:2", "--json"]) == 0
+    page = json.loads(capsys.readouterr().out)
+    got = {r[1]: r[2] for r in page["rows"]}
+    assert got == {"overall": 0.9, "moving_structures": 0.5} and page["total"] == 2
+    assert main(["marks", "--log", "--csv"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "target,aspect,value,author,time,run,note" and len(out) == 6
+
+    assert main(["sql", "SELECT run_index, overall FROM runs_marked", "--order-by",
+                 "overall DESC NULLS LAST, run_index", "--page-size", "3", "--json"]) == 0
+    page = json.loads(capsys.readouterr().out)
+    assert page["rows"] == [[2, 0.9], [0, None], [1, None]] and page["total"] == 8
+    assert main(["sql", "SELECT run_index FROM runs ORDER BY run_index", "--page", "3",
+                 "--page-size", "3"]) == 0
+    captured = capsys.readouterr()
+    assert "│         6 │" in captured.out and "rows 7-8 of 8" in captured.err
+    query_file = tmp_path / "q.sql"
+    query_file.write_text("SELECT count(*) AS n FROM scans")
+    assert main(["sql", "-f", str(query_file), "--csv"]) == 0
+    assert capsys.readouterr().out == "n\n1\n"
+    assert main(["sql", "SELECT * FROM nowhere"]) == 2
+
+    assert main(["aspects", "--json"]) == 0
+    assert [a["name"] for a in json.loads(capsys.readouterr().out)] == [
+        "overall", "moving_structures", "texture"]
+    assert main(["labels", "check"]) == 0
+    assert main(["labels", "compact"]) == 0
+    assert "5 lines -> 2" in capsys.readouterr().err
+    assert main(["labels", "check"]) == 0
+
+
+def test_cli_catalog_and_prompt(data_dir, tmp_path, capsys, monkeypatch):
+    tiny_scan(tmp_path)
+    assert main(["catalog"]) == 0
+    assert "CREATE OR REPLACE VIEW runs_marked" in capsys.readouterr().out
+    assert main(["catalog", "-o", str(tmp_path / "c.sql"), "--db", str(tmp_path / "c.db")]) == 0
+    assert (tmp_path / "c.sql").read_text() == Catalog().render()
+    assert main(["catalog", "--db", str(tmp_path / "c.db")]) == 2
+
+    script = ("SELECT run_index\nFROM runs ORDER BY run_index;\n.page-size 3\n.next\n"
+              ".format csv\n.page 3\n.bogus\nSELECT nonsense;\n.quit\n")
+    monkeypatch.setattr("sys.stdin", io.StringIO(script))
+    assert main(["sql"]) == 0
+    captured = capsys.readouterr()
+    assert "rows 1-8 of 8" in captured.err and "rows 4-6 of 8" in captured.err
+    assert "run_index\n6\n7\n" in captured.out
+    assert "Unknown command .bogus" in captured.err and "nonsense" in captured.err
