@@ -348,11 +348,11 @@ def _print_page(page: catalog_mod.Page, fmt: str, out=None) -> None:
 
 
 def _print_query(args: argparse.Namespace, sql: str, params: list | None = None,
-                 order_by: str | None = None, con=None) -> int:
+                 order_by: str | None = None, con=None, filters: list | None = None) -> int:
     con = con or catalog_mod.Catalog().connect()
     offset, limit = _page_window(args)
     page = catalog_mod.query(con, sql, params, order_by=args.order_by or order_by,
-                             offset=offset, limit=limit)
+                             offset=offset, limit=limit, filters=filters)
     _print_page(page, args.format)
     return 0
 
@@ -445,13 +445,34 @@ def sql_prompt(con, args: argparse.Namespace) -> int:
 
 
 def cmd_sql(args: argparse.Namespace) -> int:
-    if args.query is not None and args.file is not None:
-        raise ValueError("Give a query or -f FILE, not both")
+    from ca_gold_pan import presets as presets_mod
+    if sum(x is not None for x in (args.query, args.file, args.preset)) > 1:
+        raise ValueError("Give one of: a query, -f FILE, --preset NAME")
     con = catalog_mod.Catalog().connect()
-    if args.query is None and args.file is None:
+    filters = list(args.filter or [])
+    order_by = None
+    if args.preset is not None:
+        preset = presets_mod.Presets().get(args.preset)
+        sql = preset.sql_for(args.scan)
+        filters = preset.filters + filters
+        order_by = ", ".join(f'"{k["field"]}" {k["dir"].upper()} NULLS LAST'
+                             for k in preset.sort) or None
+    elif args.query is None and args.file is None:
+        if filters or args.scan:
+            raise ValueError("--filter and --scan need a query, -f FILE or --preset")
         return sql_prompt(con, args)
-    sql = args.query if args.query is not None else Path(args.file).read_text()
-    return _print_query(args, sql, con=con)
+    else:
+        sql = args.query if args.query is not None else Path(args.file).read_text()
+        if args.scan:
+            sql = presets_mod.SCAN_RE.sub(lambda m: presets_mod.sql_string(args.scan), sql)
+    return _print_query(args, sql, con=con, order_by=order_by, filters=filters)
+
+
+def cmd_presets(args: argparse.Namespace) -> int:
+    from ca_gold_pan import presets as presets_mod
+    for p in presets_mod.Presets().all():
+        print(f"{p.name:24} {'built-in' if p.builtin else 'own':9} {p.title}")
+    return 0
 
 
 def cmd_ui(args: argparse.Namespace) -> int:
@@ -660,13 +681,28 @@ def make_parser() -> argparse.ArgumentParser:
         "sql", help="query scans and marks with SQL (DuckDB)",
         description="Runs a query on the catalog's views (runs, runs_marked, scans, aspects, "
                     "marks, marks_log, marks_wide) and macros (tail_mean, head_mean, "
-                    "series_trend, is_frozen, is_noise, ...). Without a query: an "
+                    "series_trend, series_min/max/mean/std/first/last, von_neumann, "
+                    "is_frozen, is_noise, ...). Without a query: an "
                     "interactive prompt. Pages need a stable order: add ORDER BY or "
                     "--order-by when paging.")
     p.add_argument("query", nargs="?", help="the SQL query")
     p.add_argument("-f", "--file", help="read the query from a file")
+    p.add_argument("--preset", metavar="NAME",
+                   help="run a preset (built-in or $CA_GOLD_PAN_DATA/queries/NAME.yaml) with "
+                        "its filters and sort; see `presets`")
+    p.add_argument("--scan", metavar="NAME", help="the scan $scan in the query stands for")
+    p.add_argument("--filter", action="append", metavar="FILTER",
+                   help="keep rows passing a filter, e.g. 'activity_mean > 0.1', "
+                        "'texture_note ~ glider', 'vn(activity) > 3' (repeatable; "
+                        "reductions of series: min max mean std first last trend vn)")
     add_output_arguments(p, page_size=catalog_mod.DEFAULT_PAGE_SIZE)
     p.set_defaults(func=cmd_sql)
+
+    p = sub.add_parser("presets", help="list the query presets (built-in and own)",
+                       description="Own presets are $CA_GOLD_PAN_DATA/queries/NAME.yaml with "
+                                   "title, sql ($scan: a scan's name), and optionally "
+                                   "filters, sort and hidden (columns); the web UI saves them.")
+    p.set_defaults(func=cmd_presets)
 
     p = sub.add_parser(
         "catalog", help="print the catalog's SQL, or write it as a DuckDB database",

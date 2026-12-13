@@ -1147,6 +1147,43 @@ step through the result with the keyboard and mark runs; the marks show in
 7. Keyboard review flow and marking in the run view are part of M5.
 8. Headless-Chrome exactness test of the viewer, skipped where Chrome isn't available.
 
+## M5.1 in detail: marks, filters and presets in the UI (2026-12-13)
+
+Status: implemented 2026-12-13, awaiting the user's check.
+
+From the first use of the M5 UI.
+
+1. **Marks panel as a grid**: one row per active aspect with the name, slider, value, a
+   clear button (×), a note box and a revert button (↺, back to the saved value and note).
+   Values and notes load from the author's current marks. An aspect is dirty if its value
+   or its note changed; dirty rows are tinted. One Save (`s`) writes the dirty aspects
+   only. A note needs a value on its aspect (no value = no mark). The API takes a note per
+   aspect (`notes: {aspect: note}`); `Labels.set_marks` too.
+2. **Notes in `runs_marked`**: `<aspect>_note` per active aspect (notes of all authors,
+   joined by ` | `) and `mark_notes` (`aspect: note`, all of them), via `marks_wide`.
+   `<aspect>_note` and `mark_notes` are reserved: no aspect or run column may take them.
+3. **Filter bar** over the runs table: chips `[reduction(]column[)] op value`, column names
+   suggested. The server wraps the query, `SELECT * FROM (<sql>) WHERE ...`, checks columns
+   against the query's columns, takes operators from a fixed list and passes values as
+   parameters.
+   - numbers: `= != < <= > >=`; text: `~` / `!~` (case-insensitive regex), `=`, `!=`;
+     booleans: `=`; any column: `is null`, `not null`.
+   - series (lists) need a reduction: `min max mean std first last trend vn`, catalog
+     macros usable from `ca_gold_pan sql` too (`series_min`, ..., `von_neumann`).
+   - `vn`, the von Neumann ratio: sum of squared successive differences over the sum of
+     squared deviations from the mean: about 2 for noise, near 0 for a smooth trend, near
+     4 for alternating values. No Fourier coefficients (they depend on the bin size).
+   - Filters are in the URL (`#/runs?sql=...&f=...`) and in the navigation state, so j / k
+     in the run view walk the filtered rows.
+4. "Run" (the query button) becomes "Query".
+5. **Own presets**: `$CA_GOLD_PAN_DATA/queries/<name>.yaml` with `title`, `sql` (`$scan`
+   is replaced by the scan opened last, as an SQL string), optional `filters`, `sort` and
+   `hidden` (hidden columns; without it the global choice applies). "Save as preset..."
+   saves the current view; the presets list shows built-ins and these. API
+   `GET/POST /api/presets`; CLI `ca_gold_pan sql --preset NAME` (its SQL; filters and sort
+   applied too).
+6. Sort arrows in column headers: a vivid blue when the column is sorted.
+
 ## Progress
 
 **2026-12-09, M1 implemented** (commits `8fdd72f` .. this one):
@@ -1388,3 +1425,25 @@ Decisions made while implementing:
   window; scroll unchanged after two sorts; run 104 opened on page 3, j j, back: run at
   position 106 highlighted and in view, page 3, sort and scroll restored; the *Runs* link
   the same.
+
+**2026-12-13, M5.1 (marks, filters and presets in the UI):**
+
+- Marks grid with a note and ↺ revert per aspect, dirty aspects tinted, one Save writing
+  only the dirty ones; notes load with the marks (the old single note box was emptied after
+  saving and never loaded). API and `Labels.set_marks` take a note per aspect.
+- `runs_marked` has `<aspect>_note` and `mark_notes`; aspect names ending in `_note` are
+  refused.
+- `filters.py`: the filter syntax, checked against the result's columns, values as
+  parameters; macros `series_min/max/mean/std/first/last`, `von_neumann`. On example-rules
+  `von_neumann(activity)` puts 2257 of 3762 runs near 1.07 = 16/15: runs dying after the
+  first bin (one drop in 16 bins).
+- `presets.py`: built-ins moved from `table.js`; own presets in `queries/*.yaml`;
+  `GET/POST /api/presets`; `ca_gold_pan presets`, `sql --preset/--scan/--filter`.
+- Runs page: filter bar (chips, column suggestions, bad filters stay in the box with the
+  error), "Query" button, "Save as preset...", vivid blue sort arrows.
+- Tests: `test_filters.py` (parser, macros, filters, presets, the commands), API tests of
+  notes, filters and presets; 110 Python tests pass. Playwright over a copy of the data:
+  filters (1650 rows for `state_count = 3`, 332 with `mean(activity) > 0.1`), the error of a
+  bad filter, the preset file, per-aspect notes in marks.csv, dirty / revert / save,
+  notes loaded after j / k, filters kept by the back link and the run position "1 / 332",
+  a filter on `overall_note`, the preset restoring filters and sort.

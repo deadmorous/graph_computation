@@ -1,0 +1,111 @@
+"""Tests of result filters, series reductions (catalog macros), presets and `sql --preset`."""
+
+import json
+
+import pytest
+
+from ca_gold_pan.catalog import Catalog, query
+from ca_gold_pan.cli import main
+from ca_gold_pan.filters import FilterError, apply, parse_filter
+from ca_gold_pan.presets import BUILTIN, Preset, PresetError, Presets
+
+from test_catalog import data_dir, rows, tiny_scan  # noqa: F401  (fixtures)
+
+
+def test_parse_filter():
+    f = parse_filter("  mean( activity ) <= 0.25 ")
+    assert (f.column, f.reduce, f.op, f.value, str(f)) == (
+        "activity", "mean", "<=", "0.25", "mean(activity) <= 0.25")
+    assert parse_filter("texture_note ~ 'two words'").value == "two words"
+    assert parse_filter("rule ~ ^3n:.*0$").value == "^3n:.*0$"
+    assert parse_filter("overall IS NOT NULL").op == "not null"
+    assert parse_filter("overall is null").op == "is null"
+    for bad in ("", "activity", "x >", "bogus(activity) > 1", "x is null 3", "a b = 1"):
+        with pytest.raises(FilterError):
+            parse_filter(bad)
+
+
+def test_macros_and_filters(data_dir, tmp_path):
+    tiny_scan(tmp_path)
+    con = Catalog().connect()
+    one = lambda sql: rows(con, "SELECT " + sql)[0][0]  # noqa: E731
+    assert one("series_first([3.0, 1, 2])") == 3 and one("series_last([3.0, 1, 2])") == 2
+    assert one("series_min([3.0, 1, 2])") == 1 and one("series_max([3.0, 1, 2])") == 3
+    assert one("series_mean([3.0, 1, 2])") == 2 and one("series_std([3.0, 1, 2])") == 1
+    # von Neumann: alternating -> 4 (n/(n-1) scaled), linear trend -> small, constant -> NULL.
+    assert one("von_neumann([1.0, 0, 1, 0, 1, 0, 1, 0])") == pytest.approx(7 / 2)
+    assert one("von_neumann([1.0, 2, 3, 4, 5, 6, 7, 8])") == pytest.approx(7 / 42)
+    assert one("von_neumann([2.0, 2, 2])") is None
+
+    sql = "SELECT * FROM runs ORDER BY run_index"
+    total = query(con, sql).total
+    assert total == 8
+    page = query(con, sql, filters=["rule ~ ^3N", "seed = 1"])
+    assert page.total == 2 and {r[page.columns.index("rule")][:2] for r in page.rows} == {"3n"}
+    assert query(con, sql, filters=["rule !~ ^3n"]).total == 4
+    assert query(con, sql, filters=["count_self = false", "state_count >= 3"]).total == 4
+    by_mean = query(con, sql, filters=["mean(activity) > 0"]).total
+    assert by_mean == rows(con, "SELECT count(*) FROM runs WHERE list_avg(activity) > 0")[0][0]
+    assert query(con, sql, filters=["vn(activity) is null"]).total == rows(
+        con, "SELECT count(*) FROM runs WHERE von_neumann(activity) IS NULL")[0][0]
+    # The query's own order survives the filter; ORDER BY of the page still applies.
+    page = query(con, sql, filters=["seed = 2"], order_by='"run_index" DESC')
+    idx = [r[page.columns.index("run_index")] for r in page.rows]
+    assert idx == sorted(idx, reverse=True)
+    # Values are parameters: a quote is just a character.
+    assert query(con, sql, filters=["rule = x' OR 1=1 --"]).total == 0
+    for bad, message in (("nosuch > 1", "no column"), ("activity > 1", "reduce it first"),
+                         ("mean(rule) > 1", "reduces a series"), ("seed ~ 1", "numbers take"),
+                         ("seed > abc", "not a number"), ("rule < x", "text takes"),
+                         ("count_self = maybe", "booleans"), ("rule ~ (", "regular expression")):
+        with pytest.raises(FilterError, match=message):
+            query(con, sql, filters=[bad])
+    with pytest.raises(FilterError, match="result"):
+        apply(con, "CREATE TABLE t (x INT)", ["x = 1"])
+
+
+def test_presets(data_dir, tmp_path):
+    store = Presets()
+    assert store.own() == [] and store.get("all").builtin
+    p = Preset("gliders", "Gliders", "SELECT * FROM runs WHERE scan = $scan\n",
+               ["mean(activity) > 0", "rule ~ ^3n"], [{"field": "seed", "dir": "desc"}],
+               ["init_hash"])
+    path = store.save(p)
+    assert path == data_dir / "queries" / "gliders.yaml"
+    with pytest.raises(FileExistsError):
+        store.save(p)
+    store.save(p, overwrite=True)
+    back = store.get("gliders")
+    assert (back.title, back.sql, back.filters, back.sort, back.hidden, back.builtin) == (
+        p.title, p.sql, p.filters, p.sort, p.hidden, False)
+    assert back.sql_for("it's") == "SELECT * FROM runs WHERE scan = 'it''s'\n"
+    with pytest.raises(PresetError, match="needs a scan"):
+        back.sql_for(None)
+    assert [x.name for x in store.all()] == [b.name for b in BUILTIN] + ["gliders"]
+    for bad in (Preset("Bad Name", "t", "SELECT 1"),
+                Preset("x", "t", "SELECT 1", filters=["nonsense"]),
+                Preset("x", "t", "SELECT 1", sort=[{"field": "a", "dir": "up"}])):
+        with pytest.raises(PresetError):
+            store.save(bad)
+    (data_dir / "queries" / "broken.yaml").write_text("title: t\nsql: SELECT 1\nextra: 1\n")
+    with pytest.raises(PresetError, match="unknown keys extra"):
+        store.get("broken")
+
+
+def test_sql_preset_command(data_dir, tmp_path, capsys):
+    tiny_scan(tmp_path)
+    Presets().save(Preset("threes", "Threes", "SELECT run_index, rule, seed FROM runs "
+                          "WHERE scan = $scan", ["rule ~ ^3n"],
+                          [{"field": "run_index", "dir": "desc"}]))
+    assert main(["sql", "--preset", "threes", "--scan", "tiny", "--json",
+                 "--filter", "seed = 2"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    idx = [r[0] for r in out["rows"]]
+    assert out["total"] == 2 and idx == sorted(idx, reverse=True)
+    assert main(["sql", "SELECT count(*) FROM runs WHERE scan = $scan", "--scan", "tiny",
+                 "--csv"]) == 0
+    assert capsys.readouterr().out.splitlines()[1] == "8"
+    assert main(["sql", "--preset", "threes"]) != 0
+    assert "needs a scan" in capsys.readouterr().err
+    assert main(["presets"]) == 0
+    assert "threes" in capsys.readouterr().out

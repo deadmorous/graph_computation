@@ -193,6 +193,10 @@ ca_gold_pan sql "SELECT scan, run_index, rule, init_name, overall, activity_mean
 ca_gold_pan sql "SELECT * FROM runs WHERE NOT is_frozen(activity)" --order-by run_index \
     --page 2 --page-size 20                       # pages; --csv, --json for programs
 ca_gold_pan sql -f query.sql
+ca_gold_pan sql "SELECT * FROM runs_marked WHERE scan = $scan" --scan example-rules \
+    --filter 'state_count = 3' --filter 'vn(activity) > 2' --filter 'texture_note ~ glider'
+ca_gold_pan presets                               # built-in and own query presets
+ca_gold_pan sql --preset unmarked --scan example-rules
 ca_gold_pan sql                                   # interactive prompt (.help)
 ca_gold_pan catalog                               # the views' SQL (for duckdb -init FILE)
 ca_gold_pan catalog --db catalog.duckdb           # a database file with the views
@@ -204,15 +208,31 @@ ca_gold_pan catalog --db catalog.duckdb           # a database file with the vie
   code, e.g. `WHERE state_count = 3`), `scans` (one row per scan: protocol, units
   done / total, runs, status, code versions), `aspects`, `marks_log` (every line), `marks`
   (current marks), `marks_wide` (one row per trajectory, a column per active aspect: mean
-  over authors, `mark_count`, `mark_authors`), `runs_marked` (`runs` with `marks_wide`).
+  over authors, `<aspect>_note` (notes of all authors, joined by ` | `), `mark_notes`
+  (`aspect: note`, all), `mark_count`, `mark_authors`), `runs_marked` (`runs` with
+  `marks_wide`).
 - **Macros** for derived quantities (never stored): `tail_mean(xs, fraction)`,
   `head_mean(xs, fraction)`, `series_tail`, `series_head`, `series_trend(xs)` (last third
-  minus first third), `is_frozen(activity)`, `is_noise(state_entropy, spatial_corr_d1)`
+  minus first third), reductions `series_min`, `series_max`, `series_mean`, `series_std`,
+  `series_first`, `series_last`, `von_neumann(xs)` (sum of squared successive differences
+  over the sum of squared deviations from the mean: about 2 for noise, near 0 for a smooth
+  trend, near 4 for alternating values; note that one drop in 16 bins already gives
+  16/15), `is_frozen(activity)`, `is_noise(state_entropy, spatial_corr_d1)`
   (first guesses). Your own views and macros go in `$CA_GOLD_PAN_DATA/local.sql`, appended
   to the catalog.
 - **Pages:** `--page`, `--page-size` (0: all); the total row count goes to stderr, or into
   the JSON (`{columns, rows, total, offset, limit}`). Paging needs a stable order (ORDER BY
   or `--order-by`).
+- **Filters** (`--filter`, the web UI's filter bar, presets):
+  `[reduction(]column[)] operator value`. Numbers `= != < <= > >=`; text `~` / `!~`
+  (regular expression, any case), `=`, `!=`; booleans `=` / `!=` with `true` / `false`;
+  any column `is null`, `not null`; series need a reduction: `min max mean std first last
+  trend vn`. The query is wrapped as `SELECT * FROM (<query>) WHERE ...`, columns are
+  checked and values passed as parameters.
+- **Presets:** built-in, and your own files `$CA_GOLD_PAN_DATA/queries/<name>.yaml`
+  (`title`, `sql` where `$scan` stands for a scan's name, optional `filters`, `sort`
+  (`[{field, dir}]`), `hidden` (columns)); share them by sharing the files. The web UI
+  saves them ("Save as preset...").
 - `--db` writes a generated file: regenerate it after changing aspects or updating the code.
 - **Python API** (for scripts and a future GUI): `ca_gold_pan.catalog` (`Catalog().connect()`,
   `query(con, sql, params, order_by, offset, limit) -> Page`) and `ca_gold_pan.labels`
@@ -227,18 +247,21 @@ ca_gold_pan ui --port 8800 --no-browser
 
 - **Pages:** *Scans* (click one to query its runs); *Runs*: any SQL over the catalog's views
   (presets: unmarked runs in a stable random order, highest `overall`, not frozen / not
-  noise, ...), pages and sorting done by the server (a click on a header orders the whole
+  noise, ..., and your own: "Save as preset..." keeps the query, filters, sort and shown
+  columns), a filter bar (chips such as `mean(activity) < 0.3`; click one to edit it),
+  pages and sorting done by the server (a click on a header orders the whole
   result), a column chooser, time series as sparklines; *run view*: the run played in the
   page (WebGL2, equal to `ca::step` cell for cell; play at an interval in ms (default 40 ms =
   25 updates/s, 0 = every display frame), steps per update, go to step, zoom,
   pan, another size), the run's metrics and time-series charts with the viewer's step, marks
-  (a slider per aspect, a note), "Open in gc_visual", "Check against C++"; *Playground*: any
+  (per aspect a slider, a note and ↺ revert; changed aspects are tinted, Save writes
+  them), "Open in gc_visual", "Check against C++"; *Playground*: any
   rule code from any stored recipe.
 - **Keys:** `?` lists them (they are also in the buttons' tooltips). In the run view: `j` /
   `k` next / previous run of the query result, `Space` play, `0`..`9` set `overall` to
-  0.0..0.9, `Shift+1` to 1.0, `s` save, `,` / `.` slower / faster. Unsaved marks are saved
-  when you leave a run. Back in the table ("back to the table" or *Runs*), the query keeps
-  its sort, page and horizontal scroll, and the run viewed last is highlighted.
+  0.0..0.9, `Shift+1` to 1.0, `s` save, `,` / `.` slower / faster; in the table `f` adds a filter. Unsaved marks are saved
+  when you leave a run. `j` / `k` walk the filtered result. Back in the table ("back to the
+  table" or *Runs*), the query keeps its filters, sort, page and horizontal scroll, and the run viewed last is highlighted.
 - **Security:** the server listens on 127.0.0.1 only; each start makes a session token
   (in the URL it opens, then a `SameSite=Strict` cookie), and the `Host` header is checked,
   so other web pages can't use the API. The API is documented at `/docs`.

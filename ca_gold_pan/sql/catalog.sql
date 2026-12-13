@@ -21,6 +21,19 @@ CREATE OR REPLACE MACRO tail_mean(xs, fraction) AS list_avg(series_tail(xs, frac
 CREATE OR REPLACE MACRO head_mean(xs, fraction) AS list_avg(series_head(xs, fraction));
 -- Mean of the last third minus mean of the first third.
 CREATE OR REPLACE MACRO series_trend(xs) AS tail_mean(xs, 1 / 3) - head_mean(xs, 1 / 3);
+-- Reductions of a series to one number (the web UI's filters use them too).
+CREATE OR REPLACE MACRO series_min(xs) AS list_min(xs);
+CREATE OR REPLACE MACRO series_max(xs) AS list_max(xs);
+CREATE OR REPLACE MACRO series_mean(xs) AS list_avg(xs);
+CREATE OR REPLACE MACRO series_std(xs) AS list_stddev_samp(xs);
+CREATE OR REPLACE MACRO series_first(xs) AS xs[1];
+CREATE OR REPLACE MACRO series_last(xs) AS xs[len(xs)];
+-- The von Neumann ratio: the sum of squared successive differences over the sum of squared
+-- deviations from the mean. About 2 for noise, near 0 for a smooth trend, near 4 for
+-- alternating values; NULL for a constant series.
+CREATE OR REPLACE MACRO von_neumann(xs) AS
+    list_sum(list_transform(list_slice(xs, 2, len(xs)), lambda v, i: (v - xs[i]) ^ 2))
+    / nullif(list_sum(list_transform(xs, lambda v: (v - list_avg(xs)) ^ 2)), 0);
 -- First guesses, to be tuned against marks (M6):
 -- nothing changes in the last quarter of the run.
 CREATE OR REPLACE MACRO is_frozen(activity) AS list_max(series_tail(activity, 0.25)) = 0;
@@ -110,9 +123,12 @@ FROM (SELECT *, row_number() OVER (PARTITION BY target, aspect, author
       FROM marks_log)
 WHERE latest = 1 AND value IS NOT NULL;
 
--- One row per marked trajectory: one column per active aspect (mean over authors).
+-- One row per marked trajectory: one column per active aspect (mean over authors), its
+-- notes (<aspect>_note, all authors) and all notes (mark_notes).
 CREATE OR REPLACE VIEW marks_wide AS
 SELECT target,{{aspect_columns}}
+       string_agg(aspect || ': ' || note, ' | ' ORDER BY aspect, author)
+           FILTER (note <> '') AS mark_notes,
        count(*) AS mark_count,
        list(DISTINCT author ORDER BY author) AS mark_authors,
        max(time) AS mark_time

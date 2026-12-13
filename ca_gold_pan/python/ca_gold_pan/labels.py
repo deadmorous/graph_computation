@@ -44,7 +44,7 @@ AUTHOR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]*$")
 RUN_ID_RE = re.compile(r"^.+:\d+$")
 # Names the catalog uses next to aspect columns (runs_marked, marks_wide).
 RESERVED_NAMES = {"target", "trajectory", "state_count", "count_self", "mark_count",
-                  "mark_authors", "mark_time"}
+                  "mark_authors", "mark_time", "mark_notes"}
 
 DEFAULT_ASPECTS = """\
 # The aspect vocabulary of marks (see ca_gold_pan/python/ca_gold_pan/labels.py).
@@ -282,8 +282,10 @@ class Labels:
             return written
 
     def set_marks(self, target: str, values: dict[str, float], run: str = "", note: str = "",
-                  author: str | None = None) -> list[Mark]:
-        """Sets (or changes) marks of aspects on a target."""
+                  author: str | None = None,
+                  notes: dict[str, str] | None = None) -> list[Mark]:
+        """Sets (or changes) marks of aspects on a target; `notes` gives a note per aspect
+        (instead of the same `note` for all)."""
         author = author or default_author()
         if not values:
             raise LabelsError("No marks given: expected ASPECT=VALUE")
@@ -292,7 +294,14 @@ class Labels:
         for aspect, value in values.items():
             self._check_new(target, aspect, author)
             parse_value(repr(value))
-        return self._append([Mark(target, a, float(v), author, "", run, note)
+        if notes is not None:
+            if note:
+                raise LabelsError("Give either one note or a note per aspect")
+            if set(notes) - set(values):
+                raise LabelsError("A note needs a mark of its aspect: "
+                                  + ", ".join(sorted(set(notes) - set(values))))
+        return self._append([Mark(target, a, float(v), author, "", run,
+                                  (notes or {}).get(a, "") if notes is not None else note)
                              for a, v in values.items()])
 
     def remove_marks(self, target: str, aspects: list[str], run: str = "", note: str = "",
@@ -381,7 +390,10 @@ def parse_aspects(text: str, where: str) -> list[Aspect]:
             raise LabelsError(f"{where}: aspect name '{name}': lower case letters, digits, _")
         if name in names:
             raise LabelsError(f"{where}: aspect '{name}' is listed twice")
-        if name in column_names or name in RESERVED_NAMES:
+        if name.endswith("_note"):
+            raise LabelsError(f"{where}: aspect name '{name}': names ending in _note are "
+                              "taken by the note columns of the catalog")
+        if name in column_names or name in RESERVED_NAMES or f"{name}_note" in column_names:
             raise LabelsError(f"{where}: aspect name '{name}' is taken by a run column or "
                               "the catalog")
         if values["status"] not in ASPECT_STATUSES:

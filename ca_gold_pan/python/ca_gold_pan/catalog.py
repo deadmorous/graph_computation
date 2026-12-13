@@ -24,6 +24,7 @@ from pathlib import Path
 import duckdb
 
 from ca_gold_pan import columns as columns_mod
+from ca_gold_pan import filters as filters_mod
 from ca_gold_pan.labels import ASPECT_KEYS, Labels
 from ca_gold_pan.store import data_dir
 
@@ -119,9 +120,12 @@ class Catalog:
                  f"delim = ',', quote = '\"', escape = '\"', "
                  f"columns = {_struct(MARK_SQL_COLUMNS)})" if marks_path.exists()
                  else _empty(MARK_SQL_COLUMNS))
+        active = [a.name for a in aspects if a.status == "active"]
         aspect_columns = "".join(
-            f"\n       avg(value) FILTER (aspect = {sql_string(a.name)}) AS \"{a.name}\","
-            for a in aspects if a.status == "active")
+            f"\n       avg(value) FILTER (aspect = {sql_string(a)}) AS \"{a}\"," for a in active)
+        aspect_columns += "".join(
+            f"\n       string_agg(note, ' | ' ORDER BY author) FILTER (aspect = {sql_string(a)}"
+            f" AND note <> '') AS \"{a}_note\"," for a in active)
 
         text = TEMPLATE_PATH.read_text()
         for key, value in {"runs_source": runs, "spec_source": spec, "log_source": log,
@@ -204,12 +208,15 @@ def json_value(value):
 
 def query(con: duckdb.DuckDBPyConnection, sql: str, params: list | dict | None = None,
           order_by: str | None = None, offset: int = 0,
-          limit: int | None = DEFAULT_PAGE_SIZE) -> Page:
+          limit: int | None = DEFAULT_PAGE_SIZE, filters: list | None = None) -> Page:
     """One page of a query's result: rows [offset, offset + limit) (all from offset if limit
-    is None), after ordering by `order_by` (a SQL ORDER BY list) if given, and the total row
-    count. A statement without a result (CREATE, SET, ...) gives an empty page."""
+    is None), after applying `filters` (see `filters`) and ordering by `order_by` (a SQL
+    ORDER BY list) if given, and the total row count. A statement without a result (CREATE,
+    SET, ...) gives an empty page."""
     if offset < 0 or (limit is not None and limit < 1):
         raise ValueError("offset must be >= 0 and the page size positive")
+    if filters:
+        sql, params = filters_mod.apply(con, sql, filters, params)
     try:
         rel = con.sql(sql, params=params)
         if rel is None:

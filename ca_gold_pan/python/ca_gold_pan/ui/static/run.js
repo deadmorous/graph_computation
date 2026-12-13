@@ -5,6 +5,7 @@
 import { Viewer, base64 } from "/static/viewer.js";
 import { api, apiBytes, el, formatValue, keyHint, setPageKeys, toast } from "/static/util.js";
 import uPlot from "/static/vendor/uplot/uPlot.esm.js";
+import { runsHash } from "/static/table.js";
 
 // Columns shown in the info panel rather than among the metrics.
 const SPEC_COLUMNS = new Set(["scan", "run_index", "rule", "rule_canonical", "rule_flipped",
@@ -191,71 +192,83 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
   sizeInput.addEventListener("keydown", e => { if (e.key === "Enter") showAtSize(); });
   gotoInput.addEventListener("keydown", e => { if (e.key === "Enter") goTo(); });
 
-  // ---- marks
+  // ---- marks: one grid row per aspect (name, slider, value, clear, note, revert); an aspect
+  // is dirty when its value or its note differs from the saved mark
   const active = aspects.filter(a => a.status === "active");
-  const mine = () => Object.fromEntries(marks.filter(m => m.author === me.author)
-                                             .map(m => [m.aspect, m.value]));
-  let saved = mine();
-  const values = Object.fromEntries(active.map(a => [a.name, saved[a.name] ?? null]));
-  const noteInput = el("input", { type: "text", placeholder: "note (saved with the marks)" });
+  let saved = {};
+  function loadSaved() {
+    saved = Object.fromEntries(marks.filter(m => m.author === me.author)
+                                    .map(m => [m.aspect, { value: m.value, note: m.note ?? "" }]));
+  }
+  loadSaved();
+  const values = {}, notes = {};
+  for (const a of active) { values[a.name] = saved[a.name]?.value ?? null; notes[a.name] = saved[a.name]?.note ?? ""; }
   const dirtyLabel = el("span");
-  const othersBox = el("div", { class: "dim" });
+  const othersBox = el("div", { class: "dim others" });
   const markRows = {};
   for (const a of active) {
     const range = el("input", { type: "range", min: 0, max: 1, step: 0.1, value: 0.5 });
     const value = el("span", { class: "value" });
-    const clear = el("button", { title: "No mark (removes yours when saved)" }, "×");
-    const row = el("div", { class: "mark-row" },
-      el("span", { class: "name", title: `${a.doc}\n0: ${a.zero}\n1: ${a.one}` }, a.name),
-      range, value, clear);
+    const clear = el("button", { class: "icon", title: "No mark (removes yours when saved)" }, "×");
+    const note = el("input", { type: "text", class: "note", placeholder: "note", spellcheck: "false" });
+    const revert = el("button", { class: "icon", title: "Revert to the saved mark and note" }, "↺");
+    const name = el("span", { class: "name", title: `${a.doc}\n0: ${a.zero}\n1: ${a.one}` }, a.name);
+    const cells = [name, range, value, clear, note, revert];
     range.addEventListener("input", () => setMark(a.name, +range.value));
     clear.addEventListener("click", () => setMark(a.name, null));
-    markRows[a.name] = { row, range, value };
+    note.addEventListener("input", () => { notes[a.name] = note.value; renderMarks(); });
+    note.addEventListener("keydown", e => { if (e.key === "Enter") saveMarks(); if (e.key === "Escape") note.blur(); });
+    revert.addEventListener("click", () => {
+      values[a.name] = saved[a.name]?.value ?? null; notes[a.name] = saved[a.name]?.note ?? ""; renderMarks();
+    });
+    markRows[a.name] = { cells, range, value, note, revert };
   }
+  const aspectDirty = name => (values[name] ?? null) !== (saved[name]?.value ?? null) ||
+                              notes[name].trim() !== (saved[name]?.note ?? "");
   function renderMarks() {
     for (const [name, r] of Object.entries(markRows)) {
-      const v = values[name];
-      r.row.classList.toggle("unset", v === null);
+      const v = values[name], dirty = aspectDirty(name);
+      for (const c of r.cells) {
+        c.classList.toggle("unset", v === null);
+        c.classList.toggle("dirty-cell", dirty);
+      }
       if (v !== null) r.range.value = v;
       r.value.textContent = v === null ? "—" : v.toFixed(1);
+      if (r.note.value !== notes[name]) r.note.value = notes[name];
+      r.revert.disabled = !dirty;
     }
     const dirty = isDirty();
-    dirtyLabel.textContent = dirty ? "unsaved" : (Object.keys(saved).length ? "saved" : "");
+    dirtyLabel.textContent = dirty ? `unsaved: ${active.filter(a => aspectDirty(a.name)).map(a => a.name).join(", ")}`
+      : (Object.keys(saved).length ? "saved" : "");
     dirtyLabel.className = dirty ? "dirty" : "dim";
-    const others = marks.filter(m => m.author !== me.author);
     const byAuthor = {};
-    for (const m of others) (byAuthor[m.author] ??= []).push(`${m.aspect} ${m.value}`);
+    for (const m of marks.filter(m => m.author !== me.author))
+      (byAuthor[m.author] ??= []).push(`${m.aspect} ${m.value}` + (m.note ? ` (${m.note})` : ""));
     othersBox.replaceChildren(...Object.entries(byAuthor).map(([a, list]) =>
       el("div", {}, `${a}: ${list.join(", ")}`)));
   }
   function setMark(name, v) { values[name] = v === null ? null : Math.round(v * 10) / 10; renderMarks(); }
-  function isDirty() {
-    return active.some(a => (values[a.name] ?? null) !== (saved[a.name] ?? null)) ||
-           noteInput.value.trim() !== "";
-  }
+  function isDirty() { return active.some(a => aspectDirty(a.name)); }
   async function saveMarks(quiet = false) {
-    const set = {}, remove = [];
+    const set = {}, setNotes = {}, remove = [];
     for (const a of active) {
-      const v = values[a.name] ?? null, old = saved[a.name] ?? null;
-      if (v !== null && v !== old) set[a.name] = v;
-      if (v === null && old !== null) remove.push(a.name);
+      if (!aspectDirty(a.name)) continue;
+      const v = values[a.name] ?? null, note = notes[a.name].trim();
+      if (v !== null) { set[a.name] = v; if (note) setNotes[a.name] = note; }
+      else if (note) { toast(`${a.name}: a note needs a mark (set a value)`, true); return false; }
+      else if (saved[a.name]) remove.push(a.name);
     }
-    const note = noteInput.value.trim();
-    if (!Object.keys(set).length && !remove.length) {
-      if (note) toast("Set a mark to save the note with", true);
-      return true;
-    }
+    if (!Object.keys(set).length && !remove.length) return true;
     try {
-      await api("/api/marks", { target: key, values: set, remove, note, run: runId ?? "" });
+      await api("/api/marks", { target: key, values: set, notes: setNotes, remove, run: runId ?? "" });
       marks = await api(`/api/marks?target=${encodeURIComponent(key)}`);
-      saved = mine();
-      noteInput.value = "";
+      loadSaved();
+      for (const a of active) { values[a.name] = saved[a.name]?.value ?? null; notes[a.name] = saved[a.name]?.note ?? ""; }
       renderMarks();
       if (!quiet) toast("Marks saved");
       return true;
     } catch (e) { toast("Marks not saved: " + e.message, true); return false; }
   }
-  noteInput.addEventListener("input", renderMarks);
 
   // ---- navigation through the last query result
   const total = nav?.total ?? null;
@@ -266,7 +279,8 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
     if (isDirty() && !(await saveMarks(true))) return;
     leaving = true;
     try {
-      const page = await api("/api/query", { sql: nav.sql, sort: nav.sort, offset: next, limit: 1 });
+      const page = await api("/api/query", { sql: nav.sql, filters: nav.filters ?? [], sort: nav.sort,
+                                             offset: next, limit: 1 });
       const names = page.columns.map(c => c.name), r = page.rows[0];
       const v = n => r[names.indexOf(n)];
       if (names.includes("scan") && names.includes("run_index") && v("scan") !== null)
@@ -340,7 +354,7 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
        el("button", { onclick: () => go(-1), title: "Previous run of the result" + keyHint({ key: "k" }), disabled: pos === null }, "◀ prev"),
        el("span", { class: "dim" }, posText),
        el("button", { onclick: () => go(1), title: "Next run of the result" + keyHint({ key: "j" }), disabled: pos === null }, "next ▶"),
-       nav ? el("a", { href: "#/runs?sql=" + encodeURIComponent(nav.sql) }, "back to the table") : null,
+       nav ? el("a", { href: runsHash(nav.sql, nav.filters ?? []) }, "back to the table") : null,
        el("span", { class: "dim mono" }, `${meta.rule}  ${meta.init_name ?? ""}  ${meta.width}×${meta.height}  seed ${meta.seed}`)),
     el("div", { class: "run-layout" },
        el("div", {},
@@ -368,12 +382,13 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
        el("div", {},
           el("div", { class: "panel" },
              el("h2", {}, "Marks ", el("span", { class: "dim", style: "font-weight: normal" }, `(${me.author})`)),
-             Object.values(markRows).map(r => r.row),
-             el("div", { class: "marks-actions" }, noteInput,
-                el("button", { onclick: () => saveMarks(), title: "Save your marks" + keyHint({ key: "s" }) }, "Save"),
+             el("div", { class: "marks-grid" }, Object.values(markRows).flatMap(r => r.cells)),
+             el("div", { class: "marks-actions" },
+                el("button", { onclick: () => saveMarks(), title: "Save the changed aspects" + keyHint({ key: "s" }) }, "Save"),
                 dirtyLabel),
              el("p", { class: "dim", style: "margin: 6px 0 0" },
-                "Keys 0–9 set overall to 0.0–0.9, Shift+1 to 1.0, x clears it. Unsaved marks are saved when you leave the run."),
+                "Keys 0–9 set overall to 0.0–0.9, Shift+1 to 1.0, x clears it. A note needs a value. " +
+                "Unsaved marks are saved when you leave the run."),
              othersBox),
           infoPanel,
           metricsPanel)));

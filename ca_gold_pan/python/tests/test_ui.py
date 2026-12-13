@@ -156,18 +156,28 @@ def test_marks(client, scan):
         "overall", "moving_structures", "texture"]
     ok(client.post("/api/marks", json={"target": key, "values": {"overall": 0.7,
                                                                  "texture": 0.2},
-                                       "run": "tiny:2", "note": "n"}))
+                                       "run": "tiny:2",
+                                       "notes": {"overall": "nice", "texture": " grainy "}}))
+    marks = ok(client.get("/api/marks", params={"target": key}))
+    assert sorted((m["aspect"], m["note"]) for m in marks) == [("overall", "nice"),
+                                                               ("texture", "grainy")]
+    row = ok(client.get("/api/run/tiny/2"))["row"]
+    assert (row["overall_note"], row["texture_note"], row["moving_structures_note"],
+            row["mark_notes"]) == ("nice", "grainy", None, "overall: nice | texture: grainy")
     ok(client.post("/api/marks", json={"target": key, "values": {"overall": 0.9},
                                        "remove": ["texture"]}))
     marks = ok(client.get("/api/marks", params={"target": key}))
-    assert [(m["aspect"], m["value"], m["author"]) for m in marks] == [("overall", 0.9, "alice")]
+    assert [(m["aspect"], m["value"], m["author"], m["note"]) for m in marks] == [
+        ("overall", 0.9, "alice", "")]
     assert [m["aspect"] for m in ok(client.get("/api/run/tiny/2"))["marks"]] == ["overall"]
     row = ok(client.get("/api/run/tiny/2"))["row"]
-    assert row["overall"] == 0.9 and row["mark_count"] == 1
+    assert row["overall"] == 0.9 and row["mark_count"] == 1 and row["mark_notes"] is None
     for bad in ({"target": key, "values": {"bogus": 1}},
                 {"target": key, "values": {"overall": 2}},
                 {"target": key, "remove": ["texture"]},
                 {"target": key},
+                {"target": key, "values": {"overall": 1}, "notes": {"texture": "no mark"}},
+                {"target": key, "notes": {"overall": "no mark"}},
                 {"target": "nonsense", "values": {"overall": 1}}):
         assert client.post("/api/marks", json=bad).status_code == 400, bad
     assert len(Labels().log()) == 4
@@ -241,3 +251,29 @@ def test_viewer_in_headless_chrome(data_dir, tmp_path):
             chrome.wait(10)
         server.should_exit = True
         thread.join(10)
+
+
+def test_filters_and_presets(client, scan):
+    sql = "SELECT * FROM runs ORDER BY run_index"
+    page = ok(client.post("/api/query", json={"sql": sql, "filters": ["rule ~ ^3n", "seed = 1"],
+                                               "sort": [{"field": "run_index", "dir": "desc"}]}))
+    assert page["total"] == 2
+    bad = client.post("/api/query", json={"sql": sql, "filters": ["activity > 1"]})
+    assert bad.status_code == 400 and "reduce it first" in bad.json()["error"]
+    assert "vn" in ok(client.get("/api/filters/help"))["reductions"]
+
+    names = [p["name"] for p in ok(client.get("/api/presets"))]
+    assert "all" in names and "noted" in names
+    body = {"name": "mine", "title": "Mine", "sql": "SELECT * FROM runs WHERE scan = $scan",
+            "filters": ["seed = 1"], "sort": [{"field": "rule", "dir": "asc"}],
+            "hidden": ["init_hash"]}
+    ok(client.post("/api/presets", json=body))
+    again = client.post("/api/presets", json=body)
+    assert again.status_code == 409 and again.json()["exists"]
+    ok(client.post("/api/presets", json={**body, "title": "Mine 2", "overwrite": True}))
+    mine = [p for p in ok(client.get("/api/presets")) if p["name"] == "mine"][0]
+    assert (mine["title"], mine["filters"], mine["hidden"], mine["uses_scan"], mine["builtin"]) \
+        == ("Mine 2", ["seed = 1"], ["init_hash"], True, False)
+    for bad in ({**body, "name": "all"}, {**body, "name": "Bad name"},
+                {**body, "name": "x", "filters": ["nonsense"]}):
+        assert client.post("/api/presets", json=bad).status_code == 400, bad

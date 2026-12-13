@@ -47,6 +47,8 @@ h2 { font-size: 15px; margin: 0 0 8px; font-weight: 600; }
 .query-bar textarea { flex: 1; min-height: 3.2em; height: 3.2em; resize: vertical;
                       font-family: ui-monospace, monospace; font-size: 13px; padding: 5px; }
 .query-bar .buttons { display: flex; flex-direction: column; gap: 5px; }
+.toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.toolbar select { width: 12em; }
 .status-line { margin: 4px 0 8px; min-height: 1.3em; }
 #runs-table { border: 1px solid var(--line); }
 .tabulator .tabulator-row { cursor: pointer; }
@@ -80,14 +82,19 @@ canvas.spark { display: block; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; }
 .kv .k { color: var(--dim); }
 .kv .v { font-family: ui-monospace, monospace; font-size: 13px; overflow-wrap: anywhere; }
-.mark-row { display: grid; grid-template-columns: 9.5em 1fr 3em 1.8em; gap: 8px;
-            align-items: center; margin: 4px 0; }
-.mark-row .name { cursor: help; }
-.mark-row .value { text-align: right; font-family: ui-monospace, monospace; }
-.mark-row.unset .value { color: var(--dim); }
-.mark-row.unset input[type=range] { opacity: 0.4; }
+.marks-grid { display: grid; grid-template-columns: max-content minmax(6em, 1fr) 2.6em auto minmax(8em, 1.4fr) auto;
+              gap: 4px 6px; align-items: center; }
+.marks-grid > * { padding: 2px 0; }
+.marks-grid .name { cursor: help; padding-left: 4px; }
+.marks-grid .value { text-align: right; font-family: ui-monospace, monospace; }
+.marks-grid .value.unset { color: var(--dim); }
+.marks-grid input[type=range].unset { opacity: 0.4; }
+.marks-grid input.note { min-width: 0; padding: 2px 6px; }
+.marks-grid button.icon { padding: 1px 7px; }
+.marks-grid .dirty-cell { background: #3a3524; }
+.marks-grid .name.dirty-cell { box-shadow: inset 3px 0 0 #ffcb6b; }
 .marks-actions { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
-.marks-actions input { flex: 1; }
+.marks-actions .dirty { color: #ffcb6b; }
 .dirty { color: #ffcb6b; }
 .charts { display: flex; flex-wrap: wrap; gap: 8px; }
 .chart { background: #1d2024; border: 1px solid var(--line); border-radius: 4px; }
@@ -100,3 +107,29 @@ canvas.spark { display: block; }
 /* playground */
 .form { display: grid; grid-template-columns: max-content minmax(300px, 640px); gap: 8px 12px;
         align-items: center; }
+
+/* filters over the runs table */
+.filter-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 4px;
+              background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+              padding: 4px 6px; }
+.filter-bar .chips { display: contents; }
+.filter-bar input { flex: 1; min-width: 22em; background: transparent; border: none;
+                    outline: none; color: inherit; font-family: ui-monospace, monospace;
+                    line-height: 1.5; padding: 3px 2px; }
+.chip { display: inline-flex; align-items: center; gap: 2px; border-radius: 12px;
+        background: #1f3a52; border: 1px solid #3a6d96; padding: 1px 2px 1px 9px;
+        font-family: ui-monospace, monospace; font-size: 0.92em; }
+.chip .chip-text { cursor: pointer; }
+.chip button { border: none; background: transparent; color: var(--dim); padding: 0 5px;
+               cursor: pointer; }
+.chip button:hover { color: #fff; }
+.save-popup { position: fixed; z-index: 10; background: var(--panel); border: 1px solid var(--line);
+              border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column;
+              gap: 8px; min-width: 22em; }
+.save-popup label input[type=text] { width: 100%; box-sizing: border-box; margin-top: 2px; }
+
+/* sort arrows: vivid when the column is sorted */
+.tabulator .tabulator-header .tabulator-col.tabulator-sortable[aria-sort=ascending] .tabulator-col-content .tabulator-col-sorter .tabulator-arrow {
+  border-bottom-color: #4db8ff; }
+.tabulator .tabulator-header .tabulator-col.tabulator-sortable[aria-sort=descending] .tabulator-col-content .tabulator-col-sorter .tabulator-arrow {
+  border-top-color: #4db8ff; }

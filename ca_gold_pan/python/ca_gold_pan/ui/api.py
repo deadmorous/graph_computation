@@ -14,7 +14,7 @@ from pathlib import Path
 import duckdb
 import numpy as np
 from fastapi import APIRouter, Query, Request
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 import _ca_gold_pan as core
@@ -22,7 +22,9 @@ import _ca_gold_pan as core
 from ca_gold_pan import gc_export
 from ca_gold_pan import run as run_mod
 from ca_gold_pan.catalog import Catalog, json_value, query
+from ca_gold_pan.filters import BOOL_OPS, NULL_OPS, NUMERIC_OPS, REDUCTIONS, TEXT_OPS
 from ca_gold_pan.labels import Labels, default_author, parse_target
+from ca_gold_pan.presets import BUILTIN, Preset, Presets
 from ca_gold_pan.scan import ScanDir
 from ca_gold_pan.spec import Trajectory
 from ca_gold_pan.store import RecipeStore
@@ -112,13 +114,24 @@ class QueryRequest(BaseModel):
     sort: list[SortKey] = []
     offset: int = Field(0, ge=0)
     limit: int = Field(50, ge=1, le=MAX_PAGE)
+    filters: list[str] = []
+
+
+class PresetRequest(BaseModel):
+    name: str
+    title: str = ""
+    sql: str
+    filters: list[str] = []
+    sort: list[SortKey] = []
+    hidden: list[str] | None = None
+    overwrite: bool = False
 
 
 class MarksRequest(BaseModel):
     target: str
     values: dict[str, float] = {}
     remove: list[str] = []
-    note: str = ""
+    notes: dict[str, str] = {}   # per aspect in values
     run: str = ""
 
 
@@ -155,8 +168,33 @@ def run_query(body: QueryRequest, request: Request) -> dict:
     order_by = ", ".join(f"{_quote(k.field)} {k.dir.upper()} NULLS LAST" for k in body.sort)
     with _connect(request) as con:
         page = query(con, body.sql, order_by=order_by or None, offset=body.offset,
-                     limit=body.limit)
+                     limit=body.limit, filters=body.filters)
     return js_safe(page.to_json())
+
+
+@router.get("/filters/help")
+def filters_help() -> dict:
+    return {"reductions": list(REDUCTIONS), "numeric": list(NUMERIC_OPS),
+            "text": list(TEXT_OPS), "bool": list(BOOL_OPS), "null": list(NULL_OPS)}
+
+
+@router.get("/presets")
+def presets(request: Request) -> list[dict]:
+    return [p.to_json() for p in Presets(data(request).root).all()]
+
+
+@router.post("/presets")
+def save_preset(body: PresetRequest, request: Request) -> dict:
+    store = Presets(data(request).root)
+    if any(p.name == body.name for p in BUILTIN):
+        raise ValueError(f"'{body.name}' is a built-in preset; choose another name")
+    preset = Preset(body.name, body.title.strip() or body.name, body.sql, body.filters,
+                    [k.model_dump() for k in body.sort], body.hidden)
+    try:
+        path = store.save(preset, overwrite=body.overwrite)
+    except FileExistsError as e:
+        return JSONResponse({"error": str(e), "exists": True}, status_code=409)
+    return {"path": str(path), "preset": preset.to_json()}
 
 
 @router.get("/columns")
@@ -254,9 +292,12 @@ def set_marks(body: MarksRequest, request: Request) -> list[dict]:
         raise ValueError("Nothing to save")
     written = []
     if body.values:
-        written += labels.set_marks(body.target, body.values, run=body.run, note=body.note)
+        written += labels.set_marks(body.target, body.values, run=body.run,
+                                    notes={a: n.strip() for a, n in body.notes.items()})
+    elif body.notes:
+        raise ValueError("A note needs a mark of its aspect")
     if body.remove:
-        written += labels.remove_marks(body.target, body.remove, run=body.run, note=body.note)
+        written += labels.remove_marks(body.target, body.remove, run=body.run)
     return [m.to_json() for m in written]
 
 
