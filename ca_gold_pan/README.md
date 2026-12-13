@@ -204,8 +204,9 @@ ca_gold_pan catalog --db catalog.duckdb           # a database file with the vie
 
 - **Views** ([`sql/catalog.sql`](sql/catalog.sql), rendered for the data directory by each
   command, so new scans, units and marks are always seen): `runs` (every row of every scan,
-  columns united by name, plus `trajectory`, and `state_count` and `count_self` from the rule
-  code, e.g. `WHERE state_count = 3`), `scans` (one row per scan: protocol, units
+  columns united by name, plus `trajectory`, and `state_count`, `count_self` and
+  `nochange_share` (share of NoChange entries) from the rule code, e.g.
+  `WHERE state_count = 3`), `scans` (one row per scan: protocol, units
   done / total, runs, status, code versions), `aspects`, `marks_log` (every line), `marks`
   (current marks), `marks_wide` (one row per trajectory, a column per active aspect: mean
   over authors, `<aspect>_note` (notes of all authors, joined by ` | `), `mark_notes`
@@ -217,7 +218,8 @@ ca_gold_pan catalog --db catalog.duckdb           # a database file with the vie
   `series_first`, `series_last`, `von_neumann(xs)` (sum of squared successive differences
   over the sum of squared deviations from the mean: about 2 for noise, near 0 for a smooth
   trend, near 4 for alternating values; note that one drop in 16 bins already gives
-  16/15), `is_frozen(activity)`, `is_noise(state_entropy, spatial_corr_d1)`
+  16/15), `activity_band(x)` (`0`, `<0.01`, `<0.05`, `<0.2`, `>=0.2`), `nochange_share(rule)`,
+  `is_frozen(activity)`, `is_noise(state_entropy, spatial_corr_d1)`
   (first guesses). Your own views and macros go in `$CA_GOLD_PAN_DATA/local.sql`, appended
   to the catalog.
 - **Pages:** `--page`, `--page-size` (0: all); the total row count goes to stderr, or into
@@ -246,7 +248,9 @@ ca_gold_pan ui --port 8800 --no-browser
 ```
 
 - **Pages:** *Scans* (click one to query its runs); *Runs*: any SQL over the catalog's views
-  (presets: unmarked runs in a stable random order, highest `overall`, not frozen / not
+  (presets: a stratified review of unmarked runs (a few per stratum of state count,
+  count_self, recipe, NoChange share and activity band, strata interleaved), unmarked runs
+  in a stable random order, highest `overall`, not frozen / not
   noise, ..., and your own: "Save as preset..." keeps the query, filters, sort and shown
   columns), a filter bar (chips such as `mean(activity) < 0.3`; click one to edit it),
   pages and sorting done by the server (a click on a header orders the whole
