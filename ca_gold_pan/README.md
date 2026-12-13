@@ -228,13 +228,16 @@ ca_gold_pan ui --port 8800 --no-browser
   (presets: unmarked runs in a stable random order, highest `overall`, not frozen / not
   noise, ...), pages and sorting done by the server (a click on a header orders the whole
   result), a column chooser, time series as sparklines; *run view*: the run played in the
-  page (WebGL2, equal to `ca::step` cell for cell; play, steps per frame, go to step, zoom,
+  page (WebGL2, equal to `ca::step` cell for cell; play at an interval in ms (default 40 ms =
+  25 updates/s, 0 = every display frame), steps per update, go to step, zoom,
   pan, another size), the run's metrics and time-series charts with the viewer's step, marks
   (a slider per aspect, a note), "Open in gc_visual", "Check against C++"; *Playground*: any
   rule code from any stored recipe.
 - **Keys:** `?` lists them (they are also in the buttons' tooltips). In the run view: `j` /
   `k` next / previous run of the query result, `Space` play, `0`..`9` set `overall` to
-  0.0..0.9, `Shift+1` to 1.0, `s` save. Unsaved marks are saved when you leave a run.
+  0.0..0.9, `Shift+1` to 1.0, `s` save, `,` / `.` slower / faster. Unsaved marks are saved
+  when you leave a run. Back in the table ("back to the table" or *Runs*), the query keeps
+  its sort, page and horizontal scroll, and the run viewed last is highlighted.
 - **Security:** the server listens on 127.0.0.1 only; each start makes a session token
   (in the URL it opens, then a `SameSite=Strict` cookie), and the `Host` header is checked,
   so other web pages can't use the API. The API is documented at `/docs`.

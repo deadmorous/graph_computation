@@ -36,16 +36,26 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
     api("/api/aspects"), session()]);
   const nav = JSON.parse(sessionStorage.getItem("nav") ?? "null");
   pos = pos === null ? null : +pos;
+  if (nav && pos !== null) {   // the table highlights the last viewed run
+    nav.lastPos = pos;
+    nav.lastRun = runId ?? key;
+    sessionStorage.setItem("nav", JSON.stringify(nav));
+  }
 
   // ---- viewer
   const canvas = el("canvas");
   const viewport = el("div", { class: "viewport" }, canvas);
   const viewer = new Viewer(canvas);
   viewer.load(meta, field);
-  let playing = false, zoom = 1, raf = null, frames = [], lastChartUpdate = 0;
+  let playing = false, zoom = 1, raf = null, frames = [], lastChartUpdate = 0, nextTick = 0;
   const spfInput = el("input", { type: "number", min: 1, max: 100000,
                                  value: localStorage.getItem("stepsPerFrame") ?? 1,
-                                 title: "Steps per animation frame ([ halves, ] doubles)" });
+                                 title: "Steps per update ([ halves, ] doubles)" });
+  // Playback speed as in gc_visual: an interval between updates, in milliseconds (default
+  // 40 ms = 25 updates/s); 0: every display frame (as fast as the display refreshes).
+  const intervalInput = el("input", { type: "number", min: 0, max: 10000, step: 5,
+                                      value: localStorage.getItem("intervalMs") ?? 40,
+                                      title: "Interval between updates in ms; 0: every display frame (, slower, . faster)" });
   const gotoInput = el("input", { type: "number", min: 0, placeholder: "step",
                                   value: row?.steps ?? "" });
   const stats = el("div", { class: "viewer-stats" });
@@ -55,13 +65,19 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
   function updateStats(rates) {
     const z = zoom >= 1 ? `${zoom}×` : `${Math.round(zoom * 100)}%`;
     stats.replaceChildren(`step ${viewer.steps}`,
-      rates ? `   ${rates.sps.toFixed(0)} steps/s   ${rates.fps.toFixed(0)} frames/s` : "",
+      rates ? `   ${rates.sps.toFixed(0)} steps/s   ${rates.fps.toFixed(0)} updates/s` : "",
       `   zoom ${z}   ${meta.width}×${meta.height}   `, hover);
   }
 
   function frame(now) {
     raf = null;
     if (!playing) return;
+    const interval = Math.max(0, +intervalInput.value || 0);
+    if (interval > 0) {
+      if (now < nextTick) { raf = requestAnimationFrame(frame); return; }
+      // Keep the average rate even though display frames are coarser than the interval.
+      nextTick = now - nextTick > interval ? now + interval : nextTick + interval;
+    }
     const n = Math.max(1, +spfInput.value | 0);
     viewer.step(n);
     viewer.draw();
@@ -77,6 +93,7 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
     playing = on;
     playButton.textContent = on ? "Pause" : "Play";
     frames = [];
+    nextTick = 0;
     if (on && raf === null) raf = requestAnimationFrame(frame);
     if (!on) { updateStats(); redrawCharts(); }
   }
@@ -94,6 +111,14 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
     localStorage.setItem("stepsPerFrame", spfInput.value);
   }
   spfInput.onchange = () => setSpf(+spfInput.value || 1);
+  function setInterval_(v) {
+    intervalInput.value = Math.max(0, Math.min(10000, Math.round(v)));
+    localStorage.setItem("intervalMs", intervalInput.value);
+    frames = [];
+  }
+  intervalInput.onchange = () => setInterval_(+intervalInput.value || 0);
+  const slower = () => setInterval_(+intervalInput.value ? +intervalInput.value * 2 : 10);
+  const faster = () => setInterval_(+intervalInput.value >= 10 ? +intervalInput.value / 2 : 0);
 
   // Zoom: the canvas has the field's size; CSS scales it (pixelated).
   function applyZoom(z, keepCenter = true) {
@@ -324,7 +349,8 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
              el("button", { onclick: stepOnce, title: "One step" + keyHint({ key: "n" }) }, "Step"),
              el("button", { onclick: reset, title: "Back to step 0" + keyHint({ key: "r" }) }, "Reset"),
              el("span", { class: "sep" }),
-             el("label", { title: spfInput.title }, "steps/frame "), spfInput,
+             el("label", { title: intervalInput.title }, "interval ms "), intervalInput,
+             el("label", { title: spfInput.title }, "steps/update "), spfInput,
              el("span", { class: "sep" }),
              gotoInput, el("button", { onclick: goTo, title: "Step to this step without drawing" + keyHint({ key: "g" }) }, "Go to step"),
              el("span", { class: "sep" }),
@@ -363,8 +389,10 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
       { key: " ", label: "play / pause", fn: () => setPlaying(!playing) },
       { key: "n", label: "one step", fn: stepOnce },
       { key: "r", label: "reset to step 0", fn: reset },
-      { key: "[", label: "halve steps per frame", fn: () => setSpf(+spfInput.value / 2) },
-      { key: "]", label: "double steps per frame", fn: () => setSpf(+spfInput.value * 2) },
+      { key: ",", label: "slower: double the interval", fn: slower },
+      { key: ".", label: "faster: halve the interval (below 10 ms: every display frame)", fn: faster },
+      { key: "[", label: "halve steps per update", fn: () => setSpf(+spfInput.value / 2) },
+      { key: "]", label: "double steps per update", fn: () => setSpf(+spfInput.value * 2) },
       { key: "g", label: "go to step (edit the step box)", fn: () => { gotoInput.focus(); gotoInput.select(); } },
       { key: "=", label: "zoom in", fn: zoomIn }, { key: "+", display: "+", label: "zoom in", fn: zoomIn },
       { key: "-", label: "zoom out", fn: zoomOut },

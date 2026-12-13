@@ -1372,3 +1372,19 @@ Decisions made while implementing:
 - Time-series charts plot each bin at its last step (pooled bins span the bin; good enough
   for orientation).
 - Fit zoom: integer scales when the field is smaller than the view, any fraction when larger.
+
+**2026-12-12, M5 follow-up (the user's first use):**
+
+- Playback speed: an interval between updates in ms, as in `gc_visual` (default 40 ms = 25
+  updates/s; 0 = every display frame); `,` / `.` double / halve it; "steps/frame" became
+  "steps/update".
+- Columns popup: right-aligned with its button and kept inside the window.
+- Sorting kept the table's horizontal scroll at 0 (Tabulator resets it on new data): the
+  page saves and restores it.
+- Back in the table from a run ("back to the table" or *Runs*): the same query keeps its
+  sort, opens the page of the last viewed run (after j / k too), highlights that run and
+  restores the horizontal scroll.
+- Checked with Playwright: ~25 updates/s at the default interval; popup inside a 1400×900
+  window; scroll unchanged after two sorts; run 104 opened on page 3, j j, back: run at
+  position 106 highlighted and in view, page 3, sort and scroll restored; the *Runs* link
+  the same.

@@ -50,9 +50,14 @@ h2 { font-size: 15px; margin: 0 0 8px; font-weight: 600; }
 .status-line { margin: 4px 0 8px; min-height: 1.3em; }
 #runs-table { border: 1px solid var(--line); }
 .tabulator .tabulator-row { cursor: pointer; }
-.columns-popup { position: absolute; z-index: 10; background: var(--panel);
+.columns-popup { position: fixed; z-index: 10; background: var(--panel);
                  border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px;
-                 max-height: 70vh; overflow: auto; columns: 3; column-gap: 24px; }
+                 max-height: calc(100vh - 140px); max-width: calc(100vw - 16px); overflow: auto;
+                 columns: 3; column-gap: 24px; }
+/* the run viewed last (on coming back from the run view) */
+.tabulator .tabulator-row.last-viewed, .tabulator .tabulator-row.last-viewed .tabulator-cell {
+                 background-color: #5a4a14 !important; color: #fff; }
+.tabulator .tabulator-row.last-viewed { outline: 2px solid #ffcb6b; outline-offset: -2px; }
 .columns-popup label { display: block; white-space: nowrap; }
 canvas.spark { display: block; }
 

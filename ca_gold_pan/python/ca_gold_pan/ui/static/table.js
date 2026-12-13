@@ -111,7 +111,26 @@ export async function renderRuns(root, params) {
       : " · to open runs, the result needs the columns scan and run_index (or trajectory)");
     status.className = "status-line dim";
     const pageSize = +(localStorage.getItem("pageSize") ?? 50);
+    // Coming back from the run view to the same query: its sort, the page of the last viewed
+    // run, that run highlighted and the horizontal scroll position.
+    const back = JSON.parse(sessionStorage.getItem("nav") ?? "null");
+    const restore = back && back.sql === sql ? back : null;
+    const initialSort = (restore?.sort ?? []).filter(s => names.includes(s.field))
+      .map(s => ({ column: "c" + names.indexOf(s.field), dir: s.dir }));
+    const initialPage = restore?.lastPos != null ? Math.floor(restore.lastPos / pageSize) + 1 : 1;
+    const rowId = d => names.includes("scan") && names.includes("run_index")
+      ? `${d["c" + names.indexOf("scan")]}:${d["c" + names.indexOf("run_index")]}`
+      : names.includes("trajectory") ? d["c" + names.indexOf("trajectory")] : null;
+    const lastViewed = restore?.lastRun ?? null;
+    let keepScrollLeft = restore?.scrollLeft ?? 0, firstLoad = true;
+    const holder = () => tableDiv.querySelector(".tabulator-tableholder");
     table = new Tabulator(tableDiv, {
+      initialSort,
+      paginationInitialPage: initialPage,
+      rowFormatter: row => {
+        row.getElement().classList.toggle("last-viewed",
+                                          lastViewed !== null && rowId(row.getData()) === lastViewed);
+      },
       columns: columns.map((c, i) => columnDef(c.name, c.type, i, hidden)),
       layout: "fitData",
       height: "calc(100vh - 230px)",
@@ -124,12 +143,18 @@ export async function renderRuns(root, params) {
       sortMode: "remote",
       ajaxURL: "/api/query",
       ajaxRequestFunc: async (url, config, p) => {
+        // Tabulator resets the horizontal scroll when new data arrives; keep it.
+        if (!firstLoad && holder()) keepScrollLeft = holder().scrollLeft;
         localStorage.setItem("pageSize", p.size);
         const sort = (p.sort ?? []).map(s => ({ field: columns[+s.field.slice(1)].name, dir: s.dir }));
         const offset = (p.page - 1) * p.size;
         const page = await api("/api/query", { sql, sort, offset, limit: p.size });
         status.textContent = status.textContent.replace(/^\d+ rows/, `${page.total} rows`);
-        sessionStorage.setItem("nav", JSON.stringify({ sql, sort, total: page.total }));
+        const old = JSON.parse(sessionStorage.getItem("nav") ?? "null");
+        const same = old && old.sql === sql && JSON.stringify(old.sort) === JSON.stringify(sort);
+        sessionStorage.setItem("nav", JSON.stringify({
+          sql, sort, total: page.total, lastPos: same ? old.lastPos : null,
+          lastRun: old && old.sql === sql ? old.lastRun : null, scrollLeft: keepScrollLeft }));
         return {
           last_page: Math.max(1, Math.ceil(page.total / p.size)), last_row: page.total,
           data: page.rows.map((row, i) => {
@@ -140,8 +165,21 @@ export async function renderRuns(root, params) {
         };
       },
     });
+    table.on("dataProcessed", () => requestAnimationFrame(() => {
+      if (holder()) holder().scrollLeft = keepScrollLeft;
+      if (firstLoad && lastViewed !== null) {
+        const row = table.getRows().find(r => rowId(r.getData()) === lastViewed);
+        if (row) table.scrollToRow(row, "center", false).then(() => {
+          if (holder()) holder().scrollLeft = keepScrollLeft;
+        }).catch(() => {});
+      }
+      firstLoad = false;
+    }));
     table.on("rowClick", (e, row) => {
       const d = row.getData();
+      const nav = JSON.parse(sessionStorage.getItem("nav") ?? "{}");
+      sessionStorage.setItem("nav", JSON.stringify({
+        ...nav, lastPos: d.__pos, lastRun: rowId(d), scrollLeft: holder()?.scrollLeft ?? 0 }));
       const value = name => d["c" + names.indexOf(name)];
       if (names.includes("scan") && names.includes("run_index") && value("scan") !== null)
         location.hash = `#/run/${encodeURIComponent(value("scan"))}/${value("run_index")}?pos=${d.__pos}`;
@@ -166,10 +204,14 @@ export async function renderRuns(root, params) {
         box.addEventListener("change", () => setColumn(c.name, i, box.checked));
         return el("label", { title: c.type }, box, " ", c.name);
       }));
+    // Right-aligned with the button (it sits at the right edge), kept inside the window.
     const r = anchor.getBoundingClientRect();
-    popup.style.left = r.left + "px";
     popup.style.top = r.bottom + 4 + "px";
+    popup.style.visibility = "hidden";
     document.body.append(popup);
+    const width = popup.offsetWidth;
+    popup.style.left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8)) + "px";
+    popup.style.visibility = "";
   }
 
   function setColumn(name, i, visible) {
