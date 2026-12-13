@@ -5,7 +5,10 @@ import io
 import json
 
 import duckdb
+import numpy as np
 import pytest
+
+import _ca_gold_pan as core
 
 from ca_gold_pan import scan as scan_mod
 from ca_gold_pan.catalog import Catalog, query
@@ -55,6 +58,7 @@ def test_empty_data_dir(data_dir):
     # runs has every registered column even without scans.
     names = [r[0] for r in rows(con, "DESCRIBE runs")]
     assert names[:2] == ["scan", "run_index"] and "activity" in names and "trajectory" in names
+    assert names[-2:] == ["state_count", "count_self"]
 
 
 def test_runs_and_scans(data_dir, tmp_path):
@@ -64,6 +68,10 @@ def test_runs_and_scans(data_dir, tmp_path):
     # Union by name: scan b has fewer columns; missing ones are NULL.
     assert rows(con, "SELECT scan, count(*), count(state_entropy) FROM runs GROUP BY scan "
                      "ORDER BY scan") == [("a", 8, 8), ("b", 6, 0)]
+    # state_count and count_self come from the rule code.
+    for rule, n, count_self in rows(con, "SELECT DISTINCT rule, state_count, count_self FROM runs"):
+        assert (n, count_self) == tuple(core.parse_rule_code(rule)[:2])
+    assert rows(con, "SELECT DISTINCT state_count FROM runs ORDER BY 1") == [(2,), (3,)]
     # The trajectory column equals spec.Trajectory.key of each run.
     expected = sorted((i, r.trajectory.key) for i, r in a.spec.runs(0, a.spec.total_slots))
     assert rows(con, "SELECT run_index, trajectory FROM runs WHERE scan = 'a' "
@@ -73,6 +81,20 @@ def test_runs_and_scans(data_dir, tmp_path):
     assert scans["a"] == ("a", a.spec.units, a.spec.units, 8, "finished", a.spec.total_slots)
     assert scans["b"][1:5] == (b.spec.units, 2, 6, "running or crashed")
     assert scans["b"][1] == scan_mod.ScanDir("b").spec.units == 3
+
+
+def test_state_count_and_count_self(data_dir, tmp_path):
+    """Two-digit state counts and rules counting the cell itself (`s`)."""
+    table = [(i * 7) % 12 for i in range(core.required_map_size(12, True))]
+    code = core.rule_code(12, True, np.array(table, dtype=np.uint8))
+    path = tmp_path / "s12.yaml"
+    path.write_text(TINY.format(name="s12", metrics="[activity]")
+                    .replace("  - code: 2n:00-100000\n  - code: 3n:0-21--01200120012\n",
+                             f"  - code: {code}\n  - code: 2n:00-100000\n"))
+    scan_mod.start(path, RecipeStore(), threads=2, show_progress=False)
+    con = Catalog().connect()
+    assert rows(con, "SELECT state_count, count_self, count(*) FROM runs GROUP BY ALL "
+                     "ORDER BY 1") == [(2, False, 4), (12, True, 4)]
 
 
 def test_marks_views(data_dir, tmp_path):

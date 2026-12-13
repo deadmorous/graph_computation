@@ -43,7 +43,8 @@ ASPECT_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 AUTHOR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]*$")
 RUN_ID_RE = re.compile(r"^.+:\d+$")
 # Names the catalog uses next to aspect columns (runs_marked, marks_wide).
-RESERVED_NAMES = {"target", "trajectory", "mark_count", "mark_authors", "mark_time"}
+RESERVED_NAMES = {"target", "trajectory", "state_count", "count_self", "mark_count",
+                  "mark_authors", "mark_time"}
 
 DEFAULT_ASPECTS = """\
 # The aspect vocabulary of marks (see ca_gold_pan/python/ca_gold_pan/labels.py).

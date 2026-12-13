@@ -28,11 +28,15 @@ CREATE OR REPLACE MACRO is_frozen(activity) AS list_max(series_tail(activity, 0.
 CREATE OR REPLACE MACRO is_noise(state_entropy, spatial_corr_d1) AS
     tail_mean(state_entropy, 0.25) > 0.9 AND abs(tail_mean(spatial_corr_d1, 0.25)) < 0.05;
 
--- ---- runs: every row of every scan, plus the trajectory key that marks refer to
+-- ---- runs: every row of every scan, plus the trajectory key that marks refer to and,
+-- from the rule code `<state count><n|s>:...`, the state count and whether the cell itself
+-- counts in its neighbourhood sum (s)
 
 CREATE OR REPLACE VIEW runs AS
 SELECT *,
-       rule || '|' || init_recipe || '|' || width || 'x' || height || '|' || seed AS trajectory
+       rule || '|' || init_recipe || '|' || width || 'x' || height || '|' || seed AS trajectory,
+       CAST(regexp_extract(rule, '^(\d+)[ns]:', 1) AS INTEGER) AS state_count,
+       regexp_extract(rule, '^\d+([ns]):', 1) = 's' AS count_self
 FROM {{runs_source}};
 
 -- ---- scans: one row per scan, from spec.json, log.jsonl and the unit files

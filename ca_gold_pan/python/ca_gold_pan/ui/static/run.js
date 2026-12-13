@@ -9,7 +9,8 @@ import uPlot from "/static/vendor/uplot/uPlot.esm.js";
 // Columns shown in the info panel rather than among the metrics.
 const SPEC_COLUMNS = new Set(["scan", "run_index", "rule", "rule_canonical", "rule_flipped",
   "rule_family", "rule_index", "rule_origin", "init_recipe", "init_name", "seed", "width",
-  "height", "steps", "time_bins", "code_version", "init_hash", "trajectory", "overall",
+  "height", "steps", "time_bins", "code_version", "init_hash", "trajectory", "state_count",
+  "count_self", "overall",
   "moving_structures", "texture", "mark_count", "mark_authors", "mark_time"]);
 
 let sessionInfo = null;

@@ -200,7 +200,8 @@ ca_gold_pan catalog --db catalog.duckdb           # a database file with the vie
 
 - **Views** ([`sql/catalog.sql`](sql/catalog.sql), rendered for the data directory by each
   command, so new scans, units and marks are always seen): `runs` (every row of every scan,
-  columns united by name, plus `trajectory`), `scans` (one row per scan: protocol, units
+  columns united by name, plus `trajectory`, and `state_count` and `count_self` from the rule
+  code, e.g. `WHERE state_count = 3`), `scans` (one row per scan: protocol, units
   done / total, runs, status, code versions), `aspects`, `marks_log` (every line), `marks`
   (current marks), `marks_wide` (one row per trajectory, a column per active aspect: mean
   over authors, `mark_count`, `mark_authors`), `runs_marked` (`runs` with `marks_wide`).
