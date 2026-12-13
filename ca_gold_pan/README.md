@@ -86,7 +86,8 @@ Every record column is registered in `columns.yaml` (append-only, 16-bit ids; ty
 pooled or sampled time bins, producing metric, description); `ca_gold_pan columns --doc` lists
 it. `run` refuses records with unregistered or mismatching columns, and a test checks that the
 registry and the code agree: register a new metric's columns, and give a column whose meaning
-changes a new name.
+changes a new name. What each metric measures, how it is computed and how to read it:
+[doc/metrics.md](doc/metrics.md) (update it with the metrics).
 
 `python/tests/test_golden.py` recomputes 30 fixed runs and compares them with
 `python/tests/golden/records.jsonl` (floats within an absolute tolerance of 1e-9, everything
