@@ -71,7 +71,11 @@ canvas.spark { display: block; }
               gap: 14px; align-items: start; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
          padding: 10px 12px; margin-bottom: 12px; }
-.viewport { position: relative; overflow: auto; background: #000; height: min(72vh, 900px);
+/* The controls above the field, the field taking the rest of the window's height. */
+.viewer-column { display: flex; flex-direction: column; height: calc(100vh - var(--viewer-top, 110px)); }
+.viewer-column > .controls:first-child { margin-top: 0; }
+.viewer-column > .viewer-stats { margin-bottom: 4px; }
+.viewport { position: relative; overflow: auto; background: #000; flex: 1; min-height: 240px;
             border: 1px solid var(--line); cursor: grab; }
 .viewport.dragging { cursor: grabbing; }
 .viewport canvas { image-rendering: pixelated; display: block; margin: auto; }

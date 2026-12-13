@@ -11,7 +11,12 @@ import { renderRun } from "/static/run.js";
 import { TabulatorFull as Tabulator } from "/static/vendor/tabulator/tabulator_esm.min.mjs";
 
 const main = document.getElementById("main");
+// The runs page lives in its own holder and survives visits to runs (it is hidden then);
+// every other page is rendered into `page` and destroyed when left.
+const page = el("div");
+main.append(page);
 let cleanup = null;
+let runsPage = null;     // {show, hide, shows, destroy} of renderRuns
 
 function parseHash() {
   const hash = location.hash.replace(/^#\/?/, "") || "scans";
@@ -20,25 +25,37 @@ function parseHash() {
            params: new URLSearchParams(query ?? "") };
 }
 
-async function route() {
-  if (cleanup) { try { cleanup(); } catch (e) { console.error(e); } cleanup = null; }
+let routing = Promise.resolve();
+function route() { routing = routing.then(routeNow, routeNow); }
+
+async function routeNow() {
+  // A run view saves unsaved marks when left; wait, so that the table shows them.
+  if (cleanup) { try { await cleanup(); } catch (e) { console.error(e); } cleanup = null; }
   setPageKeys([]);
-  main.replaceChildren();
+  page.replaceChildren();
   const { parts, params } = parseHash();
   for (const a of document.querySelectorAll("header nav a"))
     a.classList.toggle("active", a.dataset.nav === parts[0] ||
                        (a.dataset.nav === "runs" && ["run", "view"].includes(parts[0])));
   try {
-    if (parts[0] === "scans") cleanup = await renderScans(main);
-    else if (parts[0] === "runs") cleanup = await renderRuns(main, params);
+    if (parts[0] === "runs") {
+      if (runsPage && runsPage.shows(params)) return runsPage.show();
+      if (runsPage) { runsPage.destroy(); runsPage = null; }
+      const holder = el("div");
+      main.prepend(holder);
+      runsPage = await renderRuns(holder, params);
+      return;
+    }
+    runsPage?.hide();
+    if (parts[0] === "scans") cleanup = await renderScans(page);
     else if (parts[0] === "run" && parts.length === 3)
-      cleanup = await renderRun(main, { scan: parts[1], index: +parts[2], pos: params.get("pos") });
+      cleanup = await renderRun(page, { scan: parts[1], index: +parts[2], pos: params.get("pos") });
     else if (parts[0] === "view")
-      cleanup = await renderRun(main, { key: params.get("key"), pos: params.get("pos") });
-    else if (parts[0] === "play") cleanup = renderPlayground(main);
-    else main.append(el("p", {}, "Unknown page. ", el("a", { href: "#/scans" }, "Scans")));
+      cleanup = await renderRun(page, { key: params.get("key"), pos: params.get("pos") });
+    else if (parts[0] === "play") cleanup = renderPlayground(page);
+    else page.append(el("p", {}, "Unknown page. ", el("a", { href: "#/scans" }, "Scans")));
   } catch (e) {
-    main.append(el("p", { class: "bad" }, e.message));
+    page.append(el("p", { class: "bad" }, e.message));
   }
 }
 

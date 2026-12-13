@@ -206,6 +206,20 @@ def json_value(value):
     return value
 
 
+def _tiebreak(rel: duckdb.DuckDBPyRelation) -> str:
+    """Extra ORDER BY keys making an order total, so that pages and the run view's j / k
+    agree however DuckDB sorts rows that tie on the user's keys (its sort is not stable):
+    the run key (scan, run_index) if the result has it, otherwise every scalar column."""
+    names = list(rel.columns)
+    if "scan" in names and "run_index" in names:
+        keys = ["scan", "run_index"]
+    else:
+        keys = [n for n, t in zip(names, rel.types)
+                if not str(t).endswith("]") and not str(t).startswith(("STRUCT", "MAP", "UNION"))]
+    quoted = ['"' + k.replace('"', '""') + '"' for k in keys]
+    return ", ".join(f"{q} ASC NULLS LAST" for q in quoted) or "1"
+
+
 def query(con: duckdb.DuckDBPyConnection, sql: str, params: list | dict | None = None,
           order_by: str | None = None, offset: int = 0,
           limit: int | None = DEFAULT_PAGE_SIZE, filters: list | None = None) -> Page:
@@ -222,7 +236,7 @@ def query(con: duckdb.DuckDBPyConnection, sql: str, params: list | dict | None =
         if rel is None:
             return Page([], [], [], 0, 0, limit)
         if order_by:
-            rel = rel.order(order_by)
+            rel = rel.order(f"{order_by}, {_tiebreak(rel)}")
         total = rel.count("*").fetchall()[0][0]
         page = rel.limit(limit, offset) if limit is not None else rel.limit(2**62, offset)
         rows = page.fetchall()

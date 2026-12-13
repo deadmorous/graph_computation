@@ -180,6 +180,12 @@ def test_query_pages(data_dir, tmp_path):
                     "TIMESTAMPTZ '2026-12-12 10:00:00+00' AS t").to_json()
     assert js["columns"][0] == {"name": "a", "type": "DOUBLE"}
     assert js["rows"][0][:2] == [None, [1.5, None]] and js["rows"][0][2].startswith("2026")
+    # Ties on the sort keys are broken by (scan, run_index), or by all scalar columns.
+    tied = query(con, "SELECT scan, run_index, 0 AS k FROM runs", order_by='"k" DESC', limit=None)
+    assert [r[1] for r in tied.rows] == list(range(8))
+    tied = query(con, "SELECT run_index % 2 AS a, -run_index AS b, [run_index] AS l FROM runs",
+                 order_by='"a"', limit=None)
+    assert [r[1] for r in tied.rows] == [-6, -4, -2, 0, -7, -5, -3, -1]
     with pytest.raises(ValueError, match="nowhere"):
         query(con, "SELECT * FROM nowhere")
     with pytest.raises(ValueError):

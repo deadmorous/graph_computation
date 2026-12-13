@@ -5,7 +5,7 @@
 import { Viewer, base64 } from "/static/viewer.js";
 import { api, apiBytes, el, formatValue, keyHint, setPageKeys, toast } from "/static/util.js";
 import uPlot from "/static/vendor/uplot/uPlot.esm.js";
-import { runsHash } from "/static/table.js";
+import { runsHash, rowTarget } from "/static/table.js";
 
 // Columns shown in the info panel rather than among the metrics.
 const SPEC_COLUMNS = new Set(["scan", "run_index", "rule", "rule_canonical", "rule_flipped",
@@ -263,6 +263,8 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
       await api("/api/marks", { target: key, values: set, notes: setNotes, remove, run: runId ?? "" });
       marks = await api(`/api/marks?target=${encodeURIComponent(key)}`);
       loadSaved();
+      const navNow = JSON.parse(sessionStorage.getItem("nav") ?? "null");
+      if (navNow) sessionStorage.setItem("nav", JSON.stringify({ ...navNow, marksChanged: true }));
       for (const a of active) { values[a.name] = saved[a.name]?.value ?? null; notes[a.name] = saved[a.name]?.note ?? ""; }
       renderMarks();
       if (!quiet) toast("Marks saved");
@@ -282,12 +284,9 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
       const page = await api("/api/query", { sql: nav.sql, filters: nav.filters ?? [], sort: nav.sort,
                                              offset: next, limit: 1 });
       const names = page.columns.map(c => c.name), r = page.rows[0];
-      const v = n => r[names.indexOf(n)];
-      if (names.includes("scan") && names.includes("run_index") && v("scan") !== null)
-        location.hash = `#/run/${encodeURIComponent(v("scan"))}/${v("run_index")}?pos=${next}`;
-      else if (names.includes("trajectory"))
-        location.hash = `#/view?key=${encodeURIComponent(v("trajectory"))}&pos=${next}`;
-      else toast("The result has no scan / run_index (or trajectory) columns", true);
+      const t = rowTarget(names, n => r[names.indexOf(n)], next);
+      if (t) location.hash = t.hash;
+      else { leaving = false; toast("Nothing to open in that row of the result", true); }
     } catch (e) { leaving = false; toast(e.message, true); }
   }
   let leaving = false;
@@ -346,6 +345,12 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
     : el("div", { class: "panel dim" }, "No metrics: this trajectory is not a written run of a scan.");
 
   // ---- layout
+  let viewerColumn = null;
+  // The viewer column reaches down to the window's bottom (CSS: 100vh - --viewer-top).
+  function placeColumn() {
+    const top = viewerColumn.getBoundingClientRect().top + window.scrollY;
+    viewerColumn.style.setProperty("--viewer-top", `${Math.round(top) + 12}px`);
+  }
   const posText = pos !== null && total !== null ? `${pos + 1} / ${total}` : "";
   const title = runId ? `Run ${runId}` : "Trajectory";
   root.append(
@@ -357,8 +362,7 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
        nav ? el("a", { href: runsHash(nav.sql, nav.filters ?? []) }, "back to the table") : null,
        el("span", { class: "dim mono" }, `${meta.rule}  ${meta.init_name ?? ""}  ${meta.width}×${meta.height}  seed ${meta.seed}`)),
     el("div", { class: "run-layout" },
-       el("div", {},
-          viewport,
+       viewerColumn = el("div", { class: "viewer-column" },
           el("div", { class: "controls" },
              playButton,
              el("button", { onclick: stepOnce, title: "One step" + keyHint({ key: "n" }) }, "Step"),
@@ -378,7 +382,8 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
              el("button", { onclick: showAtSize, title: "The same rule, recipe and seed at another size (another trajectory)" }, "Show at size"),
              el("span", { class: "sep" }),
              el("button", { onclick: openGcVisual, title: "Open in gc_visual" + keyHint({ key: "o" }) }, "Open in gc_visual"),
-             el("button", { onclick: cppCheck, title: "Compare the current field with C++ (ca::step)" + keyHint({ key: "c" }) }, "Check against C++"))),
+             el("button", { onclick: cppCheck, title: "Compare the current field with C++ (ca::step)" + keyHint({ key: "c" }) }, "Check against C++")),
+          viewport),
        el("div", {},
           el("div", { class: "panel" },
              el("h2", {}, "Marks ", el("span", { class: "dim", style: "font-weight: normal" }, `(${me.author})`)),
@@ -394,6 +399,8 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
           metricsPanel)));
   playButton.onclick = () => setPlaying(!playing);
   renderMarks();
+  placeColumn();
+  window.addEventListener("resize", placeColumn);
   fit();
   updateStats();
 
@@ -432,7 +439,9 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
     setPlaying(false);
     if (raf !== null) cancelAnimationFrame(raf);
     window.removeEventListener("mouseup", onMouseUp);
+    window.removeEventListener("resize", placeColumn);
     for (const c of charts) c.destroy();
-    if (!leaving && isDirty()) saveMarks(true);   // leaving by a link or the address bar
+    // leaving by a link or the address bar: the router waits for the save
+    if (!leaving && isDirty()) return saveMarks(true);
   };
 }

@@ -64,17 +64,41 @@ export function runsHash(sql, filters = []) {
 
 const sameList = (a, b) => JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
 
+// What a result row opens, from its columns (`value(name)`, `names` the column names):
+// a scan's run (scan + run_index, or run = 'SCAN:INDEX' as in the marks views), else a
+// trajectory (trajectory, or target as in the marks views). Gives {id, hash} or null; `id`
+// identifies the row for the last viewed highlight, `hash` the run view at position `pos`.
+export function rowTarget(names, value, pos) {
+  const has = n => names.includes(n) && value(n) !== null && value(n) !== "";
+  const run = (scan, index) => ({ id: `${scan}:${index}`,
+    hash: `#/run/${encodeURIComponent(scan)}/${index}?pos=${pos}` });
+  const view = key => ({ id: key, hash: `#/view?key=${encodeURIComponent(key)}&pos=${pos}` });
+  if (has("scan") && has("run_index")) return run(value("scan"), value("run_index"));
+  const m = has("run") && typeof value("run") === "string" && value("run").match(/^(.+):(\d+)$/);
+  if (m) return run(m[1], m[2]);
+  if (has("trajectory")) return view(value("trajectory"));
+  if (has("target")) return view(value("target"));
+  return null;
+}
+const OPEN_COLUMNS = "scan and run_index, run (SCAN:INDEX), trajectory or target";
+
+// The page stays alive while runs are viewed (app.js hides it): coming back shows the same
+// table at once, with the last viewed run highlighted. Returns {show, hide, destroy, shows}.
 export async function renderRuns(root, params) {
-  const lastScan = localStorage.getItem("lastScan") ?? "";
+  const lastScan = () => localStorage.getItem("lastScan") ?? "";
   const fromUrl = params.has("sql");
   const initial = params.get("sql") ?? localStorage.getItem("lastSql") ??
-    (lastScan ? `SELECT * FROM runs_marked WHERE scan = ${sqlString(lastScan)}` : "SELECT * FROM runs_marked");
+    (lastScan() ? `SELECT * FROM runs_marked WHERE scan = ${sqlString(lastScan())}` : "SELECT * FROM runs_marked");
   let filters = fromUrl ? params.getAll("f") : JSON.parse(localStorage.getItem("lastFilters") ?? "[]");
   const box = el("textarea", { spellcheck: "false", title: "SQL over the catalog's views (Ctrl+Enter queries)" }, initial);
   const status = el("div", { class: "status-line dim" });
   const tableDiv = el("div", { id: "runs-table" });
   const presetSelect = el("select", { title: "Built-in presets and yours ($CA_GOLD_PAN_DATA/queries)" });
   let table = null, columns = [], popup = null, presetList = [];
+  let current = { sql: null, filters: [] };       // the query shown
+  let lastViewed = null, scrollToLast = false;    // the last viewed run's row id
+  let rowId = () => null, saved = { top: 0, left: 0 };
+  const holder = () => tableDiv.querySelector(".tabulator-tableholder");
   const runKey = { key: "Enter", display: "Ctrl+Enter", label: "run the query (in the SQL box)",
                    docOnly: true };
 
@@ -134,6 +158,7 @@ export async function renderRuns(root, params) {
     }
     localStorage.setItem("lastSql", sql);
     localStorage.setItem("lastFilters", JSON.stringify(filters));
+    current = { sql, filters: [...filters] };
     history.replaceState(null, "", runsHash(sql, filters));
     if (table) { table.destroy(); table = null; }
     columns = probe.columns;
@@ -144,9 +169,9 @@ export async function renderRuns(root, params) {
     }
     const hidden = hiddenColumns();
     suggest(columns, (await filtersHelp).reductions);
-    const canOpen = (names.includes("scan") && names.includes("run_index")) || names.includes("trajectory");
+    const canOpen = ["run_index", "run", "trajectory", "target"].some(n => names.includes(n));
     status.textContent = `${probe.total} rows` + (canOpen ? " · click a row to open the run"
-      : " · to open runs, the result needs the columns scan and run_index (or trajectory)");
+      : ` · to open runs, the result needs the columns ${OPEN_COLUMNS}`);
     status.className = "status-line dim";
     const pageSize = +(localStorage.getItem("pageSize") ?? 50);
     // Coming back from the run view to the same query: its sort, the page of the last viewed
@@ -156,12 +181,11 @@ export async function renderRuns(root, params) {
     const initialSort = (opts.sort ?? restore?.sort ?? []).filter(s => names.includes(s.field))
       .map(s => ({ column: "c" + names.indexOf(s.field), dir: s.dir }));
     const initialPage = restore?.lastPos != null ? Math.floor(restore.lastPos / pageSize) + 1 : 1;
-    const rowId = d => names.includes("scan") && names.includes("run_index")
-      ? `${d["c" + names.indexOf("scan")]}:${d["c" + names.indexOf("run_index")]}`
-      : names.includes("trajectory") ? d["c" + names.indexOf("trajectory")] : null;
-    const lastViewed = restore?.lastRun ?? null;
+    const target = d => rowTarget(names, n => d["c" + names.indexOf(n)], d.__pos);
+    rowId = d => target(d)?.id ?? null;
+    lastViewed = restore?.lastRun ?? null;
+    scrollToLast = lastViewed !== null;
     let keepScrollLeft = restore?.scrollLeft ?? 0, firstLoad = true;
-    const holder = () => tableDiv.querySelector(".tabulator-tableholder");
     table = new Tabulator(tableDiv, {
       initialSort,
       paginationInitialPage: initialPage,
@@ -206,25 +230,20 @@ export async function renderRuns(root, params) {
     });
     table.on("dataProcessed", () => requestAnimationFrame(() => {
       if (holder()) holder().scrollLeft = keepScrollLeft;
-      if (firstLoad && lastViewed !== null) {
-        const row = table.getRows().find(r => rowId(r.getData()) === lastViewed);
-        if (row) table.scrollToRow(row, "center", false).then(() => {
-          if (holder()) holder().scrollLeft = keepScrollLeft;
-        }).catch(() => {});
-      }
+      if (scrollToLast) scrollToLastViewed(keepScrollLeft);
+      scrollToLast = false;
       firstLoad = false;
     }));
+    // show() moves to another page: keep the horizontal scroll of the shown table
+    table.keepScrollLeft = v => { keepScrollLeft = v; };
     table.on("rowClick", (e, row) => {
       const d = row.getData();
       const nav = JSON.parse(sessionStorage.getItem("nav") ?? "{}");
       sessionStorage.setItem("nav", JSON.stringify({
         ...nav, lastPos: d.__pos, lastRun: rowId(d), scrollLeft: holder()?.scrollLeft ?? 0 }));
-      const value = name => d["c" + names.indexOf(name)];
-      if (names.includes("scan") && names.includes("run_index") && value("scan") !== null)
-        location.hash = `#/run/${encodeURIComponent(value("scan"))}/${value("run_index")}?pos=${d.__pos}`;
-      else if (names.includes("trajectory"))
-        location.hash = `#/view?key=${encodeURIComponent(value("trajectory"))}&pos=${d.__pos}`;
-      else toast("This result has no scan / run_index (or trajectory) columns: nothing to open", true);
+      const t = target(d);
+      if (t) location.hash = t.hash;
+      else toast(`Nothing to open: the row needs the columns ${OPEN_COLUMNS}`, true);
     });
     table.on("dataLoadError", e => toast(e.message ?? String(e), true));
     return true;
@@ -243,8 +262,8 @@ export async function renderRuns(root, params) {
   function applyPreset(name) {
     const p = presetList.find(x => x.name === name);
     if (!p) return;
-    if (p.uses_scan && !lastScan) return toast("Open a scan first (the preset uses $scan)", true);
-    box.value = p.sql.replace(/\$scan\b/g, sqlString(lastScan)).trim();
+    if (p.uses_scan && !lastScan()) return toast("Open a scan first (the preset uses $scan)", true);
+    box.value = p.sql.replace(/\$scan\b/g, sqlString(lastScan())).trim();
     filters = [...p.filters];
     renderChips();
     run({ sort: p.sort, hidden: p.hidden ?? undefined });
@@ -271,7 +290,7 @@ export async function renderRuns(root, params) {
     if (closePopup() === "save") return;
     if (!table) return toast("Run a query first", true);
     const sql = box.value.trim().replace(/;\s*$/, "");
-    const scanLiteral = lastScan ? sqlString(lastScan) : null;
+    const scanLiteral = lastScan() ? sqlString(lastScan()) : null;
     const name = el("input", { type: "text", placeholder: "name: a-z 0-9 _ -", pattern: "[a-z0-9][a-z0-9_-]*" });
     const title = el("input", { type: "text", placeholder: "title (shown in the list)" });
     const useScan = el("input", { type: "checkbox", checked: true });
@@ -364,13 +383,61 @@ export async function renderRuns(root, params) {
        "macros: tail_mean, head_mean, series_trend, series_min/max/mean/std/first/last, von_neumann, " +
        "is_frozen, is_noise (`ca_gold_pan catalog` prints their SQL). Click a header to sort the whole result."));
 
-  setPageKeys([{ title: "Runs table", keys: [
+  const pageKeys = () => setPageKeys([{ title: "Runs table", keys: [
     { key: "/", label: "edit the SQL query", fn: () => box.focus() },
     runKey,
     { key: "f", label: "add a filter", fn: () => filterInput.focus() },
     { key: "c", label: "choose columns", fn: () => toggleColumnsPopup(columnsButton) },
   ] }]);
+
+  // The last viewed run's row: highlighted, and scrolled into view if it is not.
+  function scrollToLastViewed(scrollLeft) {
+    for (const r of table.getRows()) r.reformat();
+    const row = table.getRows().find(r => rowId(r.getData()) === lastViewed);
+    const h = holder();
+    if (!row || !h) return;
+    const top = row.getElement().offsetTop, bottom = top + row.getElement().offsetHeight;
+    if (top >= h.scrollTop && bottom <= h.scrollTop + h.clientHeight) return;
+    table.scrollToRow(row, "center", false).then(() => { h.scrollLeft = scrollLeft; }).catch(() => {});
+  }
+
+  // Back from the run view: the table as it was, moved to the page of the last viewed run
+  // (j / k may have left the page) and reloaded if marks were saved meanwhile.
+  function show() {
+    root.hidden = false;
+    pageKeys();
+    if (!table) return;
+    // no table.redraw(): rows kept their layout while hidden
+    const h = holder();
+    if (h) { h.scrollTop = saved.top; h.scrollLeft = saved.left; }
+    const nav = JSON.parse(sessionStorage.getItem("nav") ?? "null");
+    if (!nav || nav.sql !== current.sql || !sameList(nav.filters, current.filters)) return;
+    const changed = nav.marksChanged;
+    if (changed) sessionStorage.setItem("nav", JSON.stringify({ ...nav, marksChanged: false }));
+    lastViewed = nav.lastRun ?? null;
+    const page = nav.lastPos != null ? Math.floor(nav.lastPos / table.getPageSize()) + 1 : table.getPage();
+    if (changed || page !== table.getPage()) {
+      scrollToLast = lastViewed !== null;
+      table.keepScrollLeft(saved.left);
+      table.setPage(page);
+    } else if (lastViewed !== null) scrollToLastViewed(saved.left);
+  }
+
+  function hide() {
+    const h = holder();
+    if (h) saved = { top: h.scrollTop, left: h.scrollLeft };
+    closePopup();
+    root.hidden = true;
+  }
+
+  // Whether a #/runs address shows this page's query (no query given: whatever is shown).
+  function shows(params) {
+    return !params.has("sql") ||
+      (params.get("sql").trim().replace(/;\s*$/, "") === current.sql && sameList(params.getAll("f"), current.filters));
+  }
+
+  pageKeys();
   renderChips();
   await Promise.all([run(), loadPresets()]);
-  return () => { if (table) table.destroy(); if (popup) popup.remove(); };
+  return { show, hide, shows, destroy: () => { if (table) table.destroy(); if (popup) popup.remove(); root.remove(); } };
 }

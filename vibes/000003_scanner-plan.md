@@ -1518,3 +1518,22 @@ Decisions made while implementing:
 - Strata of the review preset per scan (recipe x no-change fifth x activity band): 195 /
   213 / 165 / 167 / 135 / 135 / 116 / 119. `sql --preset review --scan corpus1-3n` takes
   2.3 s over 324k runs.
+
+**2026-12-13, M6 usability (from reviewing the corpus):**
+
+- `ca_gold_pan/doc/metrics.md`: every metric, its definition, columns, reading and typical
+  values on corpus1-3n.
+- Rows open from the `run` (`SCAN:INDEX`) or `target` columns too, so the *Marks* preset
+  opens runs (it never could: `marks` has neither `run_index` nor `trajectory`).
+- Sorting is total: `catalog.query` appends `scan, run_index` (or all scalar columns) to the
+  ORDER BY. DuckDB's sort is not stable, so ties came back in another order on the next
+  request, and pages and `j` / `k` disagreed.
+- The table page stays alive, hidden, while runs are viewed; back shows it without a query
+  (under 400 ms headless, versus a full query before), on the last viewed run's page,
+  fetching that page again only if `j` / `k` left it or marks were saved. The router waits
+  for a leaving run view to save its marks.
+- Run view: controls above the field, the field filling the window's height.
+- Playwright over a copy of the data (example-rules): ties sorted by run_index and the same
+  page twice; controls above the field; row 48, `j` x3 with a mark, back: page 2, run 51
+  highlighted and in view, one page fetched; back from page 1: no query; Marks preset opens
+  a run and `j` walks it; the browser's Back returns to the table; no page errors.

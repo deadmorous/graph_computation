@@ -255,8 +255,11 @@ ca_gold_pan ui --port 8800 --no-browser
   noise, ..., and your own: "Save as preset..." keeps the query, filters, sort and shown
   columns), a filter bar (chips such as `mean(activity) < 0.3`; click one to edit it),
   pages and sorting done by the server (a click on a header orders the whole
-  result), a column chooser, time series as sparklines; *run view*: the run played in the
-  page (WebGL2, equal to `ca::step` cell for cell; play at an interval in ms (default 40 ms =
+  result; ties are broken by `scan, run_index`, or by all scalar columns, so the order is
+  the same on every request), a column chooser; a row opens its run if the result has
+  `scan` and `run_index`, `run` (`SCAN:INDEX`, as in the marks views), `trajectory` or
+  `target`; time series as sparklines; *run view*: the controls above the field, the field
+  filling the window's height, the run played in the page (WebGL2, equal to `ca::step` cell for cell; play at an interval in ms (default 40 ms =
   25 updates/s, 0 = every display frame), steps per update, go to step, zoom,
   pan, another size), the run's metrics and time-series charts with the viewer's step, marks
   (per aspect a slider, a note and ↺ revert; changed aspects are tinted, Save writes
@@ -266,7 +269,10 @@ ca_gold_pan ui --port 8800 --no-browser
   `k` next / previous run of the query result, `Space` play, `0`..`9` set `overall` to
   0.0..0.9, `Shift+1` to 1.0, `s` save, `,` / `.` slower / faster; in the table `f` adds a filter. Unsaved marks are saved
   when you leave a run. `j` / `k` walk the filtered result. Back in the table ("back to the
-  table" or *Runs*), the query keeps its filters, sort, page and horizontal scroll, and the run viewed last is highlighted.
+  table", *Runs* or the browser's Back), the table is shown as it was without querying
+  again (it stays in the page, hidden, while runs are viewed; playback stops when a run is
+  left), moved to the page of the run viewed last, which is highlighted; the page is
+  fetched again only if `j` / `k` left it or marks were saved.
 - **Security:** the server listens on 127.0.0.1 only; each start makes a session token
   (in the URL it opens, then a `SameSite=Strict` cookie), and the `Host` header is checked,
   so other web pages can't use the API. The API is documented at `/docs`.
