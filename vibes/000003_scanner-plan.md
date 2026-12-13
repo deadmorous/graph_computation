@@ -1186,7 +1186,7 @@ From the first use of the M5 UI.
 
 ## M6 in detail: the first corpus (2026-12-13)
 
-Status: confirmed 2026-12-13 (decisions below), being implemented.
+Status: scans run (2026-12-13), see Progress; review (marking) by the user next.
 
 ### Facts
 
@@ -1493,3 +1493,28 @@ Decisions made while implementing:
   bad filter, the preset file, per-aspect notes in marks.csv, dirty / revert / save,
   notes loaded after j / k, filters kept by the back link and the run position "1 / 332",
   a filter on `overall_note`, the preset restoring filters and sort.
+
+**2026-12-13, M6 scans (the first corpus):**
+
+- `corpus1-{2n,2s,3n,3s,4n,4s,5n,5s}` run with code `d05392da9277` into the real data
+  directory, sequentially, 12:55-14:50 (1 h 55 min, 370-480 runs/s, below the ~600 runs/s
+  of the pilot; cause not investigated).
+  All finished, every unit written.
+
+  | scan | runs | units | size |
+  |---|---|---|---|
+  | 2n | 266814 | 9 | 161 MB |
+  | 2s | 800442 | 25 | 478 MB |
+  | 3n / 3s | 324000 each | 5 | 355 / 367 MB |
+  | 4n / 4s | 297000 each | 5 | 348 / 351 MB |
+  | 5n / 5s | 270000 each | 5 | 358 / 358 MB |
+
+  2.85 M runs, 2.8 GB. The 3-5 state scans came out at ~0.36 GB each, under the 0.5 GB
+  aimed at (the pilot's bytes per run overestimated); 2.1 GB for 3-5 states rather than 3.
+  Topping up is cheap: a second scan per state count over the next index range.
+- Share of runs by tail activity (`tail_mean(activity, 0.25)`): zero 41 / 38 / 18 / 17 /
+  9 / 8 / 5 / 5 %, at least 0.2: 30 / 38 / 66 / 70 / 86 / 88 / 94 / 94 % (2n ... 5s). More
+  states, hotter and less often dead, as the pilot showed.
+- Strata of the review preset per scan (recipe x no-change fifth x activity band): 195 /
+  213 / 165 / 167 / 135 / 135 / 116 / 119. `sql --preset review --scan corpus1-3n` takes
+  2.3 s over 324k runs.
