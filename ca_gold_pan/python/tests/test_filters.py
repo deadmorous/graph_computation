@@ -107,5 +107,9 @@ def test_sql_preset_command(data_dir, tmp_path, capsys):
     assert capsys.readouterr().out.splitlines()[1] == "8"
     assert main(["sql", "--preset", "threes"]) != 0
     assert "needs a scan" in capsys.readouterr().err
+    # The stratified review preset: every stratum's first run before any second one.
+    assert main(["sql", "--preset", "review", "--scan", "tiny", "--json", "--page-size", "0"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["total"] == 8
     assert main(["presets"]) == 0
     assert "threes" in capsys.readouterr().out

@@ -1184,6 +1184,52 @@ From the first use of the M5 UI.
    applied too).
 6. Sort arrows in column headers: a vivid blue when the column is sorted.
 
+## M6 in detail: the first corpus (2026-12-13)
+
+Status: confirmed 2026-12-13 (decisions below), being implemented.
+
+### Facts
+
+- Exhaustive enumeration is possible for 2 states only: 3n has 4¹⁷ ≈ 1.7·10¹⁰ tables
+  (~8.6·10⁹ canonical: ~170 days of CPU and ~5 TB for one run per rule); 4n, 5n are far
+  beyond. The user: 3+ states exhaustively is off the table.
+- Pilot (vibe 000004): `sum9-uniform` rules are mostly high-activity (72 / 92 / 98 % of
+  3n / 4n / 5n runs from fill-uniform), and the share of NoChange entries drives activity.
+  The user: don't steer generation by it yet (NoChange was ad hoc; the share is not
+  Langton's λ; fillers are noisy from random fields and interesting from a pixel).
+- Speed ~600 runs/s (64², 1000 steps, all metrics). Parquet bytes per run: ~560 for the 2n
+  enumeration, ~1.5–1.8 K for random 3n–5n rules (their values compress worse).
+
+### Scope
+
+1. **Scans** (descriptions `ca_gold_pan/scans/corpus1-*.yaml`), all 64², 1000 steps, 16
+   time bins, all metrics, `flip_sym: cover`, recipes fill-uniform, fill-sparse, pixel-1,
+   patch-5, disk-16 and their flips (9 recipes):
+   - `corpus1-2n`, `corpus1-2s`: every rule (`enum`), seeds 1..3.
+   - `corpus1-3n`, `-3s`, `-4n`, `-4s`, `-5n`, `-5s`: `sum9-uniform/v1` samples, one seed,
+     about 0.5 GB each (1 GB per state count, split between n and s): 36k, 33k, 30k rules
+     for 3, 4, 5 states.
+   - The example-rules scan stays as the hand-picked reference.
+2. **Columns**: `nochange_share` in `runs` (the share of NoChange entries of the rule
+   code), a definition like `state_count`, so it can be filtered and sorted; reserved as an
+   aspect name. Macro `activity_band(x)`: `0`, `<0.01`, `<0.05`, `<0.2`, `>=0.2`.
+3. **Stratified review**: built-in preset "Review: stratified (unmarked)": unmarked runs,
+   strata (state count, count_self, recipe, NoChange share in fifths, activity band of the
+   last quarter), a stable random order inside a stratum; rank 1 of every stratum first,
+   then rank 2, ... So the first few hundred runs cover the strata, not the common chaos.
+4. **Then**: the user marks; analysis of marks against metrics is detailed once there are
+   marks (which metrics separate marks per aspect, tuning `is_frozen` / `is_noise`, first
+   grades).
+
+Parked: other rule families (vibe 000004), lifetime vs field size (backlog 000004),
+deterministic initial states and repeated seeds (backlog 000005).
+
+### Decisions (2026-12-13)
+
+(a) 2n and 2s enumerated. (b) 3+ states sampled only. (c, e) Generation unbiased
+(`sum9-uniform`), review stratified; other families a research track after M6. (d) about
+1 GB per state count for 3, 4, 5. (f) split between n and s. (g) recipes as above.
+
 ## Progress
 
 **2026-12-09, M1 implemented** (commits `8fdd72f` .. this one):

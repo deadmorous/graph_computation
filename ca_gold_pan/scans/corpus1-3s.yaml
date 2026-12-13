@@ -1,0 +1,14 @@
+# M6, the first corpus (vibes/000003_scanner-plan.md, "M6 in detail"): 36k random 3s rules
+# (sum9-uniform/v1, unbiased; canonical forms), 9 recipes, one seed; about 0.5 GB.
+name: corpus1-3s
+description: 36k random 3s rules, canonical, 5 recipes + flips, 64x64, one seed.
+rules:
+  - uniform: 3s:0..35999
+flip_sym: cover
+inits: [fill-uniform, fill-sparse, pixel-1, patch-5, disk-16]
+sizes: [64]
+seeds: 1
+protocol:
+  steps: 1000
+  time_bins: 16
+  metrics: all

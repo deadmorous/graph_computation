@@ -58,7 +58,7 @@ def test_empty_data_dir(data_dir):
     # runs has every registered column even without scans.
     names = [r[0] for r in rows(con, "DESCRIBE runs")]
     assert names[:2] == ["scan", "run_index"] and "activity" in names and "trajectory" in names
-    assert names[-2:] == ["state_count", "count_self"]
+    assert names[-3:] == ["state_count", "count_self", "nochange_share"]
 
 
 def test_runs_and_scans(data_dir, tmp_path):
@@ -72,6 +72,13 @@ def test_runs_and_scans(data_dir, tmp_path):
     for rule, n, count_self in rows(con, "SELECT DISTINCT rule, state_count, count_self FROM runs"):
         assert (n, count_self) == tuple(core.parse_rule_code(rule)[:2])
     assert rows(con, "SELECT DISTINCT state_count FROM runs ORDER BY 1") == [(2,), (3,)]
+    # nochange_share: the share of '-' entries of the table.
+    for rule, share in rows(con, "SELECT DISTINCT rule, nochange_share FROM runs"):
+        table = rule.split(":")[1]
+        assert share == pytest.approx(table.count("-") / len(table))
+    assert rows(con, "SELECT list_transform([NULL, 0, 0.005, 0.03, 0.1, 0.5], "
+                     "lambda x: activity_band(x))") == [([None, "0", "<0.01", "<0.05", "<0.2",
+                                                         ">=0.2"],)]
     # The trajectory column equals spec.Trajectory.key of each run.
     expected = sorted((i, r.trajectory.key) for i, r in a.spec.runs(0, a.spec.total_slots))
     assert rows(con, "SELECT run_index, trajectory FROM runs WHERE scan = 'a' "

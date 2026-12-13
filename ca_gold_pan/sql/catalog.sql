@@ -34,6 +34,14 @@ CREATE OR REPLACE MACRO series_last(xs) AS xs[len(xs)];
 CREATE OR REPLACE MACRO von_neumann(xs) AS
     list_sum(list_transform(list_slice(xs, 2, len(xs)), lambda v, i: (v - xs[i]) ^ 2))
     / nullif(list_sum(list_transform(xs, lambda v: (v - list_avg(xs)) ^ 2)), 0);
+-- The share of NoChange entries (`-`) in a rule code's table (vibe 000004).
+CREATE OR REPLACE MACRO nochange_share(rule) AS
+    (length(split_part(rule, ':', 2)) - length(replace(split_part(rule, ':', 2), '-', '')))
+    / length(split_part(rule, ':', 2));
+-- Bands of activity (e.g. of tail_mean(activity, 0.25)), for stratified review.
+CREATE OR REPLACE MACRO activity_band(x) AS
+    CASE WHEN x IS NULL THEN NULL WHEN x = 0 THEN '0' WHEN x < 0.01 THEN '<0.01'
+         WHEN x < 0.05 THEN '<0.05' WHEN x < 0.2 THEN '<0.2' ELSE '>=0.2' END;
 -- First guesses, to be tuned against marks (M6):
 -- nothing changes in the last quarter of the run.
 CREATE OR REPLACE MACRO is_frozen(activity) AS list_max(series_tail(activity, 0.25)) = 0;
@@ -42,14 +50,15 @@ CREATE OR REPLACE MACRO is_noise(state_entropy, spatial_corr_d1) AS
     tail_mean(state_entropy, 0.25) > 0.9 AND abs(tail_mean(spatial_corr_d1, 0.25)) < 0.05;
 
 -- ---- runs: every row of every scan, plus the trajectory key that marks refer to and,
--- from the rule code `<state count><n|s>:...`, the state count and whether the cell itself
--- counts in its neighbourhood sum (s)
+-- from the rule code `<state count><n|s>:...`, the state count, whether the cell itself
+-- counts in its neighbourhood sum (s) and the share of NoChange entries (`-`)
 
 CREATE OR REPLACE VIEW runs AS
 SELECT *,
        rule || '|' || init_recipe || '|' || width || 'x' || height || '|' || seed AS trajectory,
        CAST(regexp_extract(rule, '^(\d+)[ns]:', 1) AS INTEGER) AS state_count,
-       regexp_extract(rule, '^\d+([ns]):', 1) = 's' AS count_self
+       regexp_extract(rule, '^\d+([ns]):', 1) = 's' AS count_self,
+       nochange_share(rule) AS nochange_share
 FROM {{runs_source}};
 
 -- ---- scans: one row per scan, from spec.json, log.jsonl and the unit files

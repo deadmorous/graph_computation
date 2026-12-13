@@ -91,6 +91,15 @@ BUILTIN = [
     Preset("unmarked", "Unmarked runs, random order (stable)",
            "SELECT * FROM runs_marked WHERE scan = $scan AND mark_count IS NULL\n"
            "ORDER BY hash(run_index, 'review')"),
+    Preset("review", "Review: stratified (unmarked)",
+           "-- A few unmarked runs of every stratum: rank 1 of each stratum first, then rank 2, ...\n"
+           "SELECT * EXCLUDE (stratum_rank) FROM (\n"
+           "  SELECT *, row_number() OVER (\n"
+           "      PARTITION BY state_count, count_self, init_recipe, floor(nochange_share * 5),\n"
+           "                   activity_band(tail_mean(activity, 0.25))\n"
+           "      ORDER BY hash(run_index, 'review')) AS stratum_rank\n"
+           "  FROM runs_marked WHERE scan = $scan AND mark_count IS NULL)\n"
+           "ORDER BY stratum_rank, hash(run_index, 'review')"),
     Preset("highest-overall", "Highest overall",
            "SELECT * FROM runs_marked WHERE scan = $scan AND overall IS NOT NULL\n"
            "ORDER BY overall DESC"),

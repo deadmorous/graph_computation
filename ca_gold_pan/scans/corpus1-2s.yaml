@@ -1,0 +1,15 @@
+# M6, the first corpus (vibes/000003_scanner-plan.md, "M6 in detail"): every 2s rule
+# (sum9-enum/v1, canonical tables; the flip-closed recipes cover the twins), 9 recipes, 3 seeds.
+# pixel-1 ignores the seed, so its seeds 2 and 3 repeat seed 1 (vibes/backlog/000005).
+name: corpus1-2s
+description: All 2s rules, canonical, 5 recipes + flips, 64x64, 3 seeds.
+rules:
+  - enum: 2s
+flip_sym: cover
+inits: [fill-uniform, fill-sparse, pixel-1, patch-5, disk-16]
+sizes: [64]
+seeds: 1..3
+protocol:
+  steps: 1000
+  time_bins: 16
+  metrics: all
