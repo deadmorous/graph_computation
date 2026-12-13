@@ -62,7 +62,15 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
                                   value: row?.steps ?? "" });
   const stats = el("div", { class: "viewer-stats" });
   const hover = el("span", { class: "dim" });
-  const playButton = el("button", { title: "Play / pause" + keyHint({ key: " " }) }, "Play");
+  // Icons in a fixed-width button, so that Step and Reset never move under the pointer.
+  // SVG, not text symbols: those come from fallback fonts with other line heights. The
+  // zero-width space keeps the button's line box that of the text buttons.
+  const icon = shape => "\u200B" + `<svg viewBox="0 0 10 10" aria-hidden="true">${shape}</svg>`;
+  const PLAY = icon('<path d="M2 1 L9.5 5 L2 9 Z"/>');
+  const PAUSE = icon('<rect x="1.5" y="1" width="2.5" height="8"/><rect x="6" y="1" width="2.5" height="8"/>');
+  const playButton = el("button", { class: "play", title: "Play / pause" + keyHint({ key: " " }),
+                                    "aria-label": "Play" });
+  playButton.innerHTML = PLAY;
 
   function updateStats(rates) {
     const z = zoom >= 1 ? `${zoom}×` : `${Math.round(zoom * 100)}%`;
@@ -93,7 +101,8 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
   }
   function setPlaying(on) {
     playing = on;
-    playButton.textContent = on ? "Pause" : "Play";
+    playButton.innerHTML = on ? PAUSE : PLAY;
+    playButton.setAttribute("aria-label", on ? "Pause" : "Play");
     frames = [];
     nextTick = 0;
     if (on && raf === null) raf = requestAnimationFrame(frame);
