@@ -85,6 +85,9 @@ Goal: data to learn what the metrics mean.
 
 ### Later (not planned yet)
 
+- Next (tentatively M7, not detailed yet): a metric space anchored by tagged examples,
+  "similar runs", a gap report, a map, mutation neighborhoods; see vibe 000005.
+
 - GPU backend behind the same batch interface (`ca_cuda` with all metrics).
 - Grades, thresholds, audit sampling, retention (threshold 0 until M6 says otherwise).
 - Keyed permutation sampler; evolutionary and QD (quality-diversity) search.
