@@ -227,10 +227,11 @@ ca_gold_pan catalog --db catalog.duckdb           # a database file with the vie
   the JSON (`{columns, rows, total, offset, limit}`). Paging needs a stable order (ORDER BY
   or `--order-by`).
 - **Filters** (`--filter`, the web UI's filter bar, presets):
-  `[reduction(]column[)] operator value`. Numbers `= != < <= > >=`; text `~` / `!~`
+  `[reduction(]column[)] operator value` or `column[n] operator value`. Numbers `= != < <= > >=`; text `~` / `!~`
   (regular expression, any case), `=`, `!=`; booleans `=` / `!=` with `true` / `false`;
   any column `is null`, `not null`; series need a reduction: `min max mean std first last
-  trend vn`. The query is wrapped as `SELECT * FROM (<query>) WHERE ...`, columns are
+  trend vn`, or an element: `lag_activity[2]`, `activity[-1]` (1-based, negative from the
+  end; the element's type decides the operators). The query is wrapped as `SELECT * FROM (<query>) WHERE ...`, columns are
   checked and values passed as parameters.
 - **Presets:** built-in, and your own files `$CA_GOLD_PAN_DATA/queries/<name>.yaml`
   (`title`, `sql` where `$scan` stands for a scan's name, optional `filters`, `sort`
@@ -253,15 +254,16 @@ ca_gold_pan ui --port 8800 --no-browser
   count_self, recipe, NoChange share and activity band, strata interleaved), unmarked runs
   in a stable random order, highest `overall`, not frozen / not
   noise, ..., and your own: "Save as preset..." keeps the query, filters, sort and shown
-  columns), a filter bar (chips such as `mean(activity) < 0.3`; click one to edit it),
-  pages and sorting done by the server (a click on a header orders the whole
-  result; ties are broken by `scan, run_index`, or by all scalar columns, so the order is
+  columns), a filter bar (chips such as `mean(activity) < 0.3`; click one to edit it;
+  changing filters or the query keeps the sort) with the sort keys at its end (× clears
+  them), pages and sorting done by the server (a click on a header orders the whole
+  result, Shift+click adds a key; lists sort lexicographically; ties are broken by `scan, run_index`, or by all scalar columns, so the order is
   the same on every request), a column chooser; a row opens its run if the result has
   `scan` and `run_index`, `run` (`SCAN:INDEX`, as in the marks views), `trajectory` or
   `target`; time series as sparklines; *run view*: the controls above the field, the field
   filling the window's height, the run played in the page (WebGL2, equal to `ca::step` cell for cell; play at an interval in ms (default 40 ms =
   25 updates/s, 0 = every display frame), steps per update, go to step, zoom,
-  pan, another size), the run's metrics and time-series charts with the viewer's step, marks
+  pan, another size), the rule as a link to all runs of the rule in the scan (a new tab), the run's metrics and time-series charts with the viewer's step, marks
   (per aspect a slider, a note and ↺ revert; changed aspects are tinted, Save writes
   them), "Open in gc_visual", "Check against C++"; *Playground*: any
   rule code from any stored recipe.

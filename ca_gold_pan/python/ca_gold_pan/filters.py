@@ -1,13 +1,14 @@
 """Filters on query results: short texts such as `activity_mean > 0.1`, `texture_note ~ glider`
 or `mean(activity) < 0.3`, applied as `SELECT * FROM (<query>) WHERE ...`.
 
-Syntax: `[reduction(]column[)] operator [value]`.
+Syntax: `[reduction(]column[)] operator [value]` or `column[n] operator [value]`.
 - numbers: `= != < <= > >=`;
 - text: `~` and `!~` (regular expression, case-insensitive), `=`, `!=`;
 - booleans: `=`, `!=` with `true` or `false`;
 - any column: `is null`, `not null` (no value);
 - series (lists of numbers) need a reduction to one number first: see `REDUCTIONS` (catalog
-  macros, usable in `ca_gold_pan sql` too).
+  macros, usable in `ca_gold_pan sql` too), or an element: `column[n]`, 1-based, negative
+  from the end (`lag_activity[2]`, `activity[-1]`).
 
 Columns are checked against the query's columns and values are passed as parameters, so a
 filter can't change the query in other ways. Used by the web UI, presets and `sql --filter`.
@@ -32,7 +33,7 @@ BOOL_OPS = ("=", "!=")
 NULL_OPS = ("is null", "not null")
 
 _FILTER_RE = re.compile(
-    r"^\s*(?:(?P<reduce>[a-z]+)\s*\(\s*(?P<rcol>\w+)\s*\)|(?P<col>\w+))\s*"
+    r"^\s*(?:(?P<reduce>[a-z]+)\s*\(\s*(?P<rcol>\w+)\s*\)|(?P<col>\w+)(?:\s*\[\s*(?P<index>[+-]?\d+)\s*\])?)\s*"
     r"(?P<op>is\s+not\s+null|is\s+null|not\s+null|!=|<=|>=|!~|=|<|>|~)\s*(?P<value>.*?)\s*$",
     re.IGNORECASE)
 _NUMERIC_TYPE_RE = re.compile(r"^(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|UTINYINT|USMALLINT|"
@@ -49,9 +50,12 @@ class Filter:
     op: str
     value: str = ""
     reduce: str | None = None
+    index: int | None = None     # an element of a list: 1-based, negative from the end
 
     @property
     def subject(self) -> str:
+        if self.index is not None:
+            return f"{self.column}[{self.index}]"
         return f"{self.reduce}({self.column})" if self.reduce else self.column
 
     def __str__(self) -> str:
@@ -61,8 +65,9 @@ class Filter:
 def parse_filter(text: str) -> Filter:
     m = _FILTER_RE.match(text)
     if not m:
-        raise FilterError(f"Filter '{text}': expected [reduction(]column[)] operator value, "
-                          "e.g. activity_mean > 0.1, mean(activity) < 0.3, rule ~ ^3n")
+        raise FilterError(f"Filter '{text}': expected [reduction(]column[)] operator value "
+                          "or column[n] operator value, e.g. activity_mean > 0.1, "
+                          "mean(activity) < 0.3, lag_activity[2] < 0.01, rule ~ ^3n")
     op = " ".join(m["op"].lower().split())
     op = "not null" if op == "is not null" else op
     value = m["value"]
@@ -76,7 +81,10 @@ def parse_filter(text: str) -> Filter:
         raise FilterError(f"Filter '{text}': '{op}' takes no value")
     if op not in NULL_OPS and value == "":
         raise FilterError(f"Filter '{text}': a value is missing")
-    return Filter(m["rcol"] or m["col"], op, value, reduce)
+    index = int(m["index"]) if m["index"] is not None else None
+    if index == 0:
+        raise FilterError(f"Filter '{text}': elements count from 1 (or from -1 at the end)")
+    return Filter(m["rcol"] or m["col"], op, value, reduce, index)
 
 
 def _kind(sql_type: str) -> str:
@@ -98,20 +106,27 @@ def where_clause(filters: list[Filter], columns: dict[str, str]) -> tuple[str, l
     for f in filters:
         if f.column not in columns:
             raise FilterError(f"Filter '{f}': the result has no column '{f.column}'")
-        kind = _kind(columns[f.column])
+        col_type = columns[f.column]
+        kind = _kind(col_type)
         subject = '"' + f.column.replace('"', '""') + '"'
         if f.reduce:
             if kind != "list":
                 raise FilterError(f"Filter '{f}': {f.reduce}() reduces a series, and "
                                   f"{f.column} is {columns[f.column]}")
             subject, kind = f"{REDUCTIONS[f.reduce]}({subject})", "number"
+        elif f.index is not None:
+            if kind != "list":
+                raise FilterError(f"Filter '{f}': [n] takes an element of a list, and "
+                                  f"{f.column} is {columns[f.column]}")
+            col_type = col_type[:-2]
+            subject, kind = f"{subject}[{f.index}]", _kind(col_type)
         if f.op in NULL_OPS:
             conditions.append(f"{subject} IS {'NOT ' if f.op == 'not null' else ''}NULL")
             continue
         if kind == "list":
             raise FilterError(f"Filter '{f}': {f.column} is a series; reduce it first, e.g. "
                               f"mean({f.column}) {f.op} {f.value} (reductions: "
-                              + ", ".join(REDUCTIONS) + ")")
+                              + ", ".join(REDUCTIONS) + f"), or take an element: {f.column}[1]")
         if kind == "number":
             if f.op not in NUMERIC_OPS:
                 raise FilterError(f"Filter '{f}': numbers take {' '.join(NUMERIC_OPS)}")
@@ -141,9 +156,9 @@ def where_clause(filters: list[Filter], columns: dict[str, str]) -> tuple[str, l
             params.append(f.value.lower() == "true")
         else:
             if f.op not in NUMERIC_OPS:
-                raise FilterError(f"Filter '{f}': {columns[f.column]} takes "
+                raise FilterError(f"Filter '{f}': {col_type} takes "
                                   + " ".join(NUMERIC_OPS))
-            conditions.append(f"{subject} {f.op} CAST(? AS {columns[f.column]})")
+            conditions.append(f"{subject} {f.op} CAST(? AS {col_type})")
             params.append(f.value)
     return " AND ".join(conditions), params
 

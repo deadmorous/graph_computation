@@ -3,7 +3,7 @@
 // `pos` is the run's place in the last query result, for j / k.
 
 import { Viewer, base64 } from "/static/viewer.js";
-import { api, apiBytes, el, formatValue, keyHint, setPageKeys, toast } from "/static/util.js";
+import { api, apiBytes, el, formatValue, keyHint, setPageKeys, sqlString, toast } from "/static/util.js";
 import uPlot from "/static/vendor/uplot/uPlot.esm.js";
 import { runsHash, rowTarget } from "/static/table.js";
 
@@ -306,8 +306,13 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
   const hashState = meta.init_hash_ok === null ? null : meta.init_hash_ok
     ? el("span", { class: "good" }, "ok") : el("span", { class: "bad" },
       "MISMATCH: the recipe now makes another initial field than in the run");
+  // The rule opens all runs of the rule (in the scan of this run, else in all scans) in a new tab.
+  const ruleRuns = runsHash(scan !== null ? `SELECT * FROM runs_marked WHERE scan = ${sqlString(scan)}`
+                                          : "SELECT * FROM runs_marked", [`rule = ${meta.rule}`]);
+  const ruleLink = el("a", { href: "/" + ruleRuns, target: "_blank", class: "mono",
+    title: `All runs of this rule${scan !== null ? " in " + scan : ""} (a new tab)` }, meta.rule);
   const infoPanel = el("div", { class: "panel" }, el("h2", {}, "Trajectory"), kv([
-    ["run", runId], ["trajectory", key], ["rule", meta.rule],
+    ["run", runId], ["trajectory", key], ["rule", ruleLink],
     ["origin", row?.rule_origin], ["family", row?.rule_family ? `${row.rule_family} #${row.rule_index}` : null],
     ["states", `${meta.state_count}${meta.count_self ? " (cell counts itself)" : ""}`],
     ["recipe", `${meta.init_name ?? ""} ${meta.init_recipe.slice(0, 12)}`],

@@ -107,13 +107,28 @@ export async function renderRuns(root, params) {
   const suggestions = el("datalist", { id: "filter-columns" });
   const filterInput = el("input", { type: "text", list: "filter-columns", spellcheck: "false",
     placeholder: "filter: activity_mean > 0.1 · mean(activity) < 0.3 · texture_note ~ glider (Enter)",
-    title: "A filter: [reduction(]column[)] operator value, Enter adds it.\n" +
+    title: "A filter: [reduction(]column[)] operator value, or column[n] operator value; Enter adds it.\n" +
            "Numbers: = != < <= > >=\nText: ~ !~ (regular expression, any case) = !=\n" +
            "Booleans: = != true / false\nAny column: is null, not null\n" +
            "Series need a reduction: min max mean std first last trend vn\n" +
            "(vn: von Neumann ratio, ~2 noise, ~0 smooth, ~4 alternating)\n" +
+           "or an element: lag_activity[2], activity[-1] (1-based, negative from the end)\n" +
            "Click a filter to edit it." });
-  const filterBar = el("div", { class: "filter-bar" }, chips, filterInput, suggestions);
+  // ---- the sort keys of the table (Shift+click on headers adds keys), and a button clearing them
+  const sortText = el("span", { class: "sort-text" });
+  const sortClear = el("button", { title: "Clear the sort (the query's own order)" }, "×");
+  sortClear.onclick = () => table?.clearSort();
+  const sortBox = el("span", { class: "sort-box",
+    title: "Sort keys. Click a header to sort by it, Shift+click to add a key, a third click removes it." },
+    sortText, sortClear);
+  function renderSort(sort) {
+    sortText.textContent = sort.length ? "sort: " + sort.map(s => `${s.field} ${s.dir === "asc" ? "↑" : "↓"}`).join(", ")
+                                       : "no sort";
+    sortBox.classList.toggle("none", !sort.length);
+    sortClear.hidden = !sort.length;
+  }
+  renderSort([]);
+  const filterBar = el("div", { class: "filter-bar" }, chips, filterInput, sortBox, suggestions);
   function renderChips() {
     chips.replaceChildren(...filters.map((f, i) => el("span", { class: "chip" },
       el("span", { class: "chip-text", title: "Edit", onclick: () => {
@@ -137,7 +152,8 @@ export async function renderRuns(root, params) {
   });
   function suggest(cols, reductions) {
     suggestions.replaceChildren(...cols.flatMap(c => c.type.endsWith("]")
-      ? reductions.map(r => `${r}(${c.name}) `) : [c.name + " "]).map(v => el("option", { value: v })));
+      ? [...reductions.map(r => `${r}(${c.name}) `), `${c.name}[1] `] : [c.name + " "])
+      .map(v => el("option", { value: v })));
   }
   const filtersHelp = api("/api/filters/help").catch(() => ({ reductions: [] }));
 
@@ -146,6 +162,8 @@ export async function renderRuns(root, params) {
   async function run(opts = {}) {
     const sql = box.value.trim().replace(/;\s*$/, "");
     if (!sql) return false;
+    // A new filter or query keeps the sort (keys of columns that are gone are dropped).
+    const prevSort = table ? table.getSorters().map(s => ({ field: columns[+s.field.slice(1)].name, dir: s.dir })) : null;
     status.textContent = "running…";
     status.className = "status-line dim";
     let probe;
@@ -178,7 +196,7 @@ export async function renderRuns(root, params) {
     // run, that run highlighted and the horizontal scroll position.
     const back = JSON.parse(sessionStorage.getItem("nav") ?? "null");
     const restore = !opts.sort && back && back.sql === sql && sameList(back.filters, filters) ? back : null;
-    const initialSort = (opts.sort ?? restore?.sort ?? []).filter(s => names.includes(s.field))
+    const initialSort = (opts.sort ?? restore?.sort ?? prevSort ?? []).filter(s => names.includes(s.field))
       .map(s => ({ column: "c" + names.indexOf(s.field), dir: s.dir }));
     const initialPage = restore?.lastPos != null ? Math.floor(restore.lastPos / pageSize) + 1 : 1;
     const target = d => rowTarget(names, n => d["c" + names.indexOf(n)], d.__pos);
@@ -209,6 +227,7 @@ export async function renderRuns(root, params) {
         if (!firstLoad && holder()) keepScrollLeft = holder().scrollLeft;
         localStorage.setItem("pageSize", p.size);
         const sort = (p.sort ?? []).map(s => ({ field: columns[+s.field.slice(1)].name, dir: s.dir }));
+        renderSort(sort);
         const offset = (p.page - 1) * p.size;
         const page = await api("/api/query", { sql, filters, sort, offset, limit: p.size });
         status.textContent = status.textContent.replace(/^\d+ rows/, `${page.total} rows`);

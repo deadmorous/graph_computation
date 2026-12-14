@@ -20,7 +20,11 @@ def test_parse_filter():
     assert parse_filter("rule ~ ^3n:.*0$").value == "^3n:.*0$"
     assert parse_filter("overall IS NOT NULL").op == "not null"
     assert parse_filter("overall is null").op == "is null"
-    for bad in ("", "activity", "x >", "bogus(activity) > 1", "x is null 3", "a b = 1"):
+    f = parse_filter("lag_activity[ 2 ] < 0.01")
+    assert (f.column, f.index, f.reduce, str(f)) == ("lag_activity", 2, None, "lag_activity[2] < 0.01")
+    assert parse_filter("activity[-1] > 0").index == -1
+    for bad in ("", "activity", "x >", "bogus(activity) > 1", "x is null 3", "a b = 1",
+                "activity[0] > 1", "mean(activity[1]) > 0"):
         with pytest.raises(FilterError):
             parse_filter(bad)
 
@@ -48,6 +52,13 @@ def test_macros_and_filters(data_dir, tmp_path):
     assert by_mean == rows(con, "SELECT count(*) FROM runs WHERE list_avg(activity) > 0")[0][0]
     assert query(con, sql, filters=["vn(activity) is null"]).total == rows(
         con, "SELECT count(*) FROM runs WHERE von_neumann(activity) IS NULL")[0][0]
+    # Elements of lists: 1-based, negative from the end; their type decides the operators.
+    for f, cond in (("activity[1] > 0", "activity[1] > 0"), ("activity[-1] = 0", "activity[-1] = 0"),
+                    ("lag_activity[2] <= 0.5", "lag_activity[2] <= 0.5")):
+        assert query(con, sql, filters=[f]).total == rows(
+            con, f"SELECT count(*) FROM runs WHERE {cond}")[0][0]
+    assert query(con, "SELECT ['ab', 'cd'] AS t", filters=["t[2] ~ ^c"]).total == 1
+    assert query(con, "SELECT ['ab', 'cd'] AS t", filters=["t[9] is null"]).total == 1
     # The query's own order survives the filter; ORDER BY of the page still applies.
     page = query(con, sql, filters=["seed = 2"], order_by='"run_index" DESC')
     idx = [r[page.columns.index("run_index")] for r in page.rows]
@@ -57,7 +68,8 @@ def test_macros_and_filters(data_dir, tmp_path):
     for bad, message in (("nosuch > 1", "no column"), ("activity > 1", "reduce it first"),
                          ("mean(rule) > 1", "reduces a series"), ("seed ~ 1", "numbers take"),
                          ("seed > abc", "not a number"), ("rule < x", "text takes"),
-                         ("count_self = maybe", "booleans"), ("rule ~ (", "regular expression")):
+                         ("count_self = maybe", "booleans"), ("rule ~ (", "regular expression"),
+                         ("seed[1] > 0", "element of a list"), ("activity[2] ~ x", "numbers take")):
         with pytest.raises(FilterError, match=message):
             query(con, sql, filters=[bad])
     with pytest.raises(FilterError, match="result"):
