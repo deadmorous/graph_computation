@@ -129,10 +129,11 @@ class PresetRequest(BaseModel):
 
 class MarksRequest(BaseModel):
     target: str
-    values: dict[str, float] = {}
-    remove: list[str] = []
-    notes: dict[str, str] = {}   # per aspect in values
     run: str = ""
+    step: int | None = None             # the marks are observations at this step
+    tags: dict[str, list[str]] = {}     # aspect -> its tags (replacing the current ones)
+    remove: list[str] = []              # aspects whose mark (at `step`) is removed
+    comment: str | None = None          # the author's comment; "" removes it
 
 
 class CheckRequest(BaseModel):
@@ -199,7 +200,8 @@ def save_preset(body: PresetRequest, request: Request) -> dict:
 
 @router.get("/columns")
 def columns(request: Request) -> dict[str, list[dict]]:
-    views = ("runs", "runs_marked", "scans", "aspects", "marks", "marks_log", "marks_wide")
+    views = ("runs", "runs_marked", "scans", "aspects", "marks", "marks_log", "marks_wide",
+             "tags_long", "tag_vocabulary", "comments", "comments_log")
     with _connect(request) as con:
         return {v: [{"name": r[0], "type": r[1]} for r in con.sql(f"DESCRIBE {v}").fetchall()]
                 for v in views}
@@ -213,9 +215,8 @@ def run(scan: str, index: int, request: Request) -> dict:
     with _connect(request) as con:
         found = _rows(con, "SELECT * FROM runs_marked WHERE scan = ? AND run_index = ?",
                       [scan, index])
-    marks = [m.to_json() for m in d.labels.marks_of(key)]
     return {"scan": scan, "index": index, "key": key, "row": found[0] if found else None,
-            "marks": marks}
+            "labels": labels_of(d.labels, key)}
 
 
 @router.get("/trajectory")
@@ -277,28 +278,42 @@ def aspects(request: Request) -> list[dict]:
     return [a.to_json() for a in data(request).labels.aspects()]
 
 
+def labels_of(labels: Labels, target: str) -> dict:
+    """A target's current marks (all steps), comments, and related observations (marks of
+    the same rule, recipe and seed at other sizes)."""
+    return {"marks": [m.to_json() for m in labels.marks_of(target)],
+            "comments": [c.to_json() for c in labels.comments_of(target)],
+            "related": [m.to_json() for m in labels.related_marks(target)
+                        if m.target != target]}
+
+
 @router.get("/marks")
-def marks(request: Request, target: str = Query(...)) -> list[dict]:
-    return [m.to_json() for m in data(request).labels.marks_of(target)]
+def marks(request: Request, target: str = Query(...)) -> dict:
+    return labels_of(data(request).labels, target)
+
+
+@router.get("/tags")
+def tags(request: Request) -> list[dict]:
+    """The tags in use: tag, aspect, number of targets, most used first."""
+    return data(request).labels.vocabulary()
 
 
 @router.post("/marks")
-def set_marks(body: MarksRequest, request: Request) -> list[dict]:
+def set_marks(body: MarksRequest, request: Request) -> dict:
+    """Sets the tags of aspects (an empty list or `remove` removes a mark) and the comment;
+    returns the target's labels as GET /marks does."""
     labels = data(request).labels
     parse_target(body.target)
-    if set(body.values) & set(body.remove):
+    if set(body.tags) & set(body.remove):
         raise ValueError("An aspect can't be set and removed at once")
-    if not body.values and not body.remove:
+    if not body.tags and not body.remove and body.comment is None:
         raise ValueError("Nothing to save")
-    written = []
-    if body.values:
-        written += labels.set_marks(body.target, body.values, run=body.run,
-                                    notes={a: n.strip() for a, n in body.notes.items()})
-    elif body.notes:
-        raise ValueError("A note needs a mark of its aspect")
-    if body.remove:
-        written += labels.remove_marks(body.target, body.remove, run=body.run)
-    return [m.to_json() for m in written]
+    changes = {**body.tags, **{a: [] for a in body.remove}}
+    if changes:
+        labels.set_marks(body.target, changes, run=body.run, step=body.step)
+    if body.comment is not None:
+        labels.set_comment(body.target, body.comment, run=body.run)
+    return labels_of(labels, body.target)
 
 
 @router.post("/show")

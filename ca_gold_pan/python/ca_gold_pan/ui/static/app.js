@@ -2,7 +2,8 @@
 //   #/scans
 //   #/runs?sql=...                     a query (the table)
 //   #/run/<scan>/<index>[?pos=N]       a scan's run (pos: its place in the last query result)
-//   #/view?key=<trajectory>[&pos=N]    any trajectory (another size, or typed by hand)
+//   #/view?key=<trajectory>[&pos=N][&step=S]  any trajectory (another size, or typed by
+//                                      hand), optionally at step S
 //   #/play                             the playground: a trajectory from a rule code
 
 import { api, el, installKeys, setPageKeys, toast } from "/static/util.js";
@@ -49,9 +50,11 @@ async function routeNow() {
     runsPage?.hide();
     if (parts[0] === "scans") cleanup = await renderScans(page);
     else if (parts[0] === "run" && parts.length === 3)
-      cleanup = await renderRun(page, { scan: parts[1], index: +parts[2], pos: params.get("pos") });
+      cleanup = await renderRun(page, { scan: parts[1], index: +parts[2], pos: params.get("pos"),
+                                        step: params.get("step") });
     else if (parts[0] === "view")
-      cleanup = await renderRun(page, { key: params.get("key"), pos: params.get("pos") });
+      cleanup = await renderRun(page, { key: params.get("key"), pos: params.get("pos"),
+                                        step: params.get("step") });
     else if (parts[0] === "play") cleanup = renderPlayground(page);
     else page.append(el("p", {}, "Unknown page. ", el("a", { href: "#/scans" }, "Scans")));
   } catch (e) {

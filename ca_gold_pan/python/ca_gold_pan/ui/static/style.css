@@ -88,17 +88,28 @@ canvas.spark { display: block; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; }
 .kv .k { color: var(--dim); }
 .kv .v { font-family: ui-monospace, monospace; font-size: 13px; overflow-wrap: anywhere; }
-.marks-grid { display: grid; grid-template-columns: max-content minmax(6em, 1fr) 2.6em auto minmax(8em, 1.4fr) auto;
+.marks-grid { display: grid; grid-template-columns: max-content 1fr auto;
               gap: 4px 6px; align-items: center; }
 .marks-grid > * { padding: 2px 0; }
 .marks-grid .name { cursor: help; padding-left: 4px; }
-.marks-grid .value { text-align: right; font-family: ui-monospace, monospace; }
-.marks-grid .value.unset { color: var(--dim); }
-.marks-grid input[type=range].unset { opacity: 0.4; }
-.marks-grid input.note { min-width: 0; padding: 2px 6px; }
 .marks-grid button.icon { padding: 1px 7px; }
-.marks-grid .dirty-cell { background: #3a3524; }
+.marks-grid .dirty-cell, textarea.comment.dirty-cell { background: #3a3524; }
 .marks-grid .name.dirty-cell { box-shadow: inset 3px 0 0 #ffcb6b; }
+/* Tags of an aspect: chips and an input in one box */
+.tag-box { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 28px;
+           border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; cursor: text; }
+.tag-chips { display: contents; }
+.tag-box .chip { padding: 0 2px 0 8px; }
+.tag-box .chip.seen-chip { background: #2b3d2b; border-color: #4f8a4f; }
+.tag-input { flex: 1; min-width: 7em; background: transparent; border: none; outline: none;
+             color: inherit; font-family: ui-monospace, monospace; padding: 2px; }
+textarea.comment { width: 100%; box-sizing: border-box; margin-top: 8px; resize: vertical;
+                   font-family: inherit; }
+.obs-line { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+.obs-hint { margin: 0 0 6px; color: #ffcb6b; }
+.obs-hint button { margin-left: 6px; }
+button.seen.on { background: #2b3d2b; border-color: #4f8a4f; color: #b9e6b9; }
+.related { margin-top: 6px; }
 .marks-actions { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
 .marks-actions .dirty { color: #ffcb6b; }
 .dirty { color: #ffcb6b; }

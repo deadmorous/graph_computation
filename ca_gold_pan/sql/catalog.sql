@@ -114,36 +114,84 @@ FROM sized s
 LEFT JOIN log_summary l USING (dir)
 LEFT JOIN unit_files u USING (dir);
 
--- ---- labels: the aspect vocabulary and marks (labels/aspects.yaml, labels/marks.csv)
+-- ---- labels: the aspect vocabulary, marks (tags) and comments (labels/aspects.yaml,
+-- labels/tags.csv, labels/comments.csv; see labels.py)
 
 CREATE OR REPLACE VIEW aspects AS
 SELECT * FROM {{aspects_source}};
 
--- Every line of the log; value NULL: the line removes a mark.
+-- Every line of the marks log. tags: a list; empty: the line removes a mark. step: an
+-- observation at that step; NULL: the run as measured.
 CREATE OR REPLACE VIEW marks_log AS
-SELECT * REPLACE (coalesce(run, '') AS run, coalesce(note, '') AS note)
+SELECT target, aspect,
+       CASE WHEN coalesce(tags, '') = '' THEN []::VARCHAR[] ELSE string_split(tags, ',') END
+           AS tags,
+       author, time, coalesce(run, '') AS run, step
 FROM {{marks_source}};
 
--- The current marks: the latest line per (target, aspect, author), removed ones dropped.
+-- The current marks: the latest line per (target, aspect, author, step), removed ones dropped.
 CREATE OR REPLACE VIEW marks AS
 SELECT * EXCLUDE (latest)
-FROM (SELECT *, row_number() OVER (PARTITION BY target, aspect, author
+FROM (SELECT *, row_number() OVER (PARTITION BY target, aspect, author, step
                                    ORDER BY time DESC) AS latest
       FROM marks_log)
-WHERE latest = 1 AND value IS NOT NULL;
+WHERE latest = 1 AND len(tags) > 0;
 
--- One row per marked trajectory: one column per active aspect (mean over authors), its
--- notes (<aspect>_note, all authors) and all notes (mark_notes).
+-- One row per tag of a current mark, and the tags in use with the number of targets.
+CREATE OR REPLACE VIEW tags_long AS
+SELECT target, aspect, author, step, time, run, unnest(tags) AS tag FROM marks;
+
+CREATE OR REPLACE VIEW tag_vocabulary AS
+SELECT tag, aspect, count(DISTINCT target) AS targets
+FROM tags_long GROUP BY tag, aspect ORDER BY targets DESC, tag, aspect;
+
+-- Every line of the comments log (empty text: the line removes a comment), and the current
+-- comments: the latest line per (target, author).
+CREATE OR REPLACE VIEW comments_log AS
+SELECT target, author, time, coalesce(run, '') AS run, coalesce(text, '') AS text
+FROM {{comments_source}};
+
+CREATE OR REPLACE VIEW comments AS
+SELECT * EXCLUDE (latest)
+FROM (SELECT *, row_number() OVER (PARTITION BY target, author ORDER BY time DESC) AS latest
+      FROM comments_log)
+WHERE latest = 1 AND text <> '';
+
+-- One row per marked trajectory: one column per active aspect (its tags, all authors, from
+-- marks of the run as measured), all those tags, and counts over all its marks (steps too).
 CREATE OR REPLACE VIEW marks_wide AS
 SELECT target,{{aspect_columns}}
-       string_agg(aspect || ': ' || note, ' | ' ORDER BY aspect, author)
-           FILTER (note <> '') AS mark_notes,
+       list_sort(list_distinct(flatten(list(tags) FILTER (step IS NULL)))) AS tags,
        count(*) AS mark_count,
        list(DISTINCT author ORDER BY author) AS mark_authors,
        max(time) AS mark_time
 FROM marks GROUP BY target;
 
--- Runs with their marks (NULL where a trajectory has none).
+-- Marks by rule, recipe and seed (any size, any step): what a trajectory's related
+-- observations are found in.
+CREATE OR REPLACE MACRO trajectory_base(key) AS
+    split_part(key, '|', 1) || '|' || split_part(key, '|', 2) || '|' || split_part(key, '|', 4);
+
+CREATE OR REPLACE VIEW marks_by_base AS
+SELECT trajectory_base(target) AS base,
+       list({'target': target, 'size': split_part(target, '|', 3), 'step': step,
+             'aspect': aspect, 'tags': tags}
+            ORDER BY split_part(target, '|', 3), step NULLS FIRST, aspect, author) AS marks
+FROM marks GROUP BY base;
+
+-- Runs with their marks and comments (NULL where a trajectory has none). observations: the
+-- marks at a step on the trajectory and the marks of the same rule, recipe and seed at
+-- other sizes, as text: `aspect: tags (size[, step N])`.
 CREATE OR REPLACE VIEW runs_marked AS
-SELECT r.*, w.* EXCLUDE (target)
-FROM runs r LEFT JOIN marks_wide w ON w.target = r.trajectory;
+SELECT r.*, w.* EXCLUDE (target, mark_count, mark_authors, mark_time),
+       c.comment,
+       nullif(array_to_string(list_transform(
+           list_filter(b.marks, lambda m: m.target <> r.trajectory OR m.step IS NOT NULL),
+           lambda m: m.aspect || ': ' || array_to_string(m.tags, ',') || ' (' || m.size
+                     || coalesce(', step ' || m.step, '') || ')'), ' | '), '') AS observations,
+       w.mark_count, w.mark_authors, w.mark_time
+FROM runs r
+LEFT JOIN marks_wide w ON w.target = r.trajectory
+LEFT JOIN (SELECT target, string_agg(author || ': ' || text, ' | ' ORDER BY author) AS comment
+           FROM comments GROUP BY target) c ON c.target = r.trajectory
+LEFT JOIN marks_by_base b ON b.base = trajectory_base(r.trajectory);

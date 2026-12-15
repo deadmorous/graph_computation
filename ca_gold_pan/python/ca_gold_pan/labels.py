@@ -1,19 +1,29 @@
-"""Labels: the aspect vocabulary and marks given to runs by people (and later AI raters).
+"""Labels: the aspect vocabulary, tags given to runs by people (and later AI raters), and
+comments.
 
 Files (`$CA_GOLD_PAN_DATA/labels/`, kept apart from the recomputable scan data):
 
-    aspects.yaml    the vocabulary: what can be marked (name, doc, zero, one, since, status)
-    marks.csv       the marks: an append-only log, one mark per line
+    aspects.yaml    the vocabulary: what can be tagged (name, doc, since, status)
+    tags.csv        the marks: an append-only log, one mark per line
+    comments.csv    free comments: an append-only log, one comment per line
+    marks-v1.csv    the marks of the first format (values in [0, 1] and notes), kept as
+                    history after `migrate()`; nothing reads it
 
-A mark is a value in [0, 1] of one aspect, given by an author to a **trajectory**
+A **mark** is the set of tags one author gives one aspect of a **trajectory**
 (`rule|init_recipe|WxH|seed`, `spec.Trajectory.key`): what is judged is the sequence of
-frames, so a mark applies to every run of that trajectory in any scan. The run the mark was
-given from (`scan:index`) is kept as provenance.
+frames, so a mark applies to every run of that trajectory in any scan. A mark may be an
+observation **at a step** (e.g. after the steps a scan measured); without a step it is about
+the run as measured. Its key is (target, aspect, author, step). The run the mark was given
+from (`scan:index`) is kept as provenance. The verdict tag `seen` says "reviewed, nothing
+else to say".
 
-The log keeps history: the latest line per (target, aspect, author) is the current mark, and
-a line with an empty value removes it. "Latest" is by `time` (microseconds); the writer keeps
-times strictly increasing in file order, so SQL (catalog.sql) and Python agree. `compact()`
-drops superseded and removed lines. See vibes/000003_scanner-plan.md, "M4 in detail".
+A **comment** is one free text per (target, author).
+
+Both logs keep history: the latest line per key is current, and a line with no tags (an
+empty text) removes the mark (comment). "Latest" is by `time` (microseconds); the writer
+keeps times strictly increasing in file order, so SQL (catalog.sql) and Python agree.
+`compact()` drops superseded and removed lines. See vibes/000003_scanner-plan.md, "M4 in
+detail" and "M6.1 in detail".
 """
 
 from __future__ import annotations
@@ -24,7 +34,6 @@ import datetime
 import fcntl
 import getpass
 import io
-import math
 import os
 import re
 from dataclasses import dataclass, replace
@@ -36,39 +45,41 @@ import yaml
 from ca_gold_pan.spec import Trajectory
 from ca_gold_pan.store import RecipeStore, data_dir
 
-MARK_COLUMNS = ("target", "aspect", "value", "author", "time", "run", "note")
-ASPECT_KEYS = ("name", "doc", "zero", "one", "since", "status")
+MARK_COLUMNS = ("target", "aspect", "tags", "author", "time", "run", "step")
+COMMENT_COLUMNS = ("target", "author", "time", "run", "text")
+LEGACY_MARK_COLUMNS = ("target", "aspect", "value", "author", "time", "run", "note")
+ASPECT_KEYS = ("name", "doc", "since", "status")
+LEGACY_ASPECT_KEYS = ("zero", "one")
 ASPECT_STATUSES = ("active", "retired")
 ASPECT_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 AUTHOR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]*$")
 RUN_ID_RE = re.compile(r"^.+:\d+$")
+# Lower case letters, digits and - . = + ; no spaces, commas or _ (which would be used
+# interchangeably with -).
+TAG_RE = re.compile(r"^[a-z0-9][a-z0-9.=+-]*$")
+SEEN = "seen"
 # Names the catalog uses next to aspect columns (runs_marked, marks_wide).
 RESERVED_NAMES = {"target", "trajectory", "state_count", "count_self", "mark_count",
-                  "mark_authors", "mark_time", "mark_notes",
+                  "mark_authors", "mark_time", "tags", "comment", "observations",
                   "nochange_share"}
+MIGRATE_HINT = "run `ca_gold_pan labels migrate` (marks of values and notes become tags)"
 
 DEFAULT_ASPECTS = """\
 # The aspect vocabulary of marks (see ca_gold_pan/python/ca_gold_pan/labels.py).
-# Each aspect: name (lower case, digits, _; it becomes a column), doc, zero and one (what
-# the ends of the scale [0, 1] mean), since (date), status (active or retired; retired
-# aspects keep old marks readable but take no new marks). Add aspects freely; never rename
-# or delete one that has marks: retire it and add a new one.
+# Each aspect: name (lower case, digits, _; it becomes a column), doc (what its tags
+# describe), since (date), status (active or retired; retired aspects keep old marks
+# readable but take no new marks). Add aspects freely; never rename or delete one that has
+# marks: retire it and add a new one.
 - name: overall
-  doc: How interesting the run is, all things considered.
-  zero: Nothing to see (frozen, empty, uniform noise, a trivial cycle).
-  one: Worth showing to someone.
+  doc: The run as a whole (e.g. seen, fireworks, rich-dynamics, partition).
   since: 2026-12-12
   status: active
 - name: moving_structures
-  doc: Localized structures that move (gliders, spaceships, travelling waves).
-  zero: Nothing moves as a structure.
-  one: Clear moving structures, many or long-lived.
+  doc: Localized structures that move (e.g. hv-glider, diagonal-spaceship, glider-train).
   since: 2026-12-12
   status: active
 - name: texture
-  doc: Visual texture of the field (patterns, domains, fronts) beyond noise or uniformity.
-  zero: Uniform, empty or plain noise.
-  one: Rich, structured texture.
+  doc: Visual texture of the field (e.g. labyrinth, maze, islands, fractal-filler).
   since: 2026-12-12
   status: active
 """
@@ -82,8 +93,6 @@ class LabelsError(ValueError):
 class Aspect:
     name: str
     doc: str
-    zero: str
-    one: str
     since: str
     status: str
 
@@ -95,18 +104,41 @@ class Aspect:
 class Mark:
     target: str
     aspect: str
-    value: float | None     # None: the line removes the mark
+    tags: tuple[str, ...]   # empty: the line removes the mark
     author: str
     time: str               # ISO 8601 with microseconds and offset
     run: str                # provenance: scan:index, or empty
-    note: str
+    step: int | None        # an observation at this step; None: the run as measured
 
     @property
-    def key(self) -> tuple[str, str, str]:
-        return self.target, self.aspect, self.author
+    def key(self) -> tuple:
+        return self.target, self.aspect, self.author, self.step
 
     def to_json(self) -> dict:
-        return {k: getattr(self, k) for k in MARK_COLUMNS}
+        return {**{k: getattr(self, k) for k in MARK_COLUMNS}, "tags": list(self.tags)}
+
+    def row(self) -> list[str]:
+        return [self.target, self.aspect, ",".join(self.tags), self.author, self.time,
+                self.run, "" if self.step is None else str(self.step)]
+
+
+@dataclass(frozen=True)
+class Comment:
+    target: str
+    author: str
+    time: str
+    run: str
+    text: str               # empty: the line removes the comment
+
+    @property
+    def key(self) -> tuple:
+        return self.target, self.author
+
+    def to_json(self) -> dict:
+        return {k: getattr(self, k) for k in COMMENT_COLUMNS}
+
+    def row(self) -> list[str]:
+        return [self.target, self.author, self.time, self.run, self.text]
 
 
 def default_author() -> str:
@@ -131,18 +163,27 @@ def parse_target(key: str) -> Trajectory:
     raise LabelsError(f"Invalid target '{key}': expected rule|init_recipe|WxH|seed")
 
 
-def parse_value(text: str) -> float:
-    try:
-        value = float(text)
-    except ValueError:
-        value = math.nan
-    if not 0.0 <= value <= 1.0:
-        raise LabelsError(f"Invalid mark value '{text}': expected a number in [0, 1]")
-    return value
+def normalize_tag(text: str) -> str:
+    """A typed tag in the stored form: lower case, spaces and _ as -; raises if invalid."""
+    tag = re.sub(r"[\s_]+", "-", text.strip().lower())
+    if not TAG_RE.match(tag):
+        raise LabelsError(f"Invalid tag '{text}': lower case letters, digits and - . = +, "
+                          "starting with a letter or digit")
+    return tag
 
 
-def format_value(value: float | None) -> str:
-    return "" if value is None else repr(float(value))
+def parse_tags(text: str | list[str]) -> tuple[str, ...]:
+    """Tags from a comma-separated text (or a list), normalized, sorted and unique."""
+    items = text.split(",") if isinstance(text, str) else list(text)
+    return tuple(sorted({normalize_tag(t) for t in items if t.strip()}))
+
+
+def parse_step(text: str) -> int | None:
+    if text == "":
+        return None
+    if not text.isdigit():
+        raise LabelsError(f"Invalid step '{text}': expected a non-negative integer")
+    return int(text)
 
 
 def _parse_time(text: str) -> datetime.datetime:
@@ -150,6 +191,15 @@ def _parse_time(text: str) -> datetime.datetime:
     if t.tzinfo is None:
         raise ValueError("no UTC offset")
     return t
+
+
+def _latest(lines: list) -> list:
+    """The latest line per key, in the order of those lines."""
+    latest: dict = {}
+    for line in lines:
+        latest.pop(line.key, None)      # re-insert: keeps the order of the latest lines
+        latest[line.key] = line
+    return list(latest.values())
 
 
 class Labels:
@@ -169,7 +219,28 @@ class Labels:
 
     @property
     def marks_path(self) -> Path:
+        return self.root / "tags.csv"
+
+    @property
+    def comments_path(self) -> Path:
+        return self.root / "comments.csv"
+
+    @property
+    def legacy_marks_path(self) -> Path:
+        """The marks log of the first format (values and notes), before migration."""
         return self.root / "marks.csv"
+
+    @property
+    def archived_marks_path(self) -> Path:
+        return self.root / "marks-v1.csv"
+
+    def needs_migration(self) -> bool:
+        return self.legacy_marks_path.exists()
+
+    def _check_migrated(self) -> None:
+        if self.needs_migration():
+            raise LabelsError(f"{self.legacy_marks_path} holds marks of the old format: "
+                              + MIGRATE_HINT)
 
     # ---- aspects
 
@@ -191,178 +262,355 @@ class Labels:
         return aspects[name]
 
     def ensure_files(self) -> None:
-        """Creates the labels directory, the default vocabulary and the marks header."""
+        """Creates the labels directory, the default vocabulary and the log headers."""
         self.root.mkdir(parents=True, exist_ok=True)
         if not self.aspects_path.exists():
             self.aspects_path.write_text(DEFAULT_ASPECTS)
-        if not self.marks_path.exists():
-            self.marks_path.write_text(",".join(MARK_COLUMNS) + "\n")
+        for path, columns in ((self.marks_path, MARK_COLUMNS),
+                              (self.comments_path, COMMENT_COLUMNS)):
+            if not path.exists():
+                path.write_text(",".join(columns) + "\n")
 
-    # ---- marks
+    # ---- reading
 
     @contextlib.contextmanager
     def lock(self) -> Iterator[None]:
-        """Exclusive access for writers (appends and compaction)."""
+        """Exclusive access for writers (appends, compaction, migration)."""
         self.root.mkdir(parents=True, exist_ok=True)
         with (self.root / "lock").open("w") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             yield
 
-    def log(self) -> list[Mark]:
-        """All lines of the log, in file order (strict: raises on a malformed line)."""
-        marks, problems = self._read()
-        if problems:
-            raise LabelsError(f"{self.marks_path}: {problems[0]} (see `ca_gold_pan labels "
-                              "check`)")
-        return marks
-
-    def _read(self) -> tuple[list[Mark], list[str]]:
-        if not self.marks_path.exists():
+    @staticmethod
+    def _rows(path: Path, columns: tuple[str, ...]) -> tuple[list[tuple[int, dict]], list[str]]:
+        if not path.exists():
             return [], []
-        with self.marks_path.open(newline="") as f:
+        with path.open(newline="") as f:
             rows = list(csv.reader(f))
-        if not rows or tuple(rows[0]) != MARK_COLUMNS:
-            return [], [f"line 1: the header must be {','.join(MARK_COLUMNS)}"]
-        marks, problems = [], []
+        if not rows or tuple(rows[0]) != columns:
+            return [], [f"{path.name}, line 1: the header must be {','.join(columns)}"]
+        result, problems = [], []
         for n, row in enumerate(rows[1:], start=2):
-            if len(row) != len(MARK_COLUMNS):
-                problems.append(f"line {n}: {len(row)} fields, expected {len(MARK_COLUMNS)}")
+            if len(row) != len(columns):
+                problems.append(f"{path.name}, line {n}: {len(row)} fields, expected "
+                                f"{len(columns)}")
                 continue
-            d = dict(zip(MARK_COLUMNS, row))
+            result.append((n, dict(zip(columns, row))))
+        return result, problems
+
+    def _read_marks(self) -> tuple[list[Mark], list[str]]:
+        rows, problems = self._rows(self.marks_path, MARK_COLUMNS)
+        marks = []
+        for n, d in rows:
             try:
-                value = parse_value(d["value"]) if d["value"] != "" else None
+                tags = parse_tags(d["tags"])
+                if ",".join(tags) != d["tags"]:
+                    raise LabelsError(f"tags '{d['tags']}' are not in the stored form "
+                                      f"('{','.join(tags)}')")
+                step = parse_step(d["step"])
             except LabelsError as e:
-                problems.append(f"line {n}: {e}")
+                problems.append(f"{self.marks_path.name}, line {n}: {e}")
                 continue
-            marks.append(Mark(d["target"], d["aspect"], value, d["author"], d["time"],
-                              d["run"], d["note"]))
+            marks.append(Mark(d["target"], d["aspect"], tags, d["author"], d["time"],
+                              d["run"], step))
         return marks, problems
 
+    def _read_comments(self) -> tuple[list[Comment], list[str]]:
+        rows, problems = self._rows(self.comments_path, COMMENT_COLUMNS)
+        return [Comment(d["target"], d["author"], d["time"], d["run"], d["text"])
+                for _, d in rows], problems
+
+    def log(self) -> list[Mark]:
+        """All lines of the marks log, in file order (strict: raises on a malformed line)."""
+        self._check_migrated()
+        marks, problems = self._read_marks()
+        if problems:
+            raise LabelsError(f"{problems[0]} (see `ca_gold_pan labels check`)")
+        return marks
+
+    def comments_log(self) -> list[Comment]:
+        self._check_migrated()
+        comments, problems = self._read_comments()
+        if problems:
+            raise LabelsError(f"{problems[0]} (see `ca_gold_pan labels check`)")
+        return comments
+
     def current(self, marks: list[Mark] | None = None) -> list[Mark]:
-        """The current marks: the latest line per (target, aspect, author), without removed
-        ones, in the order of their lines."""
-        marks = self.log() if marks is None else marks
-        latest: dict[tuple[str, str, str], Mark] = {}
-        for m in marks:
-            latest.pop(m.key, None)     # re-insert: keeps the order of the latest lines
-            latest[m.key] = m
-        return [m for m in latest.values() if m.value is not None]
+        """The current marks: the latest line per (target, aspect, author, step), without
+        removed ones, in the order of their lines."""
+        return [m for m in _latest(self.log() if marks is None else marks) if m.tags]
+
+    def current_comments(self, comments: list[Comment] | None = None) -> list[Comment]:
+        return [c for c in _latest(self.comments_log() if comments is None else comments)
+                if c.text]
 
     def marks_of(self, target: str) -> list[Mark]:
+        """The current marks of a target, all steps."""
         return [m for m in self.current() if m.target == target]
 
-    def _check_new(self, target: str, aspect: str, author: str) -> None:
+    def comments_of(self, target: str) -> list[Comment]:
+        return [c for c in self.current_comments() if c.target == target]
+
+    def related_marks(self, target: str) -> list[Mark]:
+        """Observations related to a target: its marks at a step, and the marks of the same
+        rule, recipe and seed at other sizes (any step)."""
+        t = parse_target(target)
+        result = []
+        for m in self.current():
+            if m.target == target:
+                if m.step is not None:
+                    result.append(m)
+                continue
+            try:
+                o = parse_target(m.target)
+            except LabelsError:
+                continue
+            if (o.rule, o.init_recipe, o.seed) == (t.rule, t.init_recipe, t.seed):
+                result.append(m)
+        return result
+
+    def vocabulary(self) -> list[dict]:
+        """Tags in use: tag, aspect and the number of targets, most used first."""
+        counts: dict[tuple[str, str], set[str]] = {}
+        for m in self.current():
+            for tag in m.tags:
+                counts.setdefault((tag, m.aspect), set()).add(m.target)
+        return sorted(({"tag": tag, "aspect": aspect, "targets": len(targets)}
+                       for (tag, aspect), targets in counts.items()),
+                      key=lambda d: (-d["targets"], d["tag"], d["aspect"]))
+
+    # ---- writing
+
+    def _check_target(self, target: str, author: str, run: str) -> None:
         trajectory = parse_target(target)
-        self.aspect(aspect)
         if not AUTHOR_RE.match(author):
             raise LabelsError(f"Invalid author name '{author}'")
+        if run and not RUN_ID_RE.match(run):
+            raise LabelsError(f"Invalid run id '{run}'")
         if trajectory.init_recipe not in {r.id for r in self.store.list()}:
             raise LabelsError(f"Recipe {trajectory.init_recipe} of target '{target}' is not "
                               "in the store (a target needs the full id of a stored recipe)")
 
-    def _append(self, marks: list[Mark]) -> list[Mark]:
-        """Appends lines (under the lock), giving them times strictly after the last line."""
-        with self.lock():
-            self.ensure_files()
-            log = self.log()
-            last = max((_parse_time(m.time) for m in log), default=None)
-            written = []
-            for m in marks:
-                t = datetime.datetime.now().astimezone()
-                if last is not None and t <= last:
-                    t = last + datetime.timedelta(microseconds=1)
-                last = t
-                written.append(replace(m, time=t.isoformat(timespec="microseconds")))
-            buffer = io.StringIO()
-            writer = csv.writer(buffer, lineterminator="\n")
-            for m in written:
-                writer.writerow([m.target, m.aspect, format_value(m.value), m.author, m.time,
-                                 m.run, m.note])
-            with self.marks_path.open("a", newline="") as f:
+    @staticmethod
+    def _stamp(lines: list, last: datetime.datetime | None) -> list:
+        """Lines with times strictly after `last` and each other."""
+        stamped = []
+        for line in lines:
+            t = datetime.datetime.now().astimezone()
+            if last is not None and t <= last:
+                t = last + datetime.timedelta(microseconds=1)
+            last = t
+            stamped.append(replace(line, time=t.isoformat(timespec="microseconds")))
+        return stamped
+
+    @staticmethod
+    def _write_rows(path: Path, lines: list, header: tuple[str, ...] | None = None,
+                    mode: str = "a") -> None:
+        buffer = io.StringIO()
+        writer = csv.writer(buffer, lineterminator="\n")
+        if header:
+            writer.writerow(header)
+        for line in lines:
+            writer.writerow(line.row())
+        if mode == "a":
+            with path.open("a", newline="") as f:
                 f.write(buffer.getvalue())
-            return written
+        else:
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text(buffer.getvalue())
+            tmp.replace(path)
 
-    def set_marks(self, target: str, values: dict[str, float], run: str = "", note: str = "",
-                  author: str | None = None,
-                  notes: dict[str, str] | None = None) -> list[Mark]:
-        """Sets (or changes) marks of aspects on a target; `notes` gives a note per aspect
-        (instead of the same `note` for all)."""
-        author = author or default_author()
-        if not values:
-            raise LabelsError("No marks given: expected ASPECT=VALUE")
-        if run and not RUN_ID_RE.match(run):
-            raise LabelsError(f"Invalid run id '{run}'")
-        for aspect, value in values.items():
-            self._check_new(target, aspect, author)
-            parse_value(repr(value))
-        if notes is not None:
-            if note:
-                raise LabelsError("Give either one note or a note per aspect")
-            if set(notes) - set(values):
-                raise LabelsError("A note needs a mark of its aspect: "
-                                  + ", ".join(sorted(set(notes) - set(values))))
-        return self._append([Mark(target, a, float(v), author, "", run,
-                                  (notes or {}).get(a, "") if notes is not None else note)
-                             for a, v in values.items()])
+    def _append(self, marks: list[Mark] = (), comments: list[Comment] = ()) -> tuple[list, list]:
+        """Appends lines (under the lock), giving them times after the last line of their log."""
+        with self.lock():
+            self._check_migrated()
+            self.ensure_files()
+            last = max((_parse_time(m.time) for m in self.log()), default=None)
+            marks = self._stamp(list(marks), last)
+            last = max((_parse_time(c.time) for c in self.comments_log()), default=None)
+            comments = self._stamp(list(comments), last)
+            if marks:
+                self._write_rows(self.marks_path, marks)
+            if comments:
+                self._write_rows(self.comments_path, comments)
+            return marks, comments
 
-    def remove_marks(self, target: str, aspects: list[str], run: str = "", note: str = "",
-                     author: str | None = None) -> list[Mark]:
-        """Removes the author's current marks of aspects on a target."""
+    def set_marks(self, target: str, tags: dict[str, str | list[str]], run: str = "",
+                  step: int | None = None, author: str | None = None) -> list[Mark]:
+        """Sets (replaces) the tags of aspects on a target, at a step or for the run as
+        measured; an aspect with no tags removes its mark."""
         author = author or default_author()
+        if not tags:
+            raise LabelsError("No marks given: expected ASPECT=TAG,TAG")
+        self._check_target(target, author, run)
+        if step is not None and step < 0:
+            raise LabelsError("The step must be >= 0")
         current = {m.key for m in self.current()}
-        for aspect in aspects:
-            self.aspect(aspect, for_writing=False)
-            if (target, aspect, author) not in current:
-                raise LabelsError(f"No mark of '{aspect}' by {author} on {target}")
-        return self._append([Mark(target, a, None, author, "", run, note) for a in aspects])
+        lines = []
+        for aspect, given in tags.items():
+            self.aspect(aspect, for_writing=bool(parse_tags(given)))
+            parsed = parse_tags(given)
+            if not parsed and (target, aspect, author, step) not in current:
+                raise LabelsError(f"No mark of '{aspect}' by {author} on {target}"
+                                  + (f" at step {step}" if step is not None else ""))
+            lines.append(Mark(target, aspect, parsed, author, "", run, step))
+        return self._append(marks=lines)[0]
+
+    def remove_marks(self, target: str, aspects: list[str], run: str = "",
+                     step: int | None = None, author: str | None = None) -> list[Mark]:
+        """Removes the author's current marks of aspects on a target (at a step)."""
+        return self.set_marks(target, {a: () for a in aspects}, run=run, step=step,
+                              author=author)
+
+    def set_comment(self, target: str, text: str, run: str = "",
+                    author: str | None = None) -> Comment:
+        """Sets (replaces) the author's comment on a target; an empty text removes it."""
+        author = author or default_author()
+        self._check_target(target, author, run)
+        text = text.strip()
+        if not text and not any(c.key == (target, author) for c in self.current_comments()):
+            raise LabelsError(f"No comment by {author} on {target}")
+        return self._append(comments=[Comment(target, author, "", run, text)])[1][0]
 
     def compact(self) -> tuple[int, int]:
-        """Rewrites the log with only the current marks; returns (lines before, after)."""
+        """Rewrites both logs with only the current lines; returns (lines before, after)."""
         with self.lock():
-            log = self.log()
-            current = self.current(log)
-            buffer = io.StringIO()
-            writer = csv.writer(buffer, lineterminator="\n")
-            writer.writerow(MARK_COLUMNS)
-            for m in current:
-                writer.writerow([m.target, m.aspect, format_value(m.value), m.author, m.time,
-                                 m.run, m.note])
+            self._check_migrated()
+            marks, comments = self.log(), self.comments_log()
+            kept_marks, kept_comments = self.current(marks), self.current_comments(comments)
             if self.marks_path.exists():
-                tmp = self.marks_path.with_suffix(".csv.tmp")
-                tmp.write_text(buffer.getvalue())
-                tmp.replace(self.marks_path)
-            return len(log), len(current)
+                self._write_rows(self.marks_path, kept_marks, MARK_COLUMNS, mode="w")
+            if self.comments_path.exists():
+                self._write_rows(self.comments_path, kept_comments, COMMENT_COLUMNS, mode="w")
+            return len(marks) + len(comments), len(kept_marks) + len(kept_comments)
+
+    # ---- migration from marks of values and notes
+
+    def migration(self) -> tuple[list[Mark], list[str]]:
+        """What `migrate()` would write: the new marks (times, authors and runs kept), and
+        a readable report, one line per old mark."""
+        rows, problems = self._rows(self.legacy_marks_path, LEGACY_MARK_COLUMNS)
+        if problems:
+            raise LabelsError(problems[0])
+        latest = _latest([_Legacy(d) for _, d in rows])
+        marks, report = [], []
+        for old in latest:
+            d = old.d
+            if d["value"] == "":
+                continue                        # a removed mark
+            try:
+                tags = parse_tags(d["note"]) or (SEEN,)
+            except LabelsError:
+                tags = parse_tags(re.sub(r"[^a-z0-9.=+,\s_-]+", "-", d["note"].lower())) or (SEEN,)
+            marks.append(Mark(d["target"], d["aspect"], tags, d["author"], d["time"],
+                              d["run"], None))
+            report.append(f"{d['run'] or d['target']}  {d['aspect']}: "
+                          f"{d['value']} '{d['note']}' -> {','.join(tags)}")
+        return marks, report
+
+    def migrate(self) -> list[str]:
+        """Converts marks of the first format (values in [0, 1] and notes) to tags: tags are
+        the note split at commas (no note: `seen`), values are dropped. The old log is
+        renamed marks-v1.csv; aspects.yaml loses its zero / one keys. Returns the report."""
+        with self.lock():
+            if not self.needs_migration():
+                raise LabelsError("Nothing to migrate: no marks.csv of the old format")
+            if self.marks_path.exists() and self._read_marks()[0]:
+                raise LabelsError(f"{self.marks_path} already has marks: not migrating over "
+                                  "them")
+            marks, report = self.migration()
+            self.root.mkdir(parents=True, exist_ok=True)
+            self._write_rows(self.marks_path, sorted(marks, key=lambda m: m.time),
+                             MARK_COLUMNS, mode="w")
+            if self.aspects_path.exists():
+                self.aspects_path.write_text(migrate_aspects_text(self.aspects_path.read_text()))
+            self.legacy_marks_path.replace(self.archived_marks_path)
+            self.ensure_files()
+            return report
 
     def check(self) -> list[str]:
         """All problems of the labels files (empty: fine)."""
+        if self.needs_migration():
+            return [f"{self.legacy_marks_path}: marks of the old format; " + MIGRATE_HINT]
         try:
             aspects = {a.name: a for a in self.aspects()}
         except LabelsError as e:
             return [str(e)]
-        marks, problems = self._read()
         recipes = {r.id for r in self.store.list()}
-        last = None
-        for n, m in enumerate(marks, start=2):
-            where = f"{self.marks_path.name}, mark {n - 1} ({m.target}, {m.aspect})"
-            if m.aspect not in aspects:
-                problems.append(f"{where}: unknown aspect")
+        marks, problems = self._read_marks()
+        comments, comment_problems = self._read_comments()
+        problems += comment_problems
+
+        def common(where: str, line, last):
             try:
-                if parse_target(m.target).init_recipe not in recipes:
+                if parse_target(line.target).init_recipe not in recipes:
                     problems.append(f"{where}: recipe not in the store")
             except LabelsError as e:
                 problems.append(f"{where}: {e}")
-            if not AUTHOR_RE.match(m.author):
-                problems.append(f"{where}: invalid author '{m.author}'")
-            if m.run and not RUN_ID_RE.match(m.run):
-                problems.append(f"{where}: invalid run id '{m.run}'")
+            if not AUTHOR_RE.match(line.author):
+                problems.append(f"{where}: invalid author '{line.author}'")
+            if line.run and not RUN_ID_RE.match(line.run):
+                problems.append(f"{where}: invalid run id '{line.run}'")
             try:
-                t = _parse_time(m.time)
+                t = _parse_time(line.time)
                 if last is not None and t <= last:
-                    problems.append(f"{where}: time {m.time} is not after the previous line's")
-                last = t
+                    problems.append(f"{where}: time {line.time} is not after the previous "
+                                    "line's")
+                return t
             except ValueError as e:
-                problems.append(f"{where}: invalid time '{m.time}' ({e})")
+                problems.append(f"{where}: invalid time '{line.time}' ({e})")
+                return last
+
+        last = None
+        for n, m in enumerate(marks, start=1):
+            where = f"{self.marks_path.name}, mark {n} ({m.target}, {m.aspect})"
+            if m.aspect not in aspects:
+                problems.append(f"{where}: unknown aspect")
+            last = common(where, m, last)
+        last = None
+        for n, c in enumerate(comments, start=1):
+            last = common(f"{self.comments_path.name}, comment {n} ({c.target})", c, last)
         return problems
+
+
+@dataclass(frozen=True)
+class _Legacy:
+    d: dict
+
+    @property
+    def key(self) -> tuple:
+        return self.d["target"], self.d["aspect"], self.d["author"]
+
+
+def migrate_aspects_text(text: str) -> str:
+    """aspects.yaml without the zero / one keys of the first format (comments and other keys
+    kept as they are)."""
+    lines = []
+    skipping = False
+    for line in text.splitlines(keepends=True):
+        m = re.match(r"^(\s*-?\s*)(zero|one):", line)
+        if m:
+            skipping = True
+            continue
+        if skipping and re.match(r"^\s{4,}\S", line) and not re.match(r"^\s*-?\s*\w+:", line):
+            continue                            # continuation of a skipped value
+        skipping = False
+        lines.append(line)
+    text = "".join(lines)
+    # The docs of the default aspects, as in DEFAULT_ASPECTS (other docs stay).
+    for old, new in (
+            ("How interesting the run is, all things considered.",
+             "The run as a whole (e.g. seen, fireworks, rich-dynamics, partition)."),
+            ("Localized structures that move (gliders, spaceships, travelling waves).",
+             "Localized structures that move (e.g. hv-glider, diagonal-spaceship, glider-train)."),
+            ("Visual texture of the field (patterns, domains, fronts) beyond noise or uniformity.",
+             "Visual texture of the field (e.g. labyrinth, maze, islands, fractal-filler).")):
+        text = text.replace(f"doc: {old}\n", f"doc: {new}\n")
+    return text.replace(
+        "# Each aspect: name (lower case, digits, _; it becomes a column), doc, zero and one (what\n"
+        "# the ends of the scale [0, 1] mean), since (date),",
+        "# Each aspect: name (lower case, digits, _; it becomes a column), doc (what its tags\n"
+        "# describe), since (date),")
 
 
 def parse_aspects(text: str, where: str) -> list[Aspect]:
@@ -378,6 +626,9 @@ def parse_aspects(text: str, where: str) -> list[Aspect]:
     for n, item in enumerate(data, start=1):
         if not isinstance(item, dict):
             raise LabelsError(f"{where}: aspect {n} is not a mapping")
+        if any(k in item for k in LEGACY_ASPECT_KEYS):
+            raise LabelsError(f"{where}: aspect {n} has zero / one of the old marks: "
+                              + MIGRATE_HINT)
         missing = [k for k in ASPECT_KEYS if k not in item]
         unknown = [k for k in item if k not in ASPECT_KEYS]
         if missing or unknown:
@@ -391,10 +642,7 @@ def parse_aspects(text: str, where: str) -> list[Aspect]:
             raise LabelsError(f"{where}: aspect name '{name}': lower case letters, digits, _")
         if name in names:
             raise LabelsError(f"{where}: aspect '{name}' is listed twice")
-        if name.endswith("_note"):
-            raise LabelsError(f"{where}: aspect name '{name}': names ending in _note are "
-                              "taken by the note columns of the catalog")
-        if name in column_names or name in RESERVED_NAMES or f"{name}_note" in column_names:
+        if name in column_names or name in RESERVED_NAMES:
             raise LabelsError(f"{where}: aspect name '{name}' is taken by a run column or "
                               "the catalog")
         if values["status"] not in ASPECT_STATUSES:

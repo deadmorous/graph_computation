@@ -1233,6 +1233,122 @@ deterministic initial states and repeated seeds (backlog 000005).
 (`sum9-uniform`), review stratified; other families a research track after M6. (d) about
 1 GB per state count for 3, 4, 5. (f) split between n and s. (g) recipes as above.
 
+## M6.1 in detail: tags instead of mark values (2026-12-14)
+
+Status: implemented 2026-12-14; real labels migrated 2026-12-15 (48 marks); see Progress.
+
+From classifying the example rules. Mark values in [0, 1] say little: the user can't give a
+meaningful value beyond "above 0.5", and has been using notes as comma-separated tag lists
+(24 notes by 2026-12-14). Marks become **tags per aspect**, plus a free **comment** per run,
+plus **observations** outside the protocol (another size, a later step).
+
+### Facts
+
+- `labels/marks.csv` (52 lines in the real data): `target, aspect, value, author, time, run,
+  note`; the latest line per (target, aspect, author) wins, an empty value removes.
+  `aspects.yaml`: `name, doc, zero, one, since, status`; three aspects: overall,
+  moving_structures, texture.
+- The catalog makes `runs_marked` from `marks_wide`: one value column per active aspect,
+  `<aspect>_note`, `mark_notes`, `mark_count`, `mark_authors`, `mark_time`.
+- "Reviewed" means "has a mark": the review and unmarked presets use `mark_count IS NULL`.
+- A trajectory at another size is already its own target: "Show at size" opens it, and marks
+  given there belong to it. Steps are not part of anything.
+- Filters on lists need a reduction to a number: no way to filter a list of tags yet.
+
+### Scope
+
+1. **Marks: tags per aspect, no values.** A mark is the set of tags one author gives one
+   aspect of one target, optionally **at a step**: key (target, aspect, author, step), where
+   an empty step means the run as measured (the protocol). The latest line per key wins; an
+   empty tag list removes the mark.
+   - Tags: lower case letters, digits and `- . = +`, starting with a letter or digit
+     (`hv-glider`, `period=2`); no spaces, commas or `_` (it would be used interchangeably
+     with `-`). Input is lower-cased; spaces and `_` become `-`.
+   - New log `labels/tags.csv`: `target, aspect, tags, author, time, run, step` (`tags`
+     comma-separated, sorted, unique).
+   - `aspects.yaml` loses `zero` and `one`: `name, doc, since, status`.
+   - The verdict tag `seen` (any aspect, usually overall) marks a run as reviewed when there
+     is nothing else to say. A "seen" button in the marks panel toggles it in overall
+     (key `0`, shown in the button's tooltip and the key help).
+2. **Comments: a separate table**, `labels/comments.csv`: `target, author, time, run, text`,
+   latest per (target, author) wins, empty text removes. Why separate: comments have
+   another shape (one free text per run and author, not per aspect), are not tags (not split,
+   not counted in the vocabulary), and keeping them apart leaves the tags log clean for
+   analysis (M7). Comments are about a trajectory, not a step: mention steps in the text.
+3. **Migration**, one time, by a command (`labels migrate`, a dry run printing the result
+   first):
+   - every current mark becomes a mark of its aspect with tags = its note split at commas,
+     trimmed, lower-cased, spaces to `-` (`fractal-filler 1` → `fractal-filler-1`); a mark
+     without a note gets `seen`; values are dropped;
+   - `aspects.yaml` is rewritten without `zero` / `one` (docs adjusted);
+   - the old `marks.csv` is renamed `marks-v1.csv` and kept as history; nothing reads it.
+4. **Catalog.**
+   - `marks_log`, `marks` (current) over `tags.csv`, with `tags` as `VARCHAR[]` and `step`;
+     `tags_long`: one row per (target, aspect, author, step, tag), for counting;
+     `tag_vocabulary`: tag, aspect, count of targets.
+   - `comments` (current), `comments_log`.
+   - `marks_wide` / `runs_marked` per trajectory, marks without a step only: one column per
+     active aspect, the **list** of its tags (all authors, sorted, unique); `tags`: all tags
+     of all aspects; `comment` (all authors, `author: text`, joined by ` | `);
+     `observations`: the other marks related to the trajectory, i.e. marks at a step on it,
+     and marks on the same rule, recipe and seed at other sizes, as text such as
+     `chaotizes (500x500, step 1300)`; `mark_count`, `mark_authors`, `mark_time` as now
+     (a run with only a comment is not "marked").
+   - Reserved names: `tags`, `comment`, `observations` instead of `<aspect>_note`,
+     `mark_notes`.
+5. **Filters on lists of text.** `texture ~ maze`, `tags ~ glider`: `~` / `=` hold if any
+   element matches, `!~` / `!=` if none does. Lists of numbers still need a reduction or an
+   element.
+6. **Run view.**
+   - Marks grid, one row per aspect: name, its tags as chips (× removes one), an input adding
+     tags (Enter or comma; suggestions from the tags already used in that aspect, then in
+     others), ↺ revert. An aspect is dirty when its tag set differs from the saved one.
+   - A comment box under the grid, dirty like an aspect. One Save (`s`) writes dirty
+     aspects and the comment; leaving a run saves as now.
+   - **Observation selector** above the grid: "the run as measured" (default) or "at step
+     N" (the viewer's step), and existing observations of this trajectory. The grid edits
+     the marks of the selected one. When the viewer is past the measured steps, a hint
+     offers switching to "at step N"; switching is explicit, not automatic, so tags never
+     land on a step by accident.
+   - "Other observations" list: the related marks (other sizes of the same rule, recipe and
+     seed; steps), each a link opening that trajectory at that step (`#/view?key=...&step=N`
+     goes to the step on load).
+   - A "seen" toggle button (key `0`) adds or removes `seen` in overall; the digit keys of
+     values go; `s` saves.
+7. **Table and presets.** Tag columns show as text lists. Presets: `highest-overall` goes,
+   `noted` becomes "Tagged (latest first)", plus "Commented"; review and unmarked stay
+   (`seen` counts as marked). Filter placeholder examples with tags.
+8. **CLI and API.**
+   - `ca_gold_pan mark RUN texture=maze,islands overall=seen [--step N] [--comment TEXT]`,
+     `--remove ASPECT`; `marks` lists tags, `--comments`; `tags` lists the vocabulary with
+     counts.
+   - `POST /api/marks {target, run, step, tags: {aspect: [..]}, remove: [aspect],
+     comment: text|null}`; `GET /api/marks?target=` gives marks, comments and related
+     observations; `GET /api/tags` the vocabulary.
+9. **Docs and tests.** README, CLAUDE.md, labels docstring; tests of the log (keys with
+   steps, removal, tag normalization), migration (on a copy of today's 52-line log
+   pattern), views, list-of-text filters, API, the run view (headless Chrome test).
+
+### Steps
+
+1. `labels.py`: tags log, comments log, aspects without zero / one, migration; tests.
+2. Catalog views and list-of-text filters; tests.
+3. CLI and API; tests.
+4. Run view (grid of chips, comment, observation selector, related observations, keys) and
+   table / presets; Playwright over a copy of the real labels.
+5. Migrate the real labels (dry run shown to the user first); docs; Progress.
+
+### Decisions (2026-12-14)
+
+(a) Values are dropped entirely, overall included. (b) Aspects stay, as input slots; tags are
+free per aspect with suggestions, searchable across aspects. (c) Reviewed = the verdict tag
+`seen`, not a separate flag. (d) Other sizes via their own trajectories, linked as related
+observations; an optional step on marks, instead of a notation inside tags. (e) A free
+comment per run and author, in a separate table (`comments.csv`).
+
+Confirmed with changes (2026-12-14): `seen` gets a visible toggle button (key `0`); no `_`
+in tags (typed `_` becomes `-`); step observations switched explicitly, with a hint.
+
 ## Progress
 
 **2026-12-09, M1 implemented** (commits `8fdd72f` .. this one):
@@ -1540,3 +1656,35 @@ Decisions made while implementing:
   page twice; controls above the field; row 48, `j` x3 with a mark, back: page 2, run 51
   highlighted and in view, one page fetched; back from page 1: no query; Marks preset opens
   a run and `j` walks it; the browser's Back returns to the table; no page errors.
+
+**2026-12-14, M6.1 (tags instead of mark values):**
+
+- `labels.py`: marks are tag sets per (target, aspect, author, step) in `labels/tags.csv`;
+  comments per (target, author) in `labels/comments.csv`; `aspects.yaml` without zero / one;
+  tags normalized (lower case, spaces and `_` to `-`, alphabet `a-z 0-9 - . = +`);
+  `related_marks` (steps on the target, other sizes of the same rule, recipe and seed),
+  `vocabulary`; `migration()` / `migrate()` from `marks.csv` (notes split at commas, no note
+  → `seen`, values dropped, `marks.csv` kept as `marks-v1.csv`). Old files make commands
+  ask for `labels migrate`.
+- Catalog: `marks_log` / `marks` with `tags VARCHAR[]` and `step`, `tags_long`,
+  `tag_vocabulary`, `comments_log` / `comments`, `marks_by_base`; `runs_marked` with a tag
+  list per aspect, `tags`, `comment`, `observations` (e.g. `texture: chaotizes (64x64, step
+  1300) | overall: chaotizes (500x500)`).
+- Filters on lists of text: `~` / `=` any element, `!~` / `!=` none.
+- CLI: `mark RUN aspect=tag,tag [--step N] [--comment TEXT] [--remove ASPECT]`, `marks
+  [--tag T] [--comments]`, `tags`, `labels migrate [--apply]`. API: `POST /api/marks
+  {target, run, step, tags, remove, comment}` returning the target's labels, `GET
+  /api/marks` (marks, comments, related), `GET /api/tags`.
+- Run view: observation selector ("the run as measured" / steps / "at the viewer's step"),
+  a hint past the measured steps, per aspect tag chips with suggestions from tags in use,
+  ↺ revert, a comment box, a "seen" button (key `0`), related observations as links
+  (`#/view?key=...&step=N` opens at the step). Presets: tagged, commented, observed, tags;
+  highest-overall and noted gone.
+- Tests: 114 pass (labels rewritten: tags, comments, steps, related, migration; views;
+  CLI; API). Playwright over a migrated copy of the real labels: chips loaded, a tag typed
+  and normalized, seen by button and key, comment, save and stored, revert, the hint past
+  1000 steps and an observation at 1300 saved by Enter, back to the run as measured,
+  opening at a step, the related 500x500 link, `tags ~ fine` in the table; no page errors.
+- Dry run on the real labels: 48 current marks become tags (e.g. `fractal-filler 1` →
+  `fractal-filler-1`); applied 2026-12-15 on the user's go: 48 marks on 41 trajectories,
+  `labels check` ok.

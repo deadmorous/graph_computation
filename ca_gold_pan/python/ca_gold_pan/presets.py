@@ -6,8 +6,8 @@ Built-in presets are below; the user's own are files `$CA_GOLD_PAN_DATA/queries/
     title: Gliders, by texture
     sql: |
       SELECT * FROM runs_marked WHERE scan = $scan
-    filters: [texture_note ~ glider, mean(activity) > 0.05]
-    sort: [{field: texture, dir: desc}]
+    filters: [moving_structures ~ glider, mean(activity) > 0.05]
+    sort: [{field: texture, dir: asc}]
     hidden: [rule_canonical, init_hash]     # without it, the global choice of the UI
 
 `$scan` in the SQL stands for a scan's name (as an SQL string): the scan opened last in the
@@ -100,9 +100,13 @@ BUILTIN = [
            "      ORDER BY hash(run_index, 'review')) AS stratum_rank\n"
            "  FROM runs_marked WHERE scan = $scan AND mark_count IS NULL)\n"
            "ORDER BY stratum_rank, hash(run_index, 'review')"),
-    Preset("highest-overall", "Highest overall",
-           "SELECT * FROM runs_marked WHERE scan = $scan AND overall IS NOT NULL\n"
-           "ORDER BY overall DESC"),
+    Preset("tagged", "Tagged runs (latest first)",
+           "SELECT * FROM runs_marked WHERE scan = $scan AND mark_count IS NOT NULL\n"
+           "ORDER BY mark_time DESC"),
+    Preset("commented", "Runs with comments",
+           "SELECT * FROM runs_marked WHERE scan = $scan AND comment IS NOT NULL"),
+    Preset("observed", "Runs with related observations (other sizes, steps)",
+           "SELECT * FROM runs_marked WHERE scan = $scan AND observations IS NOT NULL"),
     Preset("not-frozen-not-noise", "Not frozen, not noise",
            "SELECT * FROM runs_marked WHERE scan = $scan\n"
            "  AND NOT is_frozen(activity) AND NOT is_noise(state_entropy, spatial_corr_d1)"),
@@ -110,14 +114,13 @@ BUILTIN = [
            "SELECT * FROM runs_marked WHERE scan = $scan\nORDER BY activity_mean DESC"),
     Preset("rules", "One row per rule (summary)",
            "SELECT rule, any_value(rule_origin) AS origin, count(*) AS runs,\n"
-           "       max(activity_mean) AS max_activity, max(overall) AS max_overall\n"
+           "       max(activity_mean) AS max_activity,\n"
+           "       list_sort(list_distinct(flatten(list(tags)))) AS tags\n"
            "FROM runs_marked WHERE scan = $scan GROUP BY rule"),
-    Preset("noted", "Runs with notes",
-           "SELECT * FROM runs_marked WHERE scan = $scan AND mark_notes IS NOT NULL\n"
-           "ORDER BY mark_time DESC"),
     Preset("scans", "Scans", "SELECT * FROM scans"),
-    Preset("marks", "Marks (current, one row per aspect and author)",
+    Preset("marks", "Marks (current, one row per aspect, author and step)",
            "SELECT * FROM marks ORDER BY time DESC"),
+    Preset("tags", "Tags in use", "SELECT * FROM tag_vocabulary"),
 ]
 for _p in BUILTIN:
     _p.builtin = True

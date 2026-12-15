@@ -14,6 +14,7 @@ from ca_gold_pan import scan as scan_mod
 from ca_gold_pan.catalog import Catalog, query
 from ca_gold_pan.cli import main
 from ca_gold_pan.labels import Labels
+from ca_gold_pan.spec import Trajectory
 from ca_gold_pan.store import RecipeStore
 
 TINY = """\
@@ -109,26 +110,44 @@ def test_marks_views(data_dir, tmp_path):
     labels = Labels()
     t0 = scan.spec.run_at(0).trajectory.key
     t1 = scan.spec.run_at(1).trajectory.key
-    labels.set_marks(t0, {"overall": 0.8, "texture": 0.4}, run="tiny:0", note="x")
-    labels.set_marks(t0, {"overall": 0.6})
-    labels.set_marks(t0, {"overall": 0.2}, author="bob")
-    labels.set_marks(t1, {"texture": 1})
+    labels.set_marks(t0, {"overall": "fireworks", "texture": "maze,islands"}, run="tiny:0")
+    labels.set_marks(t0, {"overall": "torch"})
+    labels.set_marks(t0, {"overall": "seen"}, author="bob")
+    labels.set_marks(t0, {"texture": "chaotizes"}, step=1300)
+    labels.set_marks(t1, {"texture": "x"})
     labels.remove_marks(t1, ["texture"])
     con = Catalog().connect()
-    assert rows(con, "SELECT count(*) FROM marks_log") == [(6,)]
-    assert sorted(rows(con, "SELECT target, aspect, author, value FROM marks")) == sorted(
-        (m.target, m.aspect, m.author, m.value) for m in labels.current())
-    assert rows(con, "SELECT run, note FROM marks_log WHERE value = 0.6") == [("", "")]
-    wide = rows(con, "SELECT overall, texture, moving_structures, mark_count, mark_authors "
-                     "FROM marks_wide WHERE target = ?", [t0])
-    assert wide == [(pytest.approx(0.4), 0.4, None, 3, ["alice", "bob"])]
-    marked = rows(con, "SELECT run_index, overall FROM runs_marked WHERE overall IS NOT NULL")
-    assert marked == [(0, pytest.approx(0.4))]
+    assert rows(con, "SELECT count(*) FROM marks_log") == [(7,)]
+    key = repr
+    assert sorted(rows(con, "SELECT target, aspect, author, step, tags FROM marks"), key=key) == sorted(
+        ((m.target, m.aspect, m.author, m.step, list(m.tags)) for m in labels.current()), key=key)
+    assert rows(con, "SELECT run, tags FROM marks_log WHERE list_contains(tags, 'torch')") == [
+        ("", ["torch"])]
+    wide = rows(con, "SELECT overall, texture, moving_structures, tags, mark_count, "
+                     "mark_authors FROM marks_wide WHERE target = ?", [t0])
+    assert wide == [(["seen", "torch"], ["islands", "maze"], None,
+                     ["islands", "maze", "seen", "torch"], 4, ["alice", "bob"])]
+    assert rows(con, "SELECT tag, targets FROM tag_vocabulary WHERE tag = 'maze'") == [("maze", 1)]
+    assert rows(con, "SELECT count(*) FROM tags_long") == [(5,)]
+    marked = rows(con, "SELECT run_index, overall, observations FROM runs_marked "
+                       "WHERE mark_count IS NOT NULL")
+    assert marked == [(0, ["seen", "torch"], "texture: chaotizes (16x16, step 1300)")]
+    # Other sizes of the same rule, recipe and seed are related observations; comments.
+    t = scan.spec.run_at(0).trajectory
+    other_size = Trajectory(t.rule, t.init_recipe, 500, 500, t.seed).key
+    labels.set_marks(other_size, {"overall": "chaotizes"})
+    labels.set_comment(t0, "nice")
+    labels.set_comment(t0, "meh", author="bob")
+    con = Catalog().connect()
+    got = rows(con, "SELECT observations, comment FROM runs_marked WHERE run_index = 0")
+    assert got == [("texture: chaotizes (16x16, step 1300) | overall: chaotizes (500x500)",
+                    "alice: nice | bob: meh")]
+    assert rows(con, "SELECT count(*) FROM comments") == [(2,)]
     # The vocabulary decides the columns: a new aspect is a new column, retired ones go.
     labels.aspects_path.write_text(labels.aspects_text().replace("status: active\n- name: texture",
                                                                  "status: retired\n- name: texture")
-                                   + "- {name: growth, doc: d, zero: z, one: o, "
-                                     "since: 2026-12-12, status: active}\n")
+                                   + "- {name: growth, doc: d, since: 2026-12-12, "
+                                     "status: active}\n")
     cols = [r[0] for r in rows(Catalog().connect(), "DESCRIBE marks_wide")]
     assert "growth" in cols and "moving_structures" not in cols and "texture" in cols
 
@@ -195,34 +214,45 @@ def test_query_pages(data_dir, tmp_path):
 def test_cli_mark_and_query(data_dir, tmp_path, capsys):
     scan = tiny_scan(tmp_path)
     t2 = scan.spec.run_at(2).trajectory
-    assert main(["mark", "tiny:2", "overall=0.7", "texture=0.1", "--note", "n"]) == 0
-    assert main(["mark", "tiny:2", "overall=0.9"]) == 0
+    assert main(["mark", "tiny:2", "overall=fireworks", "texture=maze,Islands",
+                 "--comment", "nice"]) == 0
+    assert main(["mark", "tiny:2", "overall=seen"]) == 0
     assert main(["mark", "tiny:2", "--remove", "texture"]) == 0
+    assert main(["mark", "tiny:2", "texture=chaotizes", "--step", "1300"]) == 0
     # By trajectory, with the recipe by name: the target has the full recipe id.
     spec = {"rule": t2.rule, "init_recipe": RecipeStore().name_of(t2.init_recipe),
             "width": t2.width, "height": t2.height, "seed": t2.seed}
-    assert main(["mark", "--spec", json.dumps(spec), "moving_structures=0.5"]) == 0
+    assert main(["mark", "--spec", json.dumps(spec), "moving_structures=hv-glider"]) == 0
     capsys.readouterr()
 
-    for bad in (["mark", "tiny:2"], ["mark", "tiny:2", "bogus=1"], ["mark", "tiny:2", "overall=2"],
-                ["mark", "overall=1"], ["mark", "tiny:2", "tiny:3", "overall=1"],
-                ["mark", "tiny:2", "overall=1", "--remove", "overall"],
-                ["mark", "tiny:2", "--remove", "texture"], ["mark", "tiny:999", "overall=1"]):
+    for bad in (["mark", "tiny:2"], ["mark", "tiny:2", "bogus=x"], ["mark", "tiny:2", "overall=a/b"],
+                ["mark", "tiny:2", "overall="], ["mark", "overall=x"],
+                ["mark", "tiny:2", "tiny:3", "overall=x"],
+                ["mark", "tiny:2", "overall=x", "--remove", "overall"],
+                ["mark", "tiny:2", "--remove", "texture"], ["mark", "tiny:999", "overall=x"]):
         assert main(bad) == 2, bad
     capsys.readouterr()
 
     assert main(["marks", "--run", "tiny:2", "--json"]) == 0
     page = json.loads(capsys.readouterr().out)
-    got = {r[1]: r[2] for r in page["rows"]}
-    assert got == {"overall": 0.9, "moving_structures": 0.5} and page["total"] == 2
+    got = {(r[1], r[6]): r[2] for r in page["rows"]}
+    assert got == {("overall", None): ["seen"], ("moving_structures", None): ["hv-glider"],
+                   ("texture", 1300): ["chaotizes"]} and page["total"] == 3
+    assert main(["marks", "--tag", "seen", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["total"] == 1
     assert main(["marks", "--log", "--csv"]) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[0] == "target,aspect,value,author,time,run,note" and len(out) == 6
+    assert out[0] == "target,aspect,tags,author,time,run,step" and len(out) == 7
+    assert main(["marks", "--comments", "--json"]) == 0
+    assert [r[4] for r in json.loads(capsys.readouterr().out)["rows"]] == ["nice"]
+    assert main(["tags", "--json"]) == 0
+    assert {r[0] for r in json.loads(capsys.readouterr().out)["rows"]} == {
+        "seen", "hv-glider", "chaotizes"}
 
     assert main(["sql", "SELECT run_index, overall FROM runs_marked", "--order-by",
-                 "overall DESC NULLS LAST, run_index", "--page-size", "3", "--json"]) == 0
+                 "overall NULLS LAST, run_index", "--page-size", "3", "--json"]) == 0
     page = json.loads(capsys.readouterr().out)
-    assert page["rows"] == [[2, 0.9], [0, None], [1, None]] and page["total"] == 8
+    assert page["rows"] == [[2, ["seen"]], [0, None], [1, None]] and page["total"] == 8
     assert main(["sql", "SELECT run_index FROM runs ORDER BY run_index", "--page", "3",
                  "--page-size", "3"]) == 0
     captured = capsys.readouterr()
@@ -238,7 +268,7 @@ def test_cli_mark_and_query(data_dir, tmp_path, capsys):
         "overall", "moving_structures", "texture"]
     assert main(["labels", "check"]) == 0
     assert main(["labels", "compact"]) == 0
-    assert "5 lines -> 2" in capsys.readouterr().err
+    assert "7 lines -> 4" in capsys.readouterr().err
     assert main(["labels", "check"]) == 0
 
 

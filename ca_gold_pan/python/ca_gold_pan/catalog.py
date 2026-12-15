@@ -42,9 +42,12 @@ SPEC_COLUMNS = {
 }
 LOG_COLUMNS = {"time": "TIMESTAMPTZ", "event": "VARCHAR", "code_version": "VARCHAR",
                "unit": "BIGINT", "runs": "BIGINT"}
-MARK_SQL_COLUMNS = {"target": "VARCHAR", "aspect": "VARCHAR", "value": "DOUBLE",
+# As read from the CSV files; the views split `tags` into a list.
+MARK_SQL_COLUMNS = {"target": "VARCHAR", "aspect": "VARCHAR", "tags": "VARCHAR",
                     "author": "VARCHAR", "time": "TIMESTAMPTZ", "run": "VARCHAR",
-                    "note": "VARCHAR"}
+                    "step": "BIGINT"}
+COMMENT_SQL_COLUMNS = {"target": "VARCHAR", "author": "VARCHAR", "time": "TIMESTAMPTZ",
+                       "run": "VARCHAR", "text": "VARCHAR"}
 DEFAULT_PAGE_SIZE = 50
 
 
@@ -115,22 +118,24 @@ class Catalog:
         names = ", ".join(ASPECT_KEYS)
         aspects_source = f"(VALUES {rows}) AS t({names})"
 
-        marks_path = self.labels.marks_path.resolve()
-        marks = (f"read_csv({sql_string(str(marks_path))}, header = true, auto_detect = false, "
-                 f"delim = ',', quote = '\"', escape = '\"', "
-                 f"columns = {_struct(MARK_SQL_COLUMNS)})" if marks_path.exists()
-                 else _empty(MARK_SQL_COLUMNS))
+        def csv_source(path: Path, columns: dict[str, str]) -> str:
+            path = path.resolve()
+            return (f"read_csv({sql_string(str(path))}, header = true, auto_detect = false, "
+                    f"delim = ',', quote = '\"', escape = '\"', "
+                    f"columns = {_struct(columns)})" if path.exists() else _empty(columns))
+
+        marks = csv_source(self.labels.marks_path, MARK_SQL_COLUMNS)
+        comments = csv_source(self.labels.comments_path, COMMENT_SQL_COLUMNS)
         active = [a.name for a in aspects if a.status == "active"]
         aspect_columns = "".join(
-            f"\n       avg(value) FILTER (aspect = {sql_string(a)}) AS \"{a}\"," for a in active)
-        aspect_columns += "".join(
-            f"\n       string_agg(note, ' | ' ORDER BY author) FILTER (aspect = {sql_string(a)}"
-            f" AND note <> '') AS \"{a}_note\"," for a in active)
+            f"\n       list_sort(list_distinct(flatten(list(tags) FILTER "
+            f"(aspect = {sql_string(a)} AND step IS NULL)))) AS \"{a}\"," for a in active)
 
         text = TEMPLATE_PATH.read_text()
         for key, value in {"runs_source": runs, "spec_source": spec, "log_source": log,
                            "units_source": units, "aspects_source": aspects_source,
-                           "marks_source": marks, "aspect_columns": aspect_columns}.items():
+                           "marks_source": marks, "comments_source": comments,
+                           "aspect_columns": aspect_columns}.items():
             text = text.replace("{{" + key + "}}", value)
         if re.search(r"\{\{[a-z_]+\}\}", text):
             raise RuntimeError(f"Unfilled placeholder in {TEMPLATE_PATH}")

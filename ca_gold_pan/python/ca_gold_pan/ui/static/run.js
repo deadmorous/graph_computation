@@ -1,4 +1,5 @@
-// The run view: the WebGL viewer, the run's data and charts, and marks.
+// The run view: the WebGL viewer, the run's data and charts, marks (tags per aspect, at a
+// step or for the run as measured) and comments.
 // Opened for a scan's run (#/run/<scan>/<index>) or any trajectory (#/view?key=...);
 // `pos` is the run's place in the last query result, for j / k.
 
@@ -7,12 +8,12 @@ import { api, apiBytes, el, formatValue, keyHint, setPageKeys, sqlString, toast 
 import uPlot from "/static/vendor/uplot/uPlot.esm.js";
 import { runsHash, rowTarget } from "/static/table.js";
 
-// Columns shown in the info panel rather than among the metrics.
+// Columns shown in the info panel rather than among the metrics (aspect columns too).
 const SPEC_COLUMNS = new Set(["scan", "run_index", "rule", "rule_canonical", "rule_flipped",
   "rule_family", "rule_index", "rule_origin", "init_recipe", "init_name", "seed", "width",
   "height", "steps", "time_bins", "code_version", "init_hash", "trajectory", "state_count",
-  "count_self", "overall",
-  "moving_structures", "texture", "mark_count", "mark_authors", "mark_time"]);
+  "count_self", "tags", "comment", "observations", "mark_count", "mark_authors", "mark_time"]);
+const SEEN = "seen";
 
 let sessionInfo = null;
 async function session() {
@@ -20,22 +21,23 @@ async function session() {
   return sessionInfo;
 }
 
-export async function renderRun(root, { scan = null, index = null, key = null, pos = null }) {
+export async function renderRun(root, { scan = null, index = null, key = null, pos = null,
+                                         step = null }) {
   // ---- data
   const runId = scan !== null ? `${scan}:${index}` : null;
-  let row = null, marks = [];
+  let row = null, labels = null;
   if (runId) {
     const info = await api(`/api/run/${encodeURIComponent(scan)}/${index}`);
-    key = info.key; row = info.row; marks = info.marks;
+    key = info.key; row = info.row; labels = info.labels;
   }
   if (!key) throw new Error("No trajectory given");
   const hashParam = runId ? `&run=${encodeURIComponent(runId)}` : "";
   const meta = await api(`/api/trajectory?key=${encodeURIComponent(key)}${hashParam}`);
   key = meta.key;     // canonical: the full recipe id
-  if (!runId) marks = await api(`/api/marks?target=${encodeURIComponent(key)}`);
-  const [field, aspects, me] = await Promise.all([
+  if (!runId) labels = await api(`/api/marks?target=${encodeURIComponent(key)}`);
+  const [field, aspects, me, vocabulary] = await Promise.all([
     apiBytes(`/api/trajectory/field?key=${encodeURIComponent(key)}`),
-    api("/api/aspects"), session()]);
+    api("/api/aspects"), session(), api("/api/tags").catch(() => [])]);
   const nav = JSON.parse(sessionStorage.getItem("nav") ?? "null");
   pos = pos === null ? null : +pos;
   if (nav && pos !== null) {   // the table highlights the last viewed run
@@ -72,7 +74,9 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
                                     "aria-label": "Play" });
   playButton.innerHTML = PLAY;
 
+  let onSteps = () => {};      // the marks panel follows the viewer's step (set below)
   function updateStats(rates) {
+    onSteps();
     const z = zoom >= 1 ? `${zoom}×` : `${Math.round(zoom * 100)}%`;
     stats.replaceChildren(`step ${viewer.steps}`,
       rates ? `   ${rates.sps.toFixed(0)} steps/s   ${rates.fps.toFixed(0)} updates/s` : "",
@@ -201,84 +205,171 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
   sizeInput.addEventListener("keydown", e => { if (e.key === "Enter") showAtSize(); });
   gotoInput.addEventListener("keydown", e => { if (e.key === "Enter") goTo(); });
 
-  // ---- marks: one grid row per aspect (name, slider, value, clear, note, revert); an aspect
-  // is dirty when its value or its note differs from the saved mark
+  // ---- marks: per aspect a row of tag chips with an input and a revert button, for one
+  // observation (the run as measured, or at a step); an aspect is dirty when its tags differ
+  // from the saved ones. A comment per run and author, dirty the same way.
   const active = aspects.filter(a => a.status === "active");
-  let saved = {};
+  const measuredSteps = row?.steps ?? null;
+  let obsStep = null;                       // the observation edited: null = as measured
+  let saved = {}, tags = {}, savedComment = "";
+  const sameTags = (x, y) => x.length === y.length && x.every((t, i) => t === y[i]);
+  const normTag = t => t.trim().toLowerCase().replace(/[\s_]+/g, "-");
+  const TAG_RE = /^[a-z0-9][a-z0-9.=+-]*$/;
   function loadSaved() {
-    saved = Object.fromEntries(marks.filter(m => m.author === me.author)
-                                    .map(m => [m.aspect, { value: m.value, note: m.note ?? "" }]));
+    saved = {};
+    for (const m of labels.marks)
+      if (m.author === me.author && m.step === obsStep) saved[m.aspect] = [...m.tags];
+    for (const a of active) tags[a.name] = [...(saved[a.name] ?? [])];
+    savedComment = labels.comments.find(c => c.author === me.author)?.text ?? "";
+    commentBox.value = savedComment;
   }
-  loadSaved();
-  const values = {}, notes = {};
-  for (const a of active) { values[a.name] = saved[a.name]?.value ?? null; notes[a.name] = saved[a.name]?.note ?? ""; }
+  const commentBox = el("textarea", { class: "comment", rows: 2, spellcheck: "true",
+    placeholder: "comment (free text, about the whole trajectory)" });
+  commentBox.addEventListener("input", () => renderMarks());
+  commentBox.addEventListener("keydown", e => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveMarks(); }
+    if (e.key === "Escape") commentBox.blur();
+  });
   const dirtyLabel = el("span");
   const othersBox = el("div", { class: "dim others" });
+  const relatedBox = el("div", { class: "related" });
+  const obsSelect = el("select", { title: "Which observation the tags are about" });
+  const obsHint = el("div", { class: "obs-hint", hidden: true });
+  const seenButton = el("button", { class: "seen", title: "Toggle the verdict tag seen in overall " +
+    "(reviewed, nothing else to say)" + keyHint({ key: "0" }) }, "seen");
+  seenButton.onclick = () => toggleSeen();
+  const suggestions = name => {
+    const own = vocabulary.filter(v => v.aspect === name).map(v => v.tag);
+    const other = vocabulary.filter(v => v.aspect !== name).map(v => v.tag);
+    return [...new Set([...own, ...other])];
+  };
   const markRows = {};
   for (const a of active) {
-    const range = el("input", { type: "range", min: 0, max: 1, step: 0.1, value: 0.5 });
-    const value = el("span", { class: "value" });
-    const clear = el("button", { class: "icon", title: "No mark (removes yours when saved)" }, "×");
-    const note = el("input", { type: "text", class: "note", placeholder: "note", spellcheck: "false" });
-    const revert = el("button", { class: "icon", title: "Revert to the saved mark and note" }, "↺");
-    const name = el("span", { class: "name", title: `${a.doc}\n0: ${a.zero}\n1: ${a.one}` }, a.name);
-    const cells = [name, range, value, clear, note, revert];
-    range.addEventListener("input", () => setMark(a.name, +range.value));
-    clear.addEventListener("click", () => setMark(a.name, null));
-    note.addEventListener("input", () => { notes[a.name] = note.value; renderMarks(); });
-    note.addEventListener("keydown", e => { if (e.key === "Enter") saveMarks(); if (e.key === "Escape") note.blur(); });
-    revert.addEventListener("click", () => {
-      values[a.name] = saved[a.name]?.value ?? null; notes[a.name] = saved[a.name]?.note ?? ""; renderMarks();
+    const list = el("datalist", { id: `tags-${a.name}` }, suggestions(a.name).map(t => el("option", { value: t })));
+    const chips = el("span", { class: "tag-chips" });
+    const input = el("input", { type: "text", class: "tag-input", list: list.id, spellcheck: "false",
+                                placeholder: "add tags", title: "Enter or comma adds a tag; Backspace in an empty box removes the last one" });
+    const revert = el("button", { class: "icon", title: "Revert to the saved tags" }, "↺");
+    const name = el("span", { class: "name", title: a.doc }, a.name);
+    const box = el("span", { class: "tag-box" }, chips, input, list);
+    box.addEventListener("click", e => { if (e.target === box || e.target === chips) input.focus(); });
+    const addTyped = () => {
+      const typed = input.value.split(",").map(normTag).filter(Boolean);
+      const bad = typed.filter(t => !TAG_RE.test(t));
+      if (bad.length) { toast(`Invalid tag '${bad[0]}': lower case letters, digits and - . = +`, true); return false; }
+      input.value = "";
+      for (const t of typed) if (!tags[a.name].includes(t)) tags[a.name].push(t);
+      tags[a.name].sort();
+      renderMarks();
+      return true;
+    };
+    input.addEventListener("keydown", e => {
+      if (e.key === "Enter" || e.key === ",") {
+        e.preventDefault();
+        const empty = !input.value.trim();
+        if (addTyped() && empty && e.key === "Enter") saveMarks();
+      } else if (e.key === "Backspace" && !input.value && tags[a.name].length) {
+        tags[a.name].pop(); renderMarks();
+      } else if (e.key === "Escape") { input.value = ""; input.blur(); }
     });
-    markRows[a.name] = { cells, range, value, note, revert };
+    input.addEventListener("input", () => { if (input.value.includes(",")) addTyped(); });
+    input.addEventListener("blur", () => { if (input.value.trim()) addTyped(); });
+    revert.addEventListener("click", () => { tags[a.name] = [...(saved[a.name] ?? [])]; renderMarks(); });
+    markRows[a.name] = { cells: [name, box, revert], chips, input, revert };
   }
-  const aspectDirty = name => (values[name] ?? null) !== (saved[name]?.value ?? null) ||
-                              notes[name].trim() !== (saved[name]?.note ?? "");
+  loadSaved();
+  onSteps = () => {
+    const opt = obsSelect.querySelector("option[value=current]");
+    if (opt) opt.textContent = `at the viewer's step (${viewer.steps})…`;
+    updateObsHint();
+  };
+  const aspectDirty = name => !sameTags(tags[name], saved[name] ?? []);
+  const commentDirty = () => commentBox.value.trim() !== savedComment;
+  function isDirty() { return active.some(a => aspectDirty(a.name)) || commentDirty(); }
+  function obsLabel(step) { return step === null ? `the run as measured${measuredSteps !== null ? ` (${measuredSteps} steps)` : ""}` : `at step ${step}`; }
+  function renderObservations() {
+    const steps = [...new Set(labels.marks.filter(m => m.step !== null).map(m => m.step))];
+    if (obsStep !== null && !steps.includes(obsStep)) steps.push(obsStep);
+    steps.sort((x, y) => x - y);
+    obsSelect.replaceChildren(
+      el("option", { value: "" }, obsLabel(null)),
+      ...steps.map(s => el("option", { value: String(s) }, obsLabel(s))),
+      el("option", { value: "current" }, `at the viewer's step (${viewer.steps})…`));
+    obsSelect.value = obsStep === null ? "" : String(obsStep);
+    relatedBox.replaceChildren(...(labels.related.length ? [
+      el("div", { class: "dim" }, "Other sizes of this rule, recipe and seed:"),
+      ...labels.related.map(m => {
+        const size = m.target.split("|")[2];
+        const href = `#/view?key=${encodeURIComponent(m.target)}` + (m.step !== null ? `&step=${m.step}` : "");
+        return el("div", {}, el("a", { href, title: "Open that trajectory" + (m.step !== null ? " at that step" : "") },
+          `${size}${m.step !== null ? `, step ${m.step}` : ""}`), ` ${m.aspect}: ${m.tags.join(", ")}`,
+          m.author !== me.author ? el("span", { class: "dim" }, ` (${m.author})`) : null);
+      })] : []));
+  }
+  function updateObsHint() {
+    const past = measuredSteps !== null && obsStep === null && viewer.steps > measuredSteps;
+    obsHint.hidden = !past;
+    if (past) obsHint.replaceChildren(`Past the measured ${measuredSteps} steps: `,
+      el("button", { onclick: () => selectObservation(viewer.steps) }, `tag at step ${viewer.steps}`));
+  }
+  async function selectObservation(step) {
+    if (step === obsStep) return renderObservations();
+    if (isDirty() && !(await saveMarks(true))) return renderObservations();
+    obsStep = step;
+    loadSaved();
+    renderObservations();
+    renderMarks();
+    updateObsHint();
+  }
+  obsSelect.addEventListener("change", () => {
+    const v = obsSelect.value;
+    selectObservation(v === "" ? null : v === "current" ? viewer.steps : +v);
+  });
   function renderMarks() {
     for (const [name, r] of Object.entries(markRows)) {
-      const v = values[name], dirty = aspectDirty(name);
-      for (const c of r.cells) {
-        c.classList.toggle("unset", v === null);
-        c.classList.toggle("dirty-cell", dirty);
-      }
-      if (v !== null) r.range.value = v;
-      r.value.textContent = v === null ? "—" : v.toFixed(1);
-      if (r.note.value !== notes[name]) r.note.value = notes[name];
+      const dirty = aspectDirty(name);
+      r.chips.replaceChildren(...tags[name].map((t, i) => el("span", { class: "chip" + (t === SEEN ? " seen-chip" : "") },
+        el("span", {}, t),
+        el("button", { title: "Remove the tag", onclick: () => { tags[name].splice(i, 1); renderMarks(); } }, "×"))));
+      for (const c of r.cells) c.classList.toggle("dirty-cell", dirty);
       r.revert.disabled = !dirty;
     }
-    const dirty = isDirty();
-    dirtyLabel.textContent = dirty ? `unsaved: ${active.filter(a => aspectDirty(a.name)).map(a => a.name).join(", ")}`
-      : (Object.keys(saved).length ? "saved" : "");
-    dirtyLabel.className = dirty ? "dirty" : "dim";
-    const byAuthor = {};
-    for (const m of marks.filter(m => m.author !== me.author))
-      (byAuthor[m.author] ??= []).push(`${m.aspect} ${m.value}` + (m.note ? ` (${m.note})` : ""));
-    othersBox.replaceChildren(...Object.entries(byAuthor).map(([a, list]) =>
-      el("div", {}, `${a}: ${list.join(", ")}`)));
+    commentBox.classList.toggle("dirty-cell", commentDirty());
+    seenButton.classList.toggle("on", (tags.overall ?? []).includes(SEEN));
+    seenButton.disabled = !markRows.overall;
+    const dirtyNames = [...active.filter(a => aspectDirty(a.name)).map(a => a.name), ...(commentDirty() ? ["comment"] : [])];
+    dirtyLabel.textContent = dirtyNames.length ? `unsaved: ${dirtyNames.join(", ")}`
+      : (Object.keys(saved).length || savedComment ? "saved" : "");
+    dirtyLabel.className = dirtyNames.length ? "dirty" : "dim";
+    const others = labels.marks.filter(m => m.author !== me.author && m.step === obsStep)
+      .map(m => `${m.author}: ${m.aspect} ${m.tags.join(", ")}`);
+    const otherComments = labels.comments.filter(c => c.author !== me.author).map(c => `${c.author}: “${c.text}”`);
+    othersBox.replaceChildren(...[...others, ...otherComments].map(t => el("div", {}, t)));
   }
-  function setMark(name, v) { values[name] = v === null ? null : Math.round(v * 10) / 10; renderMarks(); }
-  function isDirty() { return active.some(a => aspectDirty(a.name)); }
+  function toggleSeen() {
+    if (!markRows.overall) return toast("No active aspect 'overall'", true);
+    const list = tags.overall;
+    const i = list.indexOf(SEEN);
+    if (i >= 0) list.splice(i, 1); else { list.push(SEEN); list.sort(); }
+    renderMarks();
+  }
   async function saveMarks(quiet = false) {
-    const set = {}, setNotes = {}, remove = [];
-    for (const a of active) {
-      if (!aspectDirty(a.name)) continue;
-      const v = values[a.name] ?? null, note = notes[a.name].trim();
-      if (v !== null) { set[a.name] = v; if (note) setNotes[a.name] = note; }
-      else if (note) { toast(`${a.name}: a note needs a mark (set a value)`, true); return false; }
-      else if (saved[a.name]) remove.push(a.name);
-    }
-    if (!Object.keys(set).length && !remove.length) return true;
+    for (const r of Object.values(markRows)) if (r.input.value.trim()) r.input.dispatchEvent(new Event("blur"));
+    const changed = {};
+    for (const a of active) if (aspectDirty(a.name)) changed[a.name] = tags[a.name];
+    const body = { target: key, run: runId ?? "", step: obsStep, tags: changed };
+    if (commentDirty()) body.comment = commentBox.value.trim();
+    if (!Object.keys(changed).length && body.comment === undefined) return true;
     try {
-      await api("/api/marks", { target: key, values: set, notes: setNotes, remove, run: runId ?? "" });
-      marks = await api(`/api/marks?target=${encodeURIComponent(key)}`);
+      labels = await api("/api/marks", body);
       loadSaved();
+      renderObservations();
+      renderMarks();
       const navNow = JSON.parse(sessionStorage.getItem("nav") ?? "null");
       if (navNow) sessionStorage.setItem("nav", JSON.stringify({ ...navNow, marksChanged: true }));
-      for (const a of active) { values[a.name] = saved[a.name]?.value ?? null; notes[a.name] = saved[a.name]?.note ?? ""; }
-      renderMarks();
-      if (!quiet) toast("Marks saved");
+      if (!quiet) toast("Saved");
       return true;
-    } catch (e) { toast("Marks not saved: " + e.message, true); return false; }
+    } catch (e) { toast("Not saved: " + e.message, true); return false; }
   }
 
   // ---- navigation through the last query result
@@ -327,7 +418,7 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
   if (row) {
     const bins = row.time_bins, steps = row.steps;
     for (const [name, v] of Object.entries(row)) {
-      if (SPEC_COLUMNS.has(name)) continue;
+      if (SPEC_COLUMNS.has(name) || active.some(a => a.name === name)) continue;
       if (Array.isArray(v) && v.length === bins && bins > 1 && v.every(x => x === null || typeof x === "number")) {
         const xs = v.map((_, i) => (i + 1) * steps / bins);
         const holder = el("div", { class: "chart" }, el("div", { class: "title" }, name));
@@ -401,26 +492,33 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
        el("div", {},
           el("div", { class: "panel" },
              el("h2", {}, "Marks ", el("span", { class: "dim", style: "font-weight: normal" }, `(${me.author})`)),
+             el("div", { class: "obs-line" }, el("span", { class: "dim" }, "Tags about "), obsSelect),
+             obsHint,
              el("div", { class: "marks-grid" }, Object.values(markRows).flatMap(r => r.cells)),
+             commentBox,
              el("div", { class: "marks-actions" },
-                el("button", { onclick: () => saveMarks(), title: "Save the changed aspects" + keyHint({ key: "s" }) }, "Save"),
-                dirtyLabel),
+                el("button", { onclick: () => saveMarks(), title: "Save the changed aspects and the comment" + keyHint({ key: "s" }) }, "Save"),
+                seenButton, dirtyLabel),
              el("p", { class: "dim", style: "margin: 6px 0 0" },
-                "Keys 0–9 set overall to 0.0–0.9, Shift+1 to 1.0, x clears it. A note needs a value. " +
-                "Unsaved marks are saved when you leave the run."),
-             othersBox),
+                "Tags: lower case letters, digits, - . = + (spaces and _ become -). Enter in an empty " +
+                "tag box saves. Unsaved changes are saved when you leave the run."),
+             othersBox, relatedBox),
           infoPanel,
           metricsPanel)));
   playButton.onclick = () => setPlaying(!playing);
+  renderObservations();
   renderMarks();
   placeColumn();
   window.addEventListener("resize", placeColumn);
   fit();
   updateStats();
+  // Opened at a step (#/view?key=...&step=N): go there, and edit the observation at that
+  // step if there is one.
+  if (step !== null && Number.isFinite(+step)) {
+    gotoInput.value = +step;
+    goTo().then(() => { if (labels.marks.some(m => m.step === +step)) selectObservation(+step); });
+  }
 
-  const digitKeys = [...Array(10).keys()].map(d => ({
-    key: String(d), display: "0 … 9", label: "set overall to 0.0 … 0.9", hidden: d > 0,
-    fn: () => setMark("overall", d / 10) }));
   setPageKeys([
     { title: "Viewer", keys: [
       { key: " ", label: "play / pause", fn: () => setPlaying(!playing) },
@@ -442,10 +540,8 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
       { key: "k", label: "previous run of the result (saves unsaved marks)", fn: () => go(-1) },
     ] },
     { title: "Marks", keys: [
-      ...digitKeys,
-      { code: "Digit1", shift: true, display: "Shift+1", label: "set overall to 1.0", fn: () => setMark("overall", 1) },
-      { key: "x", label: "clear overall", fn: () => setMark("overall", null) },
-      { key: "s", label: "save marks", fn: () => saveMarks() },
+      { key: "0", label: "toggle the tag seen in overall", fn: toggleSeen },
+      { key: "s", label: "save tags and comment", fn: () => saveMarks() },
     ] },
   ]);
 

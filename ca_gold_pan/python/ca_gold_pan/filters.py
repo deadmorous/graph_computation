@@ -1,4 +1,4 @@
-"""Filters on query results: short texts such as `activity_mean > 0.1`, `texture_note ~ glider`
+"""Filters on query results: short texts such as `activity_mean > 0.1`, `tags ~ glider`
 or `mean(activity) < 0.3`, applied as `SELECT * FROM (<query>) WHERE ...`.
 
 Syntax: `[reduction(]column[)] operator [value]` or `column[n] operator [value]`.
@@ -6,6 +6,8 @@ Syntax: `[reduction(]column[)] operator [value]` or `column[n] operator [value]`
 - text: `~` and `!~` (regular expression, case-insensitive), `=`, `!=`;
 - booleans: `=`, `!=` with `true` or `false`;
 - any column: `is null`, `not null` (no value);
+- lists of text (tags): `~` and `=` hold if any element matches, `!~` and `!=` if none
+  does (`texture ~ maze`, `tags = seen`);
 - series (lists of numbers) need a reduction to one number first: see `REDUCTIONS` (catalog
   macros, usable in `ca_gold_pan sql` too), or an element: `column[n]`, 1-based, negative
   from the end (`lag_activity[2]`, `activity[-1]`).
@@ -122,6 +124,22 @@ def where_clause(filters: list[Filter], columns: dict[str, str]) -> tuple[str, l
             subject, kind = f"{subject}[{f.index}]", _kind(col_type)
         if f.op in NULL_OPS:
             conditions.append(f"{subject} IS {'NOT ' if f.op == 'not null' else ''}NULL")
+            continue
+        if kind == "list" and _kind(col_type[:-2]) == "text":
+            if f.op not in TEXT_OPS:
+                raise FilterError(f"Filter '{f}': lists of text take {' '.join(TEXT_OPS)} "
+                                  "(any element; with ! none)")
+            if f.op in ("~", "!~"):
+                try:
+                    re.compile(f.value)
+                except re.error as e:
+                    raise FilterError(f"Filter '{f}': bad regular expression: {e}") from None
+                test = "lambda x: regexp_matches(x, ?, 'i')"
+            else:
+                test = "lambda x: x = ?"
+            conditions.append(("NOT " if f.op.startswith("!") else "")
+                              + f"coalesce(len(list_filter({subject}, {test})) > 0, false)")
+            params.append(f.value)
             continue
         if kind == "list":
             raise FilterError(f"Filter '{f}': {f.column} is a series; reduce it first, e.g. "

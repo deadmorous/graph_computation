@@ -16,7 +16,7 @@ def test_parse_filter():
     f = parse_filter("  mean( activity ) <= 0.25 ")
     assert (f.column, f.reduce, f.op, f.value, str(f)) == (
         "activity", "mean", "<=", "0.25", "mean(activity) <= 0.25")
-    assert parse_filter("texture_note ~ 'two words'").value == "two words"
+    assert parse_filter("comment ~ 'two words'").value == "two words"
     assert parse_filter("rule ~ ^3n:.*0$").value == "^3n:.*0$"
     assert parse_filter("overall IS NOT NULL").op == "not null"
     assert parse_filter("overall is null").op == "is null"

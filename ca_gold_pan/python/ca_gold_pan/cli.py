@@ -19,7 +19,7 @@ from ca_gold_pan import gc_export
 from ca_gold_pan import run as run_mod
 from ca_gold_pan import scan as scan_mod
 from ca_gold_pan import scan_spec
-from ca_gold_pan.labels import Labels, parse_value
+from ca_gold_pan.labels import Labels, parse_tags
 from ca_gold_pan.spec import Trajectory
 from ca_gold_pan.store import RecipeStore, data_dir, preset_names
 
@@ -227,30 +227,35 @@ def cmd_mark(args: argparse.Namespace) -> int:
     run_ids = [x for x in args.items if "=" not in x]
     if len(run_ids) > 1:
         raise ValueError(f"More than one run given: {', '.join(run_ids)}")
-    values = {}
+    tags: dict[str, tuple[str, ...]] = {}
     for item in args.items:
         if "=" in item:
-            aspect, _, value = item.partition("=")
-            if aspect in values:
+            aspect, _, text = item.partition("=")
+            if aspect in tags:
                 raise ValueError(f"Aspect '{aspect}' given twice")
-            values[aspect] = parse_value(value)
-    if not values and not args.remove:
-        raise ValueError("Nothing to do: give ASPECT=VALUE marks or --remove ASPECT")
-    if set(values) & set(args.remove):
+            tags[aspect] = parse_tags(text)
+            if not tags[aspect]:
+                raise ValueError(f"No tags for '{aspect}': to remove its mark, use --remove")
+    if not tags and not args.remove and args.comment is None:
+        raise ValueError("Nothing to do: give ASPECT=TAG,TAG marks, --remove ASPECT or "
+                         "--comment TEXT")
+    if set(tags) & set(args.remove):
         raise ValueError("An aspect can't be set and removed at once")
     store = RecipeStore()
     labels = Labels(store=store)
     target, run = target_of(run_ids[0] if run_ids else None, args.spec, store)
-    note = args.note or ""
     written = []
-    if values:
-        written += labels.set_marks(target, values, run=run, note=note, author=args.author)
-    if args.remove:
-        written += labels.remove_marks(target, args.remove, run=run, note=note,
-                                       author=args.author)
+    if tags or args.remove:
+        written += labels.set_marks(target, {**tags, **{a: () for a in args.remove}}, run=run,
+                                    step=args.step, author=args.author)
     for m in written:
-        what = "removed" if m.value is None else f"= {m.value:g}"
-        print(f"{m.aspect} {what}  ({m.author}, {target})", file=sys.stderr)
+        what = "removed" if not m.tags else "= " + ",".join(m.tags)
+        at = f", step {m.step}" if m.step is not None else ""
+        print(f"{m.aspect} {what}  ({m.author}, {target}{at})", file=sys.stderr)
+    if args.comment is not None:
+        c = labels.set_comment(target, args.comment, run=run, author=args.author)
+        print(f"comment {'removed' if not c.text else 'set'}  ({c.author}, {target})",
+              file=sys.stderr)
     return 0
 
 
@@ -260,13 +265,23 @@ def cmd_marks(args: argparse.Namespace) -> int:
         target, _ = target_of(args.run, args.spec, RecipeStore())
         where.append("target = ?")
         params.append(target)
-    for column, value in (("aspect", args.aspect), ("author", args.author)):
+    filters = (("author", args.author),) if args.comments else (
+        ("aspect", args.aspect), ("author", args.author))
+    for column, value in filters:
         if value is not None:
             where.append(f"{column} = ?")
             params.append(value)
-    view = "marks_log" if args.log else "marks"
+    if args.tag is not None and not args.comments:
+        where.append("list_contains(tags, ?)")
+        params.append(args.tag)
+    view = ("comments" if args.comments else "marks") + ("_log" if args.log else "")
     sql = f"SELECT * FROM {view}" + (f" WHERE {' AND '.join(where)}" if where else "")
     return _print_query(args, sql, params, order_by="time")
+
+
+def cmd_tags(args: argparse.Namespace) -> int:
+    sql = "SELECT * FROM tag_vocabulary" + (" WHERE aspect = ?" if args.aspect else "")
+    return _print_query(args, sql, [args.aspect] if args.aspect else None)
 
 
 def cmd_aspects(args: argparse.Namespace) -> int:
@@ -280,7 +295,7 @@ def cmd_aspects(args: argparse.Namespace) -> int:
               "mark)", file=sys.stderr)
     for a in aspects:
         status = "" if a.status == "active" else f"  [{a.status}]"
-        print(f"{a.name}{status}  (since {a.since})\n  {a.doc}\n  0: {a.zero}\n  1: {a.one}")
+        print(f"{a.name}{status}  (since {a.since})\n  {a.doc}")
     return 0
 
 
@@ -291,14 +306,35 @@ def cmd_labels_check(args: argparse.Namespace) -> int:
         print(p)
     if problems:
         return 1
-    print(f"ok: {len(labels.log())} lines, {len(labels.current())} current marks, "
-          f"{len(labels.aspects())} aspects", file=sys.stderr)
+    print(f"ok: {len(labels.log())} mark lines, {len(labels.current())} current marks, "
+          f"{len(labels.current_comments())} comments, {len(labels.aspects())} aspects",
+          file=sys.stderr)
     return 0
 
 
 def cmd_labels_compact(args: argparse.Namespace) -> int:
     before, after = Labels().compact()
-    print(f"{before} lines -> {after} (current marks)", file=sys.stderr)
+    print(f"{before} lines -> {after} (current marks and comments)", file=sys.stderr)
+    return 0
+
+
+def cmd_labels_migrate(args: argparse.Namespace) -> int:
+    labels = Labels()
+    if not labels.needs_migration():
+        print(f"Nothing to migrate: {labels.legacy_marks_path} does not exist",
+              file=sys.stderr)
+        return 0
+    marks, report = labels.migration()
+    for line in report:
+        print(line)
+    if not args.apply:
+        print(f"\n{len(marks)} marks would be written to {labels.marks_path}; "
+              f"{labels.legacy_marks_path.name} would become {labels.archived_marks_path.name}. "
+              "Run with --apply to migrate.", file=sys.stderr)
+        return 0
+    labels.migrate()
+    print(f"\n{len(marks)} marks written to {labels.marks_path}; the old log is "
+          f"{labels.archived_marks_path}", file=sys.stderr)
     return 0
 
 
@@ -364,7 +400,8 @@ Statements end with ';' (may span lines). Dot commands:
   .page-size K        rows per page (0: all)
   .format F           table, csv or json
   .help, .quit (or Ctrl+D)
-Views: runs, runs_marked, scans, aspects, marks, marks_log, marks_wide
+Views: runs, runs_marked, scans, aspects, marks, marks_log, marks_wide, tags_long,
+tag_vocabulary, comments, comments_log
 (`ca_gold_pan catalog` prints their definitions)."""
 
 
@@ -631,36 +668,51 @@ def make_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_show)
 
     p = sub.add_parser(
-        "mark", help="set, change or remove marks of a run",
-        description="Marks are values in [0, 1] of aspects (see `aspects`), given to the "
-                    "run's trajectory (rule, initial-state recipe, size, seed), so they "
-                    "apply to the same trajectory in every scan. They are appended to "
-                    "$CA_GOLD_PAN_DATA/labels/marks.csv; the latest line wins. Example: "
-                    "ca_gold_pan mark example-rules:12 overall=0.8 --note 'gliders'")
-    p.add_argument("items", nargs="*", metavar="SCAN:INDEX | ASPECT=VALUE",
-                   help="the run, then marks, e.g. overall=0.8 texture=0.3")
+        "mark", help="set, change or remove marks (tags) and the comment of a run",
+        description="A mark is the set of tags of one aspect (see `aspects`), given to the "
+                    "run's trajectory (rule, initial-state recipe, size, seed), so it "
+                    "applies to the same trajectory in every scan; with --step, an "
+                    "observation at that step. Tags: lower case letters, digits, - . = + "
+                    "(spaces and _ become -); `seen` says reviewed, nothing else to say. "
+                    "Marks replace the aspect's tags; lines are appended to "
+                    "$CA_GOLD_PAN_DATA/labels/tags.csv (comments to comments.csv), the "
+                    "latest line wins. Example: ca_gold_pan mark example-rules:12 "
+                    "texture=maze,islands overall=seen --comment 'chaotizes at 500x500'")
+    p.add_argument("items", nargs="*", metavar="SCAN:INDEX | ASPECT=TAG,TAG",
+                   help="the run, then marks, e.g. texture=maze,islands overall=seen")
     p.add_argument("--spec", metavar="JSON",
                    help="the run by its trajectory instead: {rule, init_recipe, seed, width, "
                         "height}")
     p.add_argument("--remove", action="append", default=[], metavar="ASPECT",
                    help="remove your current mark of an aspect (repeatable)")
-    p.add_argument("--note", help="a note stored with the marks")
+    p.add_argument("--step", type=int, help="the marks are observations at this step")
+    p.add_argument("--comment", help="set your comment on the run (empty: remove it)")
     p.add_argument("--author", help="author name (default: $CA_GOLD_PAN_AUTHOR, else the "
                                     "login name)")
     p.set_defaults(func=cmd_mark)
 
     p = sub.add_parser(
-        "marks", help="list marks",
-        description="Lists the current marks (the latest line per target, aspect and "
-                    "author), or with --log every line of the log.")
+        "marks", help="list marks or comments",
+        description="Lists the current marks (the latest line per target, aspect, author and "
+                    "step), or with --log every line of the log; with --comments the "
+                    "comments instead.")
     p.add_argument("--run", metavar="SCAN:INDEX", help="only marks of this run's trajectory")
     p.add_argument("--spec", metavar="JSON", help="only marks of this trajectory")
     p.add_argument("--aspect", help="only this aspect")
+    p.add_argument("--tag", help="only marks with this tag")
     p.add_argument("--author", help="only this author")
+    p.add_argument("--comments", action="store_true", help="comments instead of marks")
     p.add_argument("--log", action="store_true",
                    help="every line of the log (including changed and removed marks)")
     add_output_arguments(p, page_size=catalog_mod.DEFAULT_PAGE_SIZE)
     p.set_defaults(func=cmd_marks)
+
+    p = sub.add_parser("tags", help="list the tags in use",
+                       description="The tags of current marks, with the number of "
+                                   "trajectories tagged, most used first.")
+    p.add_argument("--aspect", help="only this aspect")
+    add_output_arguments(p, page_size=0)
+    p.set_defaults(func=cmd_tags)
 
     p = sub.add_parser("aspects", help="show the aspect vocabulary of marks",
                        description="Shows $CA_GOLD_PAN_DATA/labels/aspects.yaml (edit it to "
@@ -668,19 +720,26 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="print JSON")
     p.set_defaults(func=cmd_aspects)
 
-    p = sub.add_parser("labels", help="check or compact the labels files")
+    p = sub.add_parser("labels", help="check, compact or migrate the labels files")
     lsub = p.add_subparsers(dest="labels_command", required=True, metavar="<labels command>")
-    q = lsub.add_parser("check", help="validate aspects.yaml and marks.csv")
+    q = lsub.add_parser("check", help="validate aspects.yaml, tags.csv and comments.csv")
     q.set_defaults(func=cmd_labels_check)
     q = lsub.add_parser("compact",
-                        help="rewrite marks.csv with only the current marks (drops the "
-                             "history of changed and removed marks)")
+                        help="rewrite tags.csv and comments.csv with only the current lines "
+                             "(drops the history of changed and removed ones)")
     q.set_defaults(func=cmd_labels_compact)
+    q = lsub.add_parser("migrate",
+                        help="convert marks of values and notes (marks.csv) to tags: a note "
+                             "split at commas becomes the tags (no note: seen), values are "
+                             "dropped; prints what it does, --apply does it")
+    q.add_argument("--apply", action="store_true", help="migrate (default: only print)")
+    q.set_defaults(func=cmd_labels_migrate)
 
     p = sub.add_parser(
         "sql", help="query scans and marks with SQL (DuckDB)",
         description="Runs a query on the catalog's views (runs, runs_marked, scans, aspects, "
-                    "marks, marks_log, marks_wide) and macros (tail_mean, head_mean, "
+                    "marks, marks_log, marks_wide, tags_long, tag_vocabulary, comments, "
+                    "comments_log) and macros (tail_mean, head_mean, "
                     "series_trend, series_min/max/mean/std/first/last, von_neumann, "
                     "is_frozen, is_noise, ...). Without a query: an "
                     "interactive prompt. Pages need a stable order: add ORDER BY or "
@@ -693,7 +752,7 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--scan", metavar="NAME", help="the scan $scan in the query stands for")
     p.add_argument("--filter", action="append", metavar="FILTER",
                    help="keep rows passing a filter, e.g. 'activity_mean > 0.1', "
-                        "'texture_note ~ glider', 'vn(activity) > 3' (repeatable; "
+                        "'tags ~ glider', 'vn(activity) > 3' (repeatable; "
                         "reductions of series: min max mean std first last trend vn)")
     add_output_arguments(p, page_size=catalog_mod.DEFAULT_PAGE_SIZE)
     p.set_defaults(func=cmd_sql)

@@ -17,6 +17,7 @@ import _ca_gold_pan as core
 
 from ca_gold_pan import scan as scan_mod
 from ca_gold_pan.labels import Labels
+from ca_gold_pan.spec import Trajectory
 from ca_gold_pan.store import RecipeStore
 from ca_gold_pan.ui.server import create_app, hosts
 
@@ -113,7 +114,7 @@ def test_run_and_trajectory(client, scan):
     r = ok(client.get("/api/run/tiny/3"))
     expected = scan.spec.run_at(3)
     assert r["key"] == expected.trajectory.key and r["row"]["run_index"] == 3
-    assert r["marks"] == []
+    assert r["labels"] == {"marks": [], "comments": [], "related": []}
     assert client.get("/api/run/tiny/999").status_code == 400
     assert client.get("/api/run/nope/0").status_code == 400
 
@@ -151,36 +152,51 @@ def test_run_and_trajectory(client, scan):
 
 
 def test_marks(client, scan):
-    key = scan.spec.run_at(2).trajectory.key
+    t = scan.spec.run_at(2).trajectory
+    key = t.key
     assert [a["name"] for a in ok(client.get("/api/aspects"))] == [
         "overall", "moving_structures", "texture"]
-    ok(client.post("/api/marks", json={"target": key, "values": {"overall": 0.7,
-                                                                 "texture": 0.2},
-                                       "run": "tiny:2",
-                                       "notes": {"overall": "nice", "texture": " grainy "}}))
-    marks = ok(client.get("/api/marks", params={"target": key}))
-    assert sorted((m["aspect"], m["note"]) for m in marks) == [("overall", "nice"),
-                                                               ("texture", "grainy")]
+    got = ok(client.post("/api/marks", json={
+        "target": key, "run": "tiny:2", "tags": {"overall": ["fireworks", "seen"],
+                                                 "texture": ["Grainy Dots"]},
+        "comment": " nice "}))
+    assert sorted((m["aspect"], tuple(m["tags"])) for m in got["marks"]) == [
+        ("overall", ("fireworks", "seen")), ("texture", ("grainy-dots",))]
+    assert [c["text"] for c in got["comments"]] == ["nice"]
+    assert ok(client.get("/api/marks", params={"target": key})) == got
     row = ok(client.get("/api/run/tiny/2"))["row"]
-    assert (row["overall_note"], row["texture_note"], row["moving_structures_note"],
-            row["mark_notes"]) == ("nice", "grainy", None, "overall: nice | texture: grainy")
-    ok(client.post("/api/marks", json={"target": key, "values": {"overall": 0.9},
-                                       "remove": ["texture"]}))
-    marks = ok(client.get("/api/marks", params={"target": key}))
-    assert [(m["aspect"], m["value"], m["author"], m["note"]) for m in marks] == [
-        ("overall", 0.9, "alice", "")]
-    assert [m["aspect"] for m in ok(client.get("/api/run/tiny/2"))["marks"]] == ["overall"]
-    row = ok(client.get("/api/run/tiny/2"))["row"]
-    assert row["overall"] == 0.9 and row["mark_count"] == 1 and row["mark_notes"] is None
-    for bad in ({"target": key, "values": {"bogus": 1}},
-                {"target": key, "values": {"overall": 2}},
+    assert (row["overall"], row["texture"], row["moving_structures"], row["tags"],
+            row["comment"]) == (["fireworks", "seen"], ["grainy-dots"], None,
+                                ["fireworks", "grainy-dots", "seen"], "alice: nice")
+    # Replace, remove (by an empty list or remove), observations at a step, another size.
+    ok(client.post("/api/marks", json={"target": key, "tags": {"overall": ["torch"],
+                                                               "texture": []}}))
+    ok(client.post("/api/marks", json={"target": key, "step": 1300,
+                                       "tags": {"texture": ["chaotizes"]}}))
+    other = Trajectory(t.rule, t.init_recipe, 500, 500, t.seed).key
+    ok(client.post("/api/marks", json={"target": other, "tags": {"overall": ["chaotizes"]}}))
+    got = ok(client.get("/api/run/tiny/2"))
+    assert sorted(((m["aspect"], m["step"], tuple(m["tags"])) for m in got["labels"]["marks"]),
+                  key=repr) == sorted([("overall", None, ("torch",)),
+                                       ("texture", 1300, ("chaotizes",))], key=repr)
+    assert [(m["target"], m["tags"]) for m in got["labels"]["related"]] == [
+        (other, ["chaotizes"])]
+    row = got["row"]
+    assert row["overall"] == ["torch"] and row["texture"] is None and row["mark_count"] == 2
+    assert row["observations"] == "texture: chaotizes (16x16, step 1300) | overall: chaotizes (500x500)"
+    ok(client.post("/api/marks", json={"target": key, "comment": ""}))
+    assert ok(client.get("/api/marks", params={"target": key}))["comments"] == []
+    assert sorted((v["tag"], v["aspect"]) for v in ok(client.get("/api/tags"))) == [
+        ("chaotizes", "overall"), ("chaotizes", "texture"), ("torch", "overall")]
+    for bad in ({"target": key, "tags": {"bogus": ["x"]}},
+                {"target": key, "tags": {"overall": ["a/b"]}},
                 {"target": key, "remove": ["texture"]},
                 {"target": key},
-                {"target": key, "values": {"overall": 1}, "notes": {"texture": "no mark"}},
-                {"target": key, "notes": {"overall": "no mark"}},
-                {"target": "nonsense", "values": {"overall": 1}}):
+                {"target": key, "tags": {"overall": ["x"]}, "remove": ["overall"]},
+                {"target": key, "comment": ""},
+                {"target": "nonsense", "tags": {"overall": ["x"]}}):
         assert client.post("/api/marks", json=bad).status_code == 400, bad
-    assert len(Labels().log()) == 4
+    assert len(Labels().log()) == 6
 
 
 def test_show(client, scan, tmp_path, monkeypatch):
@@ -263,7 +279,7 @@ def test_filters_and_presets(client, scan):
     assert "vn" in ok(client.get("/api/filters/help"))["reductions"]
 
     names = [p["name"] for p in ok(client.get("/api/presets"))]
-    assert "all" in names and "noted" in names
+    assert "all" in names and "tagged" in names and "commented" in names
     body = {"name": "mine", "title": "Mine", "sql": "SELECT * FROM runs WHERE scan = $scan",
             "filters": ["seed = 1"], "sort": [{"field": "rule", "dir": "asc"}],
             "hidden": ["init_hash"]}

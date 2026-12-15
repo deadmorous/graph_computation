@@ -161,41 +161,57 @@ ca_gold_pan show --run my-scan:1234               # replay run 1234 of the scan
   (array columns are Parquet lists, NaN is null), zstd level 3. Read them with e.g.
   `duckdb -c "select * from read_parquet('$CA_GOLD_PAN_DATA/scans/<name>/units/*.parquet')"`.
 
-### Marks and SQL
+### Marks (tags), comments and SQL
 
-**Marks** are values in [0, 1] of named aspects, given by people (later also AI raters) to
-runs. A mark belongs to the run's **trajectory** (`rule|init_recipe|WxH|seed`): what is
-judged is the sequence of frames, so the mark applies to that trajectory in every scan.
+A **mark** is the set of **tags** one author gives one named **aspect** of a run, by people
+(later also AI raters). A mark belongs to the run's **trajectory** (`rule|init_recipe|WxH|seed`):
+what is judged is the sequence of frames, so the mark applies to that trajectory in every
+scan. A mark may be an **observation at a step** (e.g. after the steps a scan measured);
+another size is another trajectory, and its marks show as *related observations* of the
+runs of the same rule, recipe and seed. The tag `seen` says "reviewed, nothing else to
+say". Tags: lower case letters, digits and `- . = +` (spaces and `_` become `-`). Besides
+marks, each author may leave one free **comment** per trajectory.
 
 ```bash
 ca_gold_pan aspects                               # the vocabulary
-ca_gold_pan mark example-rules:12 overall=0.8 texture=0.3 --note "gliders"
-ca_gold_pan mark example-rules:12 overall=0.6     # change
+ca_gold_pan mark example-rules:12 texture=maze,islands moving_structures=hv-glider
+ca_gold_pan mark example-rules:12 overall=seen    # replaces overall's tags
 ca_gold_pan mark example-rules:12 --remove texture
+ca_gold_pan mark example-rules:12 overall=chaotizes --step 1300   # an observation at a step
+ca_gold_pan mark example-rules:12 --comment "collapses at 128, chaotizes at 500"
 ca_gold_pan mark --spec '{"rule": "2n:00-100000", "init_recipe": "fill-uniform",
-    "seed": 1, "width": 64, "height": 64}' overall=0.9            # without a scan
-ca_gold_pan marks [--run SCAN:INDEX] [--aspect A] [--author X] [--log]
+    "seed": 1, "width": 500, "height": 500}' overall=fireworks     # without a scan
+ca_gold_pan marks [--run SCAN:INDEX] [--aspect A] [--tag T] [--author X] [--log] [--comments]
+ca_gold_pan tags [--aspect A]                     # the tags in use, most used first
 ca_gold_pan labels check                          # validate the labels files
 ca_gold_pan labels compact                        # drop the history of changed marks
+ca_gold_pan labels migrate [--apply]              # marks of values and notes -> tags
 ```
 
-- **Files** `$CA_GOLD_PAN_DATA/labels/`: `aspects.yaml` (name, doc, zero, one, since,
-  status; written with the defaults `overall`, `moving_structures`, `texture` at the first
-  mark; edit it to add aspects, retire rather than delete) and `marks.csv`
-  (`target,aspect,value,author,time,run,note`), an **append-only log**: the latest line per
-  (target, aspect, author) is the current mark, an empty value removes it, `run` is the run
-  the mark was given from. Author: `$CA_GOLD_PAN_AUTHOR`, else the login name.
+- **Files** `$CA_GOLD_PAN_DATA/labels/`: `aspects.yaml` (name, doc, since, status; written
+  with the defaults `overall`, `moving_structures`, `texture` at the first mark; edit it to
+  add aspects, retire rather than delete), `tags.csv`
+  (`target,aspect,tags,author,time,run,step`) and `comments.csv`
+  (`target,author,time,run,text`), **append-only logs**: the latest line per (target,
+  aspect, author, step) is the current mark, no tags remove it; the latest line per
+  (target, author) the current comment, an empty text removes it. `run` is the run the mark
+  was given from. Author: `$CA_GOLD_PAN_AUTHOR`, else the login name.
+- **Migration** from the first format (`marks.csv`: values in [0, 1] and notes):
+  `labels migrate` prints what it would do, `--apply` does it: a note split at commas
+  becomes the tags (no note: `seen`), values are dropped, `marks.csv` becomes
+  `marks-v1.csv` (history, read by nothing), `aspects.yaml` loses `zero` / `one`. Until
+  then, commands touching marks ask for it.
 
 **SQL** over all scans and marks (DuckDB):
 
 ```bash
-ca_gold_pan sql "SELECT scan, run_index, rule, init_name, overall, activity_mean
-                 FROM runs_marked WHERE overall IS NOT NULL ORDER BY overall DESC"
+ca_gold_pan sql "SELECT scan, run_index, rule, init_name, tags, activity_mean
+                 FROM runs_marked WHERE list_contains(tags, 'fireworks')"
 ca_gold_pan sql "SELECT * FROM runs WHERE NOT is_frozen(activity)" --order-by run_index \
     --page 2 --page-size 20                       # pages; --csv, --json for programs
 ca_gold_pan sql -f query.sql
 ca_gold_pan sql "SELECT * FROM runs_marked WHERE scan = $scan" --scan example-rules \
-    --filter 'state_count = 3' --filter 'vn(activity) > 2' --filter 'texture_note ~ glider'
+    --filter 'state_count = 3' --filter 'vn(activity) > 2' --filter 'moving_structures ~ glider'
 ca_gold_pan presets                               # built-in and own query presets
 ca_gold_pan sql --preset unmarked --scan example-rules
 ca_gold_pan sql                                   # interactive prompt (.help)
@@ -208,11 +224,14 @@ ca_gold_pan catalog --db catalog.duckdb           # a database file with the vie
   columns united by name, plus `trajectory`, and `state_count`, `count_self` and
   `nochange_share` (share of NoChange entries) from the rule code, e.g.
   `WHERE state_count = 3`), `scans` (one row per scan: protocol, units
-  done / total, runs, status, code versions), `aspects`, `marks_log` (every line), `marks`
-  (current marks), `marks_wide` (one row per trajectory, a column per active aspect: mean
-  over authors, `<aspect>_note` (notes of all authors, joined by ` | `), `mark_notes`
-  (`aspect: note`, all), `mark_count`, `mark_authors`), `runs_marked` (`runs` with
-  `marks_wide`).
+  done / total, runs, status, code versions), `aspects`, `marks_log` (every line, `tags`
+  as a list), `marks` (current marks), `tags_long` (one row per tag), `tag_vocabulary`
+  (tag, aspect, trajectories), `comments_log`, `comments`, `marks_wide` (one row per
+  trajectory, a column per active aspect: its tags, all authors, from marks of the run as
+  measured; `tags`: all of them; `mark_count`, `mark_authors`, `mark_time` over all marks),
+  `runs_marked` (`runs` with `marks_wide`, `comment` (`author: text`, all authors) and
+  `observations` (marks at a step and of other sizes of the same rule, recipe and seed, as
+  `aspect: tags (size[, step N])`)).
 - **Macros** for derived quantities (never stored): `tail_mean(xs, fraction)`,
   `head_mean(xs, fraction)`, `series_tail`, `series_head`, `series_trend(xs)` (last third
   minus first third), reductions `series_min`, `series_max`, `series_mean`, `series_std`,
@@ -229,7 +248,8 @@ ca_gold_pan catalog --db catalog.duckdb           # a database file with the vie
 - **Filters** (`--filter`, the web UI's filter bar, presets):
   `[reduction(]column[)] operator value` or `column[n] operator value`. Numbers `= != < <= > >=`; text `~` / `!~`
   (regular expression, any case), `=`, `!=`; booleans `=` / `!=` with `true` / `false`;
-  any column `is null`, `not null`; series need a reduction: `min max mean std first last
+  any column `is null`, `not null`; lists of text (tags): `~` / `=` any element matches,
+  `!~` / `!=` none does (`texture ~ maze`, `tags = seen`); series need a reduction: `min max mean std first last
   trend vn`, or an element: `lag_activity[2]`, `activity[-1]` (1-based, negative from the
   end; the element's type decides the operators). The query is wrapped as `SELECT * FROM (<query>) WHERE ...`, columns are
   checked and values passed as parameters.
@@ -240,7 +260,8 @@ ca_gold_pan catalog --db catalog.duckdb           # a database file with the vie
 - `--db` writes a generated file: regenerate it after changing aspects or updating the code.
 - **Python API** (for scripts and a future GUI): `ca_gold_pan.catalog` (`Catalog().connect()`,
   `query(con, sql, params, order_by, offset, limit) -> Page`) and `ca_gold_pan.labels`
-  (`Labels().set_marks`, `remove_marks`, `current`, `aspects`, `compact`, `check`).
+  (`Labels().set_marks`, `remove_marks`, `set_comment`, `current`, `related_marks`,
+  `vocabulary`, `aspects`, `compact`, `check`, `migrate`).
 
 ### Web UI
 
@@ -252,7 +273,7 @@ ca_gold_pan ui --port 8800 --no-browser
 - **Pages:** *Scans* (click one to query its runs); *Runs*: any SQL over the catalog's views
   (presets: a stratified review of unmarked runs (a few per stratum of state count,
   count_self, recipe, NoChange share and activity band, strata interleaved), unmarked runs
-  in a stable random order, highest `overall`, not frozen / not
+  in a stable random order, tagged, commented, with related observations, not frozen / not
   noise, ..., and your own: "Save as preset..." keeps the query, filters, sort and shown
   columns), a filter bar (chips such as `mean(activity) < 0.3`; click one to edit it;
   changing filters or the query keeps the sort) with the sort keys at its end (× clears
@@ -264,12 +285,14 @@ ca_gold_pan ui --port 8800 --no-browser
   filling the window's height, the run played in the page (WebGL2, equal to `ca::step` cell for cell; play at an interval in ms (default 40 ms =
   25 updates/s, 0 = every display frame), steps per update, go to step, zoom,
   pan, another size), the rule as a link to all runs of the rule in the scan (a new tab), the run's metrics and time-series charts with the viewer's step, marks
-  (per aspect a slider, a note and ↺ revert; changed aspects are tinted, Save writes
-  them), "Open in gc_visual", "Check against C++"; *Playground*: any
+  (for the observation chosen above the grid: the run as measured, or a step; a hint offers
+  "tag at step N" past the measured steps; per aspect its tags as chips with an input
+  suggesting tags in use, and ↺ revert; a comment box; changed aspects are tinted, Save
+  writes them; a "seen" button; links to related observations, opening that size at that
+  step, `#/view?key=...&step=N`), "Open in gc_visual", "Check against C++"; *Playground*: any
   rule code from any stored recipe.
 - **Keys:** `?` lists them (they are also in the buttons' tooltips). In the run view: `j` /
-  `k` next / previous run of the query result, `Space` play, `0`..`9` set `overall` to
-  0.0..0.9, `Shift+1` to 1.0, `s` save, `,` / `.` slower / faster; in the table `f` adds a filter. Unsaved marks are saved
+  `k` next / previous run of the query result, `Space` play, `0` toggles `seen` in overall, `s` save, `,` / `.` slower / faster; in the table `f` adds a filter. Unsaved marks are saved
   when you leave a run. `j` / `k` walk the filtered result. Back in the table ("back to the
   table", *Runs* or the browser's Back), the table is shown as it was without querying
   again (it stays in the page, hidden, while runs are viewed; playback stops when a run is

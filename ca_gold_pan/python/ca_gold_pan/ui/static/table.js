@@ -106,10 +106,11 @@ export async function renderRuns(root, params) {
   const chips = el("span", { class: "chips" });
   const suggestions = el("datalist", { id: "filter-columns" });
   const filterInput = el("input", { type: "text", list: "filter-columns", spellcheck: "false",
-    placeholder: "filter: activity_mean > 0.1 · mean(activity) < 0.3 · texture_note ~ glider (Enter)",
+    placeholder: "filter: activity_mean > 0.1 · mean(activity) < 0.3 · tags ~ glider (Enter)",
     title: "A filter: [reduction(]column[)] operator value, or column[n] operator value; Enter adds it.\n" +
            "Numbers: = != < <= > >=\nText: ~ !~ (regular expression, any case) = !=\n" +
            "Booleans: = != true / false\nAny column: is null, not null\n" +
+           "Lists of text (tags, texture, ...): ~ = any element matches, !~ != none does\n" +
            "Series need a reduction: min max mean std first last trend vn\n" +
            "(vn: von Neumann ratio, ~2 noise, ~0 smooth, ~4 alternating)\n" +
            "or an element: lag_activity[2], activity[-1] (1-based, negative from the end)\n" +
@@ -151,7 +152,7 @@ export async function renderRuns(root, params) {
     if (e.key === "Escape") filterInput.blur();
   });
   function suggest(cols, reductions) {
-    suggestions.replaceChildren(...cols.flatMap(c => c.type.endsWith("]")
+    suggestions.replaceChildren(...cols.flatMap(c => c.type.endsWith("]") && c.type !== "VARCHAR[]"
       ? [...reductions.map(r => `${r}(${c.name}) `), `${c.name}[1] `] : [c.name + " "])
       .map(v => el("option", { value: v })));
   }
@@ -398,7 +399,8 @@ export async function renderRuns(root, params) {
           el("button", { onclick: () => run(), title: "Run the query (Ctrl+Enter)" }, "Query"))),
     el("div", { class: "toolbar" }, columnsButton, presetSelect, saveButton),
     filterBar, status, tableDiv,
-    el("p", { class: "dim" }, "Views: runs, runs_marked, scans, aspects, marks, marks_log, marks_wide; " +
+    el("p", { class: "dim" }, "Views: runs, runs_marked, scans, aspects, marks, marks_log, marks_wide, tags_long, " +
+       "tag_vocabulary, comments, comments_log; " +
        "macros: tail_mean, head_mean, series_trend, series_min/max/mean/std/first/last, von_neumann, " +
        "is_frozen, is_noise (`ca_gold_pan catalog` prints their SQL). Click a header to sort the whole result."));
 
