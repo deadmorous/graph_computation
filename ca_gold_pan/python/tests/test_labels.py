@@ -30,7 +30,7 @@ def tags_of(marks):
 
 def test_default_aspects():
     aspects = parse_aspects(DEFAULT_ASPECTS, "default")
-    assert [a.name for a in aspects] == ["overall", "moving_structures", "texture"]
+    assert [a.name for a in aspects] == ["overall", "moving_structures", "texture", "dynamics", "periods"]
     assert all(a.status == "active" for a in aspects)
 
 
@@ -129,7 +129,7 @@ def test_comments_and_related(labels):
 
 def test_files_created_on_first_mark(labels):
     assert not labels.root.exists()
-    assert [a.name for a in labels.aspects()] == ["overall", "moving_structures", "texture"]
+    assert [a.name for a in labels.aspects()] == ["overall", "moving_structures", "texture", "dynamics", "periods"]
     labels.set_marks(labels.target, {"overall": "seen"})
     assert labels.aspects_path.read_text() == DEFAULT_ASPECTS
     with labels.marks_path.open() as f:

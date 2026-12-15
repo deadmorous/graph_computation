@@ -189,7 +189,7 @@ ca_gold_pan labels migrate [--apply]              # marks of values and notes ->
 ```
 
 - **Files** `$CA_GOLD_PAN_DATA/labels/`: `aspects.yaml` (name, doc, since, status; written
-  with the defaults `overall`, `moving_structures`, `texture` at the first mark; edit it to
+  with the defaults `overall`, `moving_structures`, `texture`, `dynamics`, `periods` at the first mark; edit it to
   add aspects, retire rather than delete), `tags.csv`
   (`target,aspect,tags,author,time,run,step`) and `comments.csv`
   (`target,author,time,run,text`), **append-only logs**: the latest line per (target,

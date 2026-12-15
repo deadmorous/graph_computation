@@ -82,6 +82,14 @@ DEFAULT_ASPECTS = """\
   doc: Visual texture of the field (e.g. labyrinth, maze, islands, fractal-filler).
   since: 2026-12-12
   status: active
+- name: dynamics
+  doc: How the run evolves in general (e.g. crystallization, settle-gradually, blow-up).
+  since: 2026-12-15
+  status: active
+- name: periods
+  doc: Steps per update that show the run best, as numbers (e.g. 2, 6); not interpreted yet.
+  since: 2026-12-15
+  status: active
 """
 
 

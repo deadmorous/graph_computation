@@ -55,7 +55,7 @@ def test_empty_data_dir(data_dir):
     for view in ("runs", "runs_marked", "scans", "marks", "marks_log", "marks_wide"):
         assert rows(con, f"SELECT count(*) FROM {view}") == [(0,)]
     assert rows(con, "SELECT name FROM aspects") == [
-        ("overall",), ("moving_structures",), ("texture",)]
+        ("overall",), ("moving_structures",), ("texture",), ("dynamics",), ("periods",)]
     # runs has every registered column even without scans.
     names = [r[0] for r in rows(con, "DESCRIBE runs")]
     assert names[:2] == ["scan", "run_index"] and "activity" in names and "trajectory" in names
@@ -265,7 +265,7 @@ def test_cli_mark_and_query(data_dir, tmp_path, capsys):
 
     assert main(["aspects", "--json"]) == 0
     assert [a["name"] for a in json.loads(capsys.readouterr().out)] == [
-        "overall", "moving_structures", "texture"]
+        "overall", "moving_structures", "texture", "dynamics", "periods"]
     assert main(["labels", "check"]) == 0
     assert main(["labels", "compact"]) == 0
     assert "7 lines -> 4" in capsys.readouterr().err

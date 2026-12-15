@@ -155,7 +155,7 @@ def test_marks(client, scan):
     t = scan.spec.run_at(2).trajectory
     key = t.key
     assert [a["name"] for a in ok(client.get("/api/aspects"))] == [
-        "overall", "moving_structures", "texture"]
+        "overall", "moving_structures", "texture", "dynamics", "periods"]
     got = ok(client.post("/api/marks", json={
         "target": key, "run": "tiny:2", "tags": {"overall": ["fireworks", "seen"],
                                                  "texture": ["Grainy Dots"]},
