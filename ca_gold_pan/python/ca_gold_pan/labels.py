@@ -6,7 +6,7 @@ Files (`$CA_GOLD_PAN_DATA/labels/`, kept apart from the recomputable scan data):
     aspects.yaml    the vocabulary: what can be tagged (name, doc, since, status)
     tags.csv        the marks: an append-only log, one mark per line
     comments.csv    free comments: an append-only log, one comment per line
-    glossary.yaml   what each tag means (tag, doc, and optionally aspects, see,
+    glossary.yaml   what each tag means (tag, doc, and optionally aspects, see_also,
                     renamed_from); hand-edited, read by the catalog and the web UI
     marks-v1.csv    the marks of the first format (values in [0, 1] and notes), kept as
                     history after `migrate()`; nothing reads it
@@ -66,11 +66,12 @@ RESERVED_NAMES = {"target", "trajectory", "state_count", "count_self", "mark_cou
                   "nochange_share"}
 MIGRATE_HINT = "run `ca_gold_pan labels migrate` (marks of values and notes become tags)"
 
-GLOSSARY_KEYS = ("tag", "doc", "aspects", "see", "renamed_from")
+GLOSSARY_KEYS = ("tag", "doc", "aspects", "see_also", "renamed_from")
 GLOSSARY_HEADER = """\
 # The tag glossary: what each tag means (see ca_gold_pan/python/ca_gold_pan/labels.py).
-# Each entry: tag, doc (its meaning), and optionally aspects (where it belongs), see
-# (related tags) and renamed_from (old names; `labels rename-tag` adds them). Entries for
+# Each entry: tag, doc (its meaning), and optionally aspects (where it belongs), see_also
+# (related tags, e.g. [glider, hv-glider]) and renamed_from (old names; `labels rename-tag`
+# adds them). Entries for
 # tags in use but missing here are added by `ca_gold_pan labels glossary --add-missing`.
 """
 
@@ -123,12 +124,12 @@ class GlossaryEntry:
     tag: str
     doc: str = ""
     aspects: tuple[str, ...] = ()
-    see: tuple[str, ...] = ()
+    see_also: tuple[str, ...] = ()
     renamed_from: tuple[str, ...] = ()
 
     def to_json(self) -> dict:
         return {"tag": self.tag, "doc": self.doc, "aspects": list(self.aspects),
-                "see": list(self.see), "renamed_from": list(self.renamed_from)}
+                "see_also": list(self.see_also), "renamed_from": list(self.renamed_from)}
 
 
 @dataclass(frozen=True)
@@ -465,7 +466,7 @@ class Labels:
 
     def vocabulary(self, docs: bool = False) -> list[dict]:
         """Tags in use: tag, aspect and the number of targets, most used first; with `docs`,
-        also the tag's glossary doc ("" if none)."""
+        also the tag's glossary doc ("" if none) and see_also."""
         counts: dict[tuple[str, str], set[str]] = {}
         for m in self.current():
             for tag in m.tags:
@@ -474,9 +475,11 @@ class Labels:
                          for (tag, aspect), targets in counts.items()),
                         key=lambda d: (-d["targets"], d["tag"], d["aspect"]))
         if docs:
-            glossary = self.glossary_docs()
+            glossary = {e.tag: e for e in self.glossary()}
             for d in result:
-                d["doc"] = glossary.get(d["tag"], "")
+                e = glossary.get(d["tag"])
+                d["doc"] = e.doc if e else ""
+                d["see_also"] = list(e.see_also) if e else []
         return result
 
     # ---- writing
@@ -738,10 +741,17 @@ class Labels:
         for n, c in enumerate(comments, start=1):
             last = common(f"{self.comments_path.name}, comment {n} ({c.target})", c, last)
         try:
-            for e in self.glossary():
+            entries = self.glossary()
+            known = {e.tag for e in entries} | {t for m in self.current() for t in m.tags}
+            for e in entries:
                 unknown = [a for a in e.aspects if a not in aspects]
                 if unknown:
                     problems.append(f"{self.glossary_path.name}, tag {e.tag}: unknown aspects "
+                                    + ", ".join(unknown))
+                unknown = [t for t in e.see_also if t not in known or t == e.tag]
+                if unknown:
+                    problems.append(f"{self.glossary_path.name}, tag {e.tag}: see_also names "
+                                    "tags neither in the glossary nor in use (or itself): "
                                     + ", ".join(unknown))
         except LabelsError as e:
             problems.append(str(e))
@@ -873,7 +883,7 @@ def parse_glossary(text: str, where: str) -> list[GlossaryEntry]:
         aspects = aspects if isinstance(aspects, list) else [aspects]
         entries.append(GlossaryEntry(
             tag, "" if item.get("doc") is None else str(item["doc"]).strip(),
-            tuple(str(a) for a in aspects), _tag_list(item.get("see"), f"{where}, tag {tag}"),
+            tuple(str(a) for a in aspects), _tag_list(item.get("see_also"), f"{where}, tag {tag}"),
             _tag_list(item.get("renamed_from"), f"{where}, tag {tag}")))
     return entries
 
@@ -935,7 +945,7 @@ def rename_in_glossary(text: str, old: str, new: str) -> str:
 
     def block(e: GlossaryEntry) -> list[str]:
         out = [f"- tag: {_yaml_str(e.tag)}\n", f"  doc: {_yaml_str(e.doc)}\n"]
-        for key in ("aspects", "see", "renamed_from"):
+        for key in ("aspects", "see_also", "renamed_from"):
             values = getattr(e, key)
             if values:
                 out.append(f"  {key}: [{', '.join(_yaml_str(v) for v in values)}]\n")
@@ -946,7 +956,7 @@ def rename_in_glossary(text: str, old: str, new: str) -> str:
     if new in entries:
         n = entries[new]
         merged = replace(n, doc=n.doc or o.doc,
-                         see=tuple(t for t in dict.fromkeys(n.see + o.see)
+                         see_also=tuple(t for t in dict.fromkeys(n.see_also + o.see_also)
                                    if t not in (new, old)),
                          renamed_from=tuple(dict.fromkeys(n.renamed_from + renamed)),
                          aspects=tuple(dict.fromkeys(n.aspects + o.aspects)))
@@ -955,12 +965,12 @@ def rename_in_glossary(text: str, old: str, new: str) -> str:
             replacements[new].append(f"  # doc of {old}: {o.doc}\n")
     else:
         replacements = {old: block(replace(o, tag=new, renamed_from=renamed))}
-    # References in other entries' see follow the rename.
+    # References in other entries' see_also follow the rename.
     for e in entries.values():
-        if e.tag not in (old, new) and old in e.see:
-            see = tuple(t for t in dict.fromkeys(new if t == old else t for t in e.see)
+        if e.tag not in (old, new) and old in e.see_also:
+            see = tuple(t for t in dict.fromkeys(new if t == old else t for t in e.see_also)
                         if t != e.tag)
-            replacements[e.tag] = block(replace(e, see=see))
+            replacements[e.tag] = block(replace(e, see_also=see))
     for tag in sorted(replacements, key=lambda t: spans[t][0], reverse=True):
         a, b = spans[tag]
         lines[a:b] = replacements[tag]

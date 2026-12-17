@@ -200,7 +200,8 @@ ca_gold_pan labels rename-tag crystallization --aspect texture --to-aspect dynam
   (target, author) the current comment, an empty text removes it. `run` is the run the mark
   was given from. Author: `$CA_GOLD_PAN_AUTHOR`, else the login name.
 - **Glossary** `labels/glossary.yaml`, hand-edited: per tag `doc` (its meaning) and
-  optionally `aspects`, `see` (related tags), `renamed_from`. `labels glossary
+  optionally `aspects`, `see_also` (related tags: shown in the run view's tooltips; `labels
+  check` reports ones neither in the glossary nor in use), `renamed_from`. `labels glossary
   --add-missing` adds an entry with an empty doc for each tag in use without one (in sorted
   place if the entries are sorted, else at the end; the rest of the file is kept), `--sort`
   sorts the entries by tag (numbers first, by value; each entry moves as written, with the
@@ -211,7 +212,7 @@ ca_gold_pan labels rename-tag crystallization --aspect texture --to-aspect dynam
   mark holding OLD (of aspect A), the tag becomes NEW and / or moves to aspect B (into the
   same author's mark at the same step); authors, runs and steps are kept (new log lines).
   The glossary entry is renamed, OLD added to its `renamed_from` (merged into NEW's entry if
-  there is one), `see` references follow, and a sorted glossary stays sorted. Prints what it
+  there is one), `see_also` references follow, and a sorted glossary stays sorted. Prints what it
   would do; `--apply` does it.
 - **Migration** from the first format (`marks.csv`: values in [0, 1] and notes):
   `labels migrate` prints what it would do, `--apply` does it: a note split at commas

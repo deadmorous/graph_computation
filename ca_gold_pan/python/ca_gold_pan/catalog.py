@@ -131,10 +131,10 @@ class Catalog:
         glossary_source = (
             "(VALUES " + ", ".join(
                 f"({sql_string(e.tag)}, {sql_string(e.doc)}, {sql_list(e.aspects)}, "
-                f"{sql_list(e.see)}, {sql_list(e.renamed_from)})" for e in glossary)
-            + ") AS t(tag, doc, aspects, see, renamed_from)" if glossary
+                f"{sql_list(e.see_also)}, {sql_list(e.renamed_from)})" for e in glossary)
+            + ") AS t(tag, doc, aspects, see_also, renamed_from)" if glossary
             else _empty({"tag": "VARCHAR", "doc": "VARCHAR", "aspects": "VARCHAR[]",
-                         "see": "VARCHAR[]", "renamed_from": "VARCHAR[]"}))
+                         "see_also": "VARCHAR[]", "renamed_from": "VARCHAR[]"}))
         marks = csv_source(self.labels.marks_path, MARK_SQL_COLUMNS)
         comments = csv_source(self.labels.comments_path, COMMENT_SQL_COLUMNS)
         active = [a.name for a in aspects if a.status == "active"]

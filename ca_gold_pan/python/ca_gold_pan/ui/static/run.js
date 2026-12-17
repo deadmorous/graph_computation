@@ -245,7 +245,8 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
   };
   // What each tag means (labels/glossary.yaml), shown as tooltips of the chips. (Not as
   // labels of the suggestions: browsers then list the docs instead of the tags.)
-  const tagDoc = new Map(vocabulary.filter(v => v.doc).map(v => [v.tag, v.doc]));
+  const tagDoc = new Map(vocabulary.filter(v => v.doc || v.see_also?.length).map(v => [v.tag,
+    [v.doc, v.see_also?.length ? `See also: ${v.see_also.join(", ")}` : ""].filter(Boolean).join("\n")]));
   const markRows = {};
   for (const a of active) {
     const list = el("datalist", { id: `tags-${a.name}` }, suggestions(a.name).map(t => el("option", { value: t })));

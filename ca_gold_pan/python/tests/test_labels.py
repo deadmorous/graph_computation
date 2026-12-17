@@ -249,9 +249,9 @@ def test_migrate(labels):
     ("- tag: a\n  meaning: x\n", "unknown meaning"),
     ("- doc: x\n", "not a mapping with a tag"),
     ("tag: a\n", "expected a list"),
-    ("- tag: a\n  see: [B c]\n", "invalid tag"),
+    ("- tag: a\n  see_also: [B c]\n", "invalid tag"),
     ("- tag: 012\n", "not text: quote it"),
-    ("- tag: a\n  see: [2]\n", "not text: quote it"),
+    ("- tag: a\n  see_also: [2]\n", "not text: quote it"),
 ])
 def test_glossary_errors(text, message):
     with pytest.raises(LabelsError, match=message):
@@ -264,30 +264,34 @@ def test_glossary(labels):
     labels.set_marks(labels.other, {"texture": "maze"})
     labels.root.joinpath("glossary.yaml").write_text(
         "# mine\n- tag: maze\n  doc: Walls and corridors.  # inline\n  aspects: texture\n"
-        "  see: [islands]\n- tag: unused\n  doc:\n")
+        "  see_also: [islands]\n- tag: unused\n  doc:\n")
     assert labels.missing_glossary_tags() == ["islands", "seen"]
     assert labels.add_missing_glossary_entries() == ["islands", "seen"]
     text = labels.glossary_path.read_text()
     assert text.startswith('# mine\n- tag: islands\n  doc: ""\n- tag: maze\n') and \
         text.endswith('- tag: seen\n  doc: ""\n- tag: unused\n  doc:\n')   # sorted: in place
     entries = {e.tag: e for e in labels.glossary()}
-    assert (entries["maze"].doc, entries["maze"].aspects, entries["maze"].see,
+    assert (entries["maze"].doc, entries["maze"].aspects, entries["maze"].see_also,
             entries["unused"].doc) == ("Walls and corridors.", ("texture",), ("islands",), "")
     assert {v["tag"]: v["doc"] for v in labels.vocabulary(docs=True)}["maze"] == \
         "Walls and corridors."
     assert labels.check() == []
-    labels.glossary_path.write_text(text + "- tag: x\n  aspects: [bogus]\n")
-    assert any("unknown aspects bogus" in p for p in labels.check())
+    assert {v["tag"]: v["see_also"] for v in labels.vocabulary(docs=True)}["maze"] == ["islands"]
+    labels.glossary_path.write_text(text + "- tag: x\n  aspects: [bogus]\n"
+                                    "  see_also: [maze, nowhere, x]\n")
+    problems = labels.check()
+    assert any("unknown aspects bogus" in p for p in problems)
+    assert any("see_also names" in p and p.endswith(": nowhere, x") for p in problems)
 
 
 def test_rename_in_glossary():
-    text = ("# head\n- tag: a\n  doc: A thing\n  see: [b]\n- tag: b\n  doc: \"\"\n"
-            "  see: [a, c]\n# tail\n")
+    text = ("# head\n- tag: a\n  doc: A thing\n  see_also: [b]\n- tag: b\n  doc: \"\"\n"
+            "  see_also: [a, c]\n# tail\n")
     assert rename_in_glossary(text, "a", "z") == (
-        "# head\n- tag: z\n  doc: A thing\n  see: [b]\n  renamed_from: [a]\n"
-        "- tag: b\n  doc: \"\"\n  see: [z, c]\n# tail\n")
+        "# head\n- tag: z\n  doc: A thing\n  see_also: [b]\n  renamed_from: [a]\n"
+        "- tag: b\n  doc: \"\"\n  see_also: [z, c]\n# tail\n")
     assert rename_in_glossary(text, "a", "b") == (
-        "# head\n- tag: b\n  doc: A thing\n  see: [c]\n  renamed_from: [a]\n# tail\n")
+        "# head\n- tag: b\n  doc: A thing\n  see_also: [c]\n  renamed_from: [a]\n# tail\n")
     assert rename_in_glossary(text, "q", "z") == text
     both = "- tag: a\n  doc: 'one: two'\n- tag: b\n  doc: other\n"
     assert rename_in_glossary(both, "a", "b") == (

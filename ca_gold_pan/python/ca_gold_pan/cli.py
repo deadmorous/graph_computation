@@ -366,7 +366,7 @@ def cmd_labels_glossary(args: argparse.Namespace) -> int:
         return 0
     for e in entries:
         extra = "".join(f"  [{k}: {', '.join(v)}]" for k, v in
-                        (("aspects", e.aspects), ("see", e.see), ("renamed from", e.renamed_from))
+                        (("aspects", e.aspects), ("see also", e.see_also), ("renamed from", e.renamed_from))
                         if v)
         print(f"{e.tag}{'' if e.tag in used else '  (not in use)'}{extra}\n  {e.doc or '-'}")
     missing = labels.missing_glossary_tags()
