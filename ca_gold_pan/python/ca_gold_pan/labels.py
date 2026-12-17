@@ -318,8 +318,9 @@ class Labels:
         return result
 
     def add_missing_glossary_entries(self) -> list[str]:
-        """Appends an entry with an empty doc for every tag in use that has none (the file's
-        text is kept as it is); returns the added tags."""
+        """Adds an entry with an empty doc for every tag in use that has none (the file's
+        text is kept as it is): in sorted place if the entries are sorted by tag (see
+        `glossary_sort_key`), else at the end; returns the added tags."""
         with self.lock():
             missing = self.missing_glossary_tags()
             if missing:
@@ -327,10 +328,26 @@ class Labels:
                         else GLOSSARY_HEADER)
                 if text and not text.endswith("\n"):
                     text += "\n"
+                tags = [e.tag for e in parse_glossary(text, str(self.glossary_path))]
+                was_sorted = tags == sorted(tags, key=glossary_sort_key)
                 text += "".join(f"- tag: {_yaml_str(t)}\n  doc: \"\"\n" for t in missing)
+                if was_sorted:
+                    text = sort_glossary_text(text, str(self.glossary_path))
                 parse_glossary(text, str(self.glossary_path))
                 self._write_text(self.glossary_path, text)
             return missing
+
+    def sort_glossary(self) -> bool:
+        """Sorts the glossary's entries by tag, each moved with its text as written; returns
+        whether the order changed."""
+        with self.lock():
+            if not self.glossary_path.exists():
+                return False
+            text = self.glossary_path.read_text()
+            new = sort_glossary_text(text, str(self.glossary_path))
+            if new != text:
+                self._write_text(self.glossary_path, new)
+            return new != text
 
     @staticmethod
     def _write_text(path: Path, text: str) -> None:
@@ -869,6 +886,35 @@ def _entry_spans(lines: list[str]) -> dict[str, tuple[int, int]]:
             if m:
                 current, start = m.group(1), i
     return spans
+
+
+def glossary_sort_key(tag: str) -> tuple:
+    """Numbers first, by value (periods: 1, 2, 10), then the other tags alphabetically."""
+    return (0, int(tag), tag) if tag.isdigit() else (1, 0, tag)
+
+
+def sort_glossary_text(text: str, where: str) -> str:
+    """The glossary's text with its entries sorted by tag (`glossary_sort_key`). Each entry
+    moves with its lines as written, together with the comment and blank lines just above
+    it; the lines before the first entry (the header) and after the last stay in place."""
+    tags = [e.tag for e in parse_glossary(text, where)]
+    lines = text.splitlines(keepends=True)
+    spans = _entry_spans(lines)
+    if sorted(spans) != sorted(tags):
+        raise LabelsError(f"{where}: cannot sort: write each entry starting with '- tag: ...'")
+    if not spans:
+        return text
+    order = sorted(spans.values())
+    chunks = {}
+    for n, (tag, (a, b)) in enumerate(sorted(spans.items(), key=lambda kv: kv[1][0])):
+        start = a if n == 0 else order[n - 1][1]      # the lines since the previous entry
+        chunks[tag] = lines[start:b]
+        if chunks[tag] and not chunks[tag][-1].endswith("\n"):
+            chunks[tag][-1] += "\n"
+    head, tail = lines[:order[0][0]], lines[order[-1][1]:]
+    body = [line for tag in sorted(chunks, key=glossary_sort_key) for line in chunks[tag]]
+    result = "".join(head + body + tail)
+    return result
 
 
 def rename_in_glossary(text: str, old: str, new: str) -> str:

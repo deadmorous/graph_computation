@@ -186,7 +186,7 @@ ca_gold_pan tags [--aspect A]                     # the tags in use, most used f
 ca_gold_pan labels check                          # validate the labels files
 ca_gold_pan labels compact                        # drop the history of changed marks
 ca_gold_pan labels migrate [--apply]              # marks of values and notes -> tags
-ca_gold_pan labels glossary [--add-missing]       # what each tag means
+ca_gold_pan labels glossary [--add-missing] [--sort]  # what each tag means
 ca_gold_pan labels rename-tag fractal-filler-2 fractal-fill [--apply]
 ca_gold_pan labels rename-tag crystallization --aspect texture --to-aspect dynamics --apply
 ```
@@ -201,8 +201,10 @@ ca_gold_pan labels rename-tag crystallization --aspect texture --to-aspect dynam
   was given from. Author: `$CA_GOLD_PAN_AUTHOR`, else the login name.
 - **Glossary** `labels/glossary.yaml`, hand-edited: per tag `doc` (its meaning) and
   optionally `aspects`, `see` (related tags), `renamed_from`. `labels glossary
-  --add-missing` appends an entry with an empty doc for each tag in use without one (the
-  rest of the file is kept); `labels check` notes missing entries and empty docs. Number-like
+  --add-missing` adds an entry with an empty doc for each tag in use without one (in sorted
+  place if the entries are sorted, else at the end; the rest of the file is kept), `--sort`
+  sorts the entries by tag (numbers first, by value; each entry moves as written, with the
+  comment lines just above it); `labels check` notes missing entries and empty docs. Number-like
   tags must be quoted (`- tag: '2'`). The docs show in the `tag_vocabulary` view, as
   tooltips on tag chips and in the tag suggestions of the run view.
 - **Renaming** `labels rename-tag OLD [NEW] [--aspect A] [--to-aspect B]`: in every current

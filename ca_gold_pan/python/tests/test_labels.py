@@ -7,7 +7,8 @@ import pytest
 
 from ca_gold_pan.labels import (COMMENT_COLUMNS, DEFAULT_ASPECTS, Labels, LabelsError,
                                 MARK_COLUMNS, normalize_tag, parse_aspects, parse_glossary,
-                                parse_tags, parse_target, rename_in_glossary)
+                                parse_tags, parse_target, rename_in_glossary,
+                                sort_glossary_text)
 from ca_gold_pan.spec import Trajectory
 from ca_gold_pan.store import RecipeStore
 
@@ -267,8 +268,8 @@ def test_glossary(labels):
     assert labels.missing_glossary_tags() == ["islands", "seen"]
     assert labels.add_missing_glossary_entries() == ["islands", "seen"]
     text = labels.glossary_path.read_text()
-    assert text.startswith("# mine\n- tag: maze\n") and text.endswith(
-        '- tag: islands\n  doc: ""\n- tag: seen\n  doc: ""\n')
+    assert text.startswith('# mine\n- tag: islands\n  doc: ""\n- tag: maze\n') and \
+        text.endswith('- tag: seen\n  doc: ""\n- tag: unused\n  doc:\n')   # sorted: in place
     entries = {e.tag: e for e in labels.glossary()}
     assert (entries["maze"].doc, entries["maze"].aspects, entries["maze"].see,
             entries["unused"].doc) == ("Walls and corridors.", ("texture",), ("islands",), "")
@@ -331,3 +332,34 @@ def test_change_tag(labels):
                           (("maze", None, None, "bogus"), "Unknown aspect")):
         with pytest.raises(LabelsError, match=message):
             labels.change_tag(*args)
+
+
+def test_sort_glossary_text():
+    text = ("# head\n\n- tag: maze\n  doc: Walls.  # mine\n  # inner\n"
+            "# about 10\n- tag: '10'\n  doc: \"\"\n- tag: 'abc'\n  doc: x\n"
+            "- tag: '2'\n  doc: two\n# tail\n")
+    assert sort_glossary_text(text, "g") == (
+        "# head\n\n- tag: '2'\n  doc: two\n# about 10\n- tag: '10'\n  doc: \"\"\n"
+        "- tag: 'abc'\n  doc: x\n- tag: maze\n  doc: Walls.  # mine\n  # inner\n# tail\n")
+    assert sort_glossary_text("# only a header\n", "g") == "# only a header\n"
+    assert sort_glossary_text("- tag: b\n  doc: x\n- tag: a", "g") == \
+        "- tag: a\n- tag: b\n  doc: x\n"
+    with pytest.raises(LabelsError, match="cannot sort"):
+        sort_glossary_text("- doc: x\n  tag: a\n", "g")
+
+
+def test_glossary_sorting(labels):
+    labels.set_marks(labels.target, {"overall": "seen,fireworks", "periods": "2,10"})
+    labels.glossary_path.parent.mkdir(parents=True, exist_ok=True)
+    labels.glossary_path.write_text("- tag: zebra\n  doc: z\n- tag: dull\n  doc: d\n")
+    labels.add_missing_glossary_entries()                  # unsorted: appended at the end
+    assert [e.tag for e in labels.glossary()] == ["zebra", "dull", "10", "2", "fireworks",
+                                                  "seen"]
+    assert labels.sort_glossary() and not labels.sort_glossary()
+    assert [e.tag for e in labels.glossary()] == ["2", "10", "dull", "fireworks", "seen",
+                                                  "zebra"]
+    labels.set_marks(labels.other, {"texture": "maze", "periods": "4"})
+    assert labels.add_missing_glossary_entries() == ["4", "maze"]   # sorted: in place
+    assert [e.tag for e in labels.glossary()] == ["2", "4", "10", "dull", "fireworks", "maze",
+                                                  "seen", "zebra"]
+    assert {e.tag: e.doc for e in labels.glossary()}["zebra"] == "z"

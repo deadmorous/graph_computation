@@ -348,6 +348,12 @@ def cmd_labels_migrate(args: argparse.Namespace) -> int:
 
 def cmd_labels_glossary(args: argparse.Namespace) -> int:
     labels = Labels()
+    if args.sort:
+        changed = labels.sort_glossary()
+        print(f"{labels.glossary_path}: " + ("entries sorted by tag" if changed
+                                              else "already sorted"), file=sys.stderr)
+        if not args.add_missing:
+            return 0
     if args.add_missing:
         added = labels.add_missing_glossary_entries()
         print(f"{len(added)} entries with an empty doc added to {labels.glossary_path}"
@@ -792,7 +798,11 @@ def make_parser() -> argparse.ArgumentParser:
                         help="show the tag glossary (glossary.yaml: what each tag means) and "
                              "the tags in use without an entry")
     q.add_argument("--add-missing", action="store_true",
-                   help="append an entry with an empty doc for each tag in use without one")
+                   help="add an entry with an empty doc for each tag in use without one (in "
+                        "sorted place if the entries are sorted, else at the end)")
+    q.add_argument("--sort", action="store_true",
+                   help="sort the entries by tag (numbers first, by value), each kept as "
+                        "written with the comments just above it")
     q.add_argument("--json", action="store_true", help="print JSON")
     q.set_defaults(func=cmd_labels_glossary)
     q = lsub.add_parser("rename-tag",

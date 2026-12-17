@@ -251,6 +251,8 @@ def test_cli_mark_and_query(data_dir, tmp_path, capsys):
 
     # The glossary: entries for tags in use, docs in tag_vocabulary with an example run.
     assert main(["labels", "glossary", "--add-missing"]) == 0
+    assert main(["labels", "glossary", "--sort"]) == 0
+    assert "already sorted" in capsys.readouterr().err
     labels = Labels()
     text = labels.glossary_path.read_text().replace(
         '- tag: hv-glider\n  doc: ""', "- tag: hv-glider\n  doc: Moves along rows or columns.")
