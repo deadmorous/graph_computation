@@ -363,3 +363,10 @@ def test_glossary_sorting(labels):
     assert [e.tag for e in labels.glossary()] == ["2", "4", "10", "dull", "fireworks", "maze",
                                                   "seen", "zebra"]
     assert {e.tag: e.doc for e in labels.glossary()}["zebra"] == "z"
+    # A rename keeps a sorted glossary sorted; an unsorted one keeps its order.
+    labels.change_tag("fireworks", "pyro")
+    assert [e.tag for e in labels.glossary()] == ["2", "4", "10", "dull", "maze", "pyro",
+                                                  "seen", "zebra"]
+    labels.glossary_path.write_text("- tag: zebra\n  doc: z\n- tag: maze\n  doc: m\n")
+    labels.change_tag("maze", "aisles")
+    assert [e.tag for e in labels.glossary()] == ["zebra", "aisles"]

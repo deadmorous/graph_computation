@@ -211,7 +211,8 @@ ca_gold_pan labels rename-tag crystallization --aspect texture --to-aspect dynam
   mark holding OLD (of aspect A), the tag becomes NEW and / or moves to aspect B (into the
   same author's mark at the same step); authors, runs and steps are kept (new log lines).
   The glossary entry is renamed, OLD added to its `renamed_from` (merged into NEW's entry if
-  there is one), and `see` references follow. Prints what it would do; `--apply` does it.
+  there is one), `see` references follow, and a sorted glossary stays sorted. Prints what it
+  would do; `--apply` does it.
 - **Migration** from the first format (`marks.csv`: values in [0, 1] and notes):
   `labels migrate` prints what it would do, `--apply` does it: a note split at commas
   becomes the tags (no note: `seen`), values are dropped, `marks.csv` becomes

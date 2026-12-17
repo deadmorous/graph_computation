@@ -631,7 +631,7 @@ class Labels:
                    to_aspect: str | None = None) -> list[Mark]:
         """Renames (and / or moves) a tag in the current marks (see `tag_change`), and in
         the glossary: its entry gets the new name, the old one in renamed_from (merged into
-        the new name's entry if both exist)."""
+        the new name's entry if both exist); a sorted glossary stays sorted."""
         with self.lock():
             lines = self.tag_change(old, new, aspect, to_aspect)
         if not lines:
@@ -641,8 +641,13 @@ class Labels:
         old_n, new_n = normalize_tag(old), normalize_tag(new if new is not None else old)
         if new_n != old_n and self.glossary_path.exists():
             with self.lock():
-                text = rename_in_glossary(self.glossary_path.read_text(), old_n, new_n)
-                parse_glossary(text, str(self.glossary_path))
+                where = str(self.glossary_path)
+                before = self.glossary_path.read_text()
+                tags = [e.tag for e in parse_glossary(before, where)]
+                text = rename_in_glossary(before, old_n, new_n)
+                if tags == sorted(tags, key=glossary_sort_key):   # keep a sorted file sorted
+                    text = sort_glossary_text(text, where)
+                parse_glossary(text, where)
                 self._write_text(self.glossary_path, text)
         return written
 
