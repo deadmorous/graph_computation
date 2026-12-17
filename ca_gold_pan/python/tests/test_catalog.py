@@ -249,6 +249,39 @@ def test_cli_mark_and_query(data_dir, tmp_path, capsys):
     assert {r[0] for r in json.loads(capsys.readouterr().out)["rows"]} == {
         "seen", "hv-glider", "chaotizes"}
 
+    # The glossary: entries for tags in use, docs in tag_vocabulary with an example run.
+    assert main(["labels", "glossary", "--add-missing"]) == 0
+    labels = Labels()
+    text = labels.glossary_path.read_text().replace(
+        '- tag: hv-glider\n  doc: ""', "- tag: hv-glider\n  doc: Moves along rows or columns.")
+    labels.glossary_path.write_text(text)
+    capsys.readouterr()
+    assert main(["tags", "--json"]) == 0
+    page = json.loads(capsys.readouterr().out)
+    assert [c["name"] for c in page["columns"]] == ["tag", "aspect", "targets", "doc", "run",
+                                                   "target"]
+    row = [r for r in page["rows"] if r[0] == "hv-glider"][0]
+    assert row[3] == "Moves along rows or columns." and row[4] is None and row[5] == t2.key
+    assert [r[4] for r in page["rows"] if r[0] == "seen"] == ["tiny:2"]
+    assert main(["sql", "SELECT tag, doc FROM glossary ORDER BY tag", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["rows"] == [
+        ["chaotizes", ""], ["hv-glider", "Moves along rows or columns."], ["seen", ""]]
+    assert main(["labels", "check"]) == 0
+    assert "2 glossary entries have an empty doc" in capsys.readouterr().err
+    # Renaming: a dry run first, then --apply (marks and the glossary).
+    assert main(["labels", "rename-tag", "hv-glider", "hv-ship"]) == 0
+    out = capsys.readouterr()
+    assert "hv-glider -> hv-ship" in out.out and "Run with --apply" in out.err
+    assert labels.vocabulary()[0]["tag"] != "hv-ship"
+    assert main(["labels", "rename-tag", "hv-glider", "hv-ship", "--apply"]) == 0
+    assert {v["tag"] for v in labels.vocabulary()} == {"seen", "hv-ship", "chaotizes"}
+    assert {e.tag: e.renamed_from for e in labels.glossary()}["hv-ship"] == ("hv-glider",)
+    assert main(["labels", "rename-tag", "chaotizes", "--aspect", "texture", "--to-aspect",
+                 "dynamics", "--apply"]) == 0
+    assert {(v["tag"], v["aspect"]) for v in labels.vocabulary()} >= {("chaotizes", "dynamics")}
+    assert main(["labels", "rename-tag", "nope", "x"]) == 2
+    capsys.readouterr()
+
     assert main(["sql", "SELECT run_index, overall FROM runs_marked", "--order-by",
                  "overall NULLS LAST, run_index", "--page-size", "3", "--json"]) == 0
     page = json.loads(capsys.readouterr().out)
@@ -268,7 +301,7 @@ def test_cli_mark_and_query(data_dir, tmp_path, capsys):
         "overall", "moving_structures", "texture", "dynamics", "periods"]
     assert main(["labels", "check"]) == 0
     assert main(["labels", "compact"]) == 0
-    assert "7 lines -> 4" in capsys.readouterr().err
+    assert "10 lines -> 4" in capsys.readouterr().err
     assert main(["labels", "check"]) == 0
 
 

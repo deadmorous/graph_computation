@@ -141,9 +141,19 @@ WHERE latest = 1 AND len(tags) > 0;
 CREATE OR REPLACE VIEW tags_long AS
 SELECT target, aspect, author, step, time, run, unnest(tags) AS tag FROM marks;
 
+-- The tag glossary (labels/glossary.yaml): what each tag means.
+CREATE OR REPLACE VIEW glossary AS
+SELECT * FROM {{glossary_source}};
+
+-- Tags in use per aspect, most used first, with the glossary's doc ('' if none) and an
+-- example: the latest tagged run and its target (a table row opens it).
 CREATE OR REPLACE VIEW tag_vocabulary AS
-SELECT tag, aspect, count(DISTINCT target) AS targets
-FROM tags_long GROUP BY tag, aspect ORDER BY targets DESC, tag, aspect;
+SELECT v.tag, v.aspect, v.targets, coalesce(g.doc, '') AS doc, v.run, v.target
+FROM (SELECT tag, aspect, count(DISTINCT target) AS targets,
+             arg_max(run, time) FILTER (run <> '') AS run, arg_max(target, time) AS target
+      FROM tags_long GROUP BY tag, aspect) v
+LEFT JOIN glossary g USING (tag)
+ORDER BY v.targets DESC, v.tag, v.aspect;
 
 -- Every line of the comments log (empty text: the line removes a comment), and the current
 -- comments: the latest line per (target, author).

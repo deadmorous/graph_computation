@@ -124,6 +124,17 @@ class Catalog:
                     f"delim = ',', quote = '\"', escape = '\"', "
                     f"columns = {_struct(columns)})" if path.exists() else _empty(columns))
 
+        def sql_list(values) -> str:
+            return "[" + ", ".join(sql_string(v) for v in values) + "]::VARCHAR[]"
+
+        glossary = self.labels.glossary()
+        glossary_source = (
+            "(VALUES " + ", ".join(
+                f"({sql_string(e.tag)}, {sql_string(e.doc)}, {sql_list(e.aspects)}, "
+                f"{sql_list(e.see)}, {sql_list(e.renamed_from)})" for e in glossary)
+            + ") AS t(tag, doc, aspects, see, renamed_from)" if glossary
+            else _empty({"tag": "VARCHAR", "doc": "VARCHAR", "aspects": "VARCHAR[]",
+                         "see": "VARCHAR[]", "renamed_from": "VARCHAR[]"}))
         marks = csv_source(self.labels.marks_path, MARK_SQL_COLUMNS)
         comments = csv_source(self.labels.comments_path, COMMENT_SQL_COLUMNS)
         active = [a.name for a in aspects if a.status == "active"]
@@ -134,6 +145,7 @@ class Catalog:
         text = TEMPLATE_PATH.read_text()
         for key, value in {"runs_source": runs, "spec_source": spec, "log_source": log,
                            "units_source": units, "aspects_source": aspects_source,
+                           "glossary_source": glossary_source,
                            "marks_source": marks, "comments_source": comments,
                            "aspect_columns": aspect_columns}.items():
             text = text.replace("{{" + key + "}}", value)

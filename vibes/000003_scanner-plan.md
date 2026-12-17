@@ -1688,3 +1688,17 @@ Decisions made while implementing:
 - Dry run on the real labels: 48 current marks become tags (e.g. `fractal-filler 1` →
   `fractal-filler-1`); applied 2026-12-15 on the user's go: 48 marks on 41 trajectories,
   `labels check` ok.
+
+**2026-12-16, tag glossary and renaming tags (after M6.1):**
+
+- `labels/glossary.yaml` (tag, doc, optional aspects, see, renamed_from), hand-edited;
+  `labels glossary [--add-missing]`; `labels check` notes missing entries and empty docs;
+  number-like tags must be quoted. Catalog view `glossary`; `tag_vocabulary` gains `doc` and
+  an example `run` / `target` (a row of the "Tags in use" preset opens it); preset
+  `glossary`. Run view: docs as tooltips on chips and labels of the tag suggestions.
+- `labels rename-tag OLD [NEW] [--aspect A] [--to-aspect B] [--apply]`: renames and / or
+  moves a tag in all current marks (authors, runs, steps kept), and in the glossary
+  (renamed_from, merge into an existing entry, see references follow).
+- The user's glossary created with empty docs for the 98 tags in use (on request).
+- Tests: 125 pass. Playwright over a copy of the real labels with one doc: chip tooltip,
+  suggestion labels, both presets, a tag row opens its example run; no page errors.

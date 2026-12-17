@@ -120,7 +120,9 @@ BUILTIN = [
     Preset("scans", "Scans", "SELECT * FROM scans"),
     Preset("marks", "Marks (current, one row per aspect, author and step)",
            "SELECT * FROM marks ORDER BY time DESC"),
-    Preset("tags", "Tags in use", "SELECT * FROM tag_vocabulary"),
+    Preset("tags", "Tags in use (with the glossary; a row opens an example run)",
+           "SELECT * FROM tag_vocabulary"),
+    Preset("glossary", "Tag glossary", "SELECT * FROM glossary ORDER BY tag"),
 ]
 for _p in BUILTIN:
     _p.builtin = True

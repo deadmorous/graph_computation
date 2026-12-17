@@ -186,6 +186,9 @@ ca_gold_pan tags [--aspect A]                     # the tags in use, most used f
 ca_gold_pan labels check                          # validate the labels files
 ca_gold_pan labels compact                        # drop the history of changed marks
 ca_gold_pan labels migrate [--apply]              # marks of values and notes -> tags
+ca_gold_pan labels glossary [--add-missing]       # what each tag means
+ca_gold_pan labels rename-tag fractal-filler-2 fractal-fill [--apply]
+ca_gold_pan labels rename-tag crystallization --aspect texture --to-aspect dynamics --apply
 ```
 
 - **Files** `$CA_GOLD_PAN_DATA/labels/`: `aspects.yaml` (name, doc, since, status; written
@@ -196,6 +199,17 @@ ca_gold_pan labels migrate [--apply]              # marks of values and notes ->
   aspect, author, step) is the current mark, no tags remove it; the latest line per
   (target, author) the current comment, an empty text removes it. `run` is the run the mark
   was given from. Author: `$CA_GOLD_PAN_AUTHOR`, else the login name.
+- **Glossary** `labels/glossary.yaml`, hand-edited: per tag `doc` (its meaning) and
+  optionally `aspects`, `see` (related tags), `renamed_from`. `labels glossary
+  --add-missing` appends an entry with an empty doc for each tag in use without one (the
+  rest of the file is kept); `labels check` notes missing entries and empty docs. Number-like
+  tags must be quoted (`- tag: '2'`). The docs show in the `tag_vocabulary` view, as
+  tooltips on tag chips and in the tag suggestions of the run view.
+- **Renaming** `labels rename-tag OLD [NEW] [--aspect A] [--to-aspect B]`: in every current
+  mark holding OLD (of aspect A), the tag becomes NEW and / or moves to aspect B (into the
+  same author's mark at the same step); authors, runs and steps are kept (new log lines).
+  The glossary entry is renamed, OLD added to its `renamed_from` (merged into NEW's entry if
+  there is one), and `see` references follow. Prints what it would do; `--apply` does it.
 - **Migration** from the first format (`marks.csv`: values in [0, 1] and notes):
   `labels migrate` prints what it would do, `--apply` does it: a note split at commas
   becomes the tags (no note: `seen`), values are dropped, `marks.csv` becomes
@@ -225,8 +239,8 @@ ca_gold_pan catalog --db catalog.duckdb           # a database file with the vie
   `nochange_share` (share of NoChange entries) from the rule code, e.g.
   `WHERE state_count = 3`), `scans` (one row per scan: protocol, units
   done / total, runs, status, code versions), `aspects`, `marks_log` (every line, `tags`
-  as a list), `marks` (current marks), `tags_long` (one row per tag), `tag_vocabulary`
-  (tag, aspect, trajectories), `comments_log`, `comments`, `marks_wide` (one row per
+  as a list), `marks` (current marks), `tags_long` (one row per tag), `glossary`, `tag_vocabulary`
+  (tag, aspect, trajectories, the glossary's doc, an example `run` and `target`), `comments_log`, `comments`, `marks_wide` (one row per
   trajectory, a column per active aspect: its tags, all authors, from marks of the run as
   measured; `tags`: all of them; `mark_count`, `mark_authors`, `mark_time` over all marks),
   `runs_marked` (`runs` with `marks_wide`, `comment` (`author: text`, all authors) and
@@ -273,7 +287,8 @@ ca_gold_pan ui --port 8800 --no-browser
 - **Pages:** *Scans* (click one to query its runs); *Runs*: any SQL over the catalog's views
   (presets: a stratified review of unmarked runs (a few per stratum of state count,
   count_self, recipe, NoChange share and activity band, strata interleaved), unmarked runs
-  in a stable random order, tagged, commented, with related observations, not frozen / not
+  in a stable random order, tagged, commented, with related observations, tags in use (a
+  row opens an example run), the tag glossary, not frozen / not
   noise, ..., and your own: "Save as preset..." keeps the query, filters, sort and shown
   columns), a filter bar (chips such as `mean(activity) < 0.3`; click one to edit it;
   changing filters or the query keeps the sort) with the sort keys at its end (× clears

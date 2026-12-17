@@ -1,13 +1,13 @@
 """Tests of labels: the aspect vocabulary, tags, comments, observations at steps, compaction,
-checks and the migration from marks of values and notes."""
+checks, the migration from marks of values and notes, the tag glossary and renaming tags."""
 
 import csv
 
 import pytest
 
 from ca_gold_pan.labels import (COMMENT_COLUMNS, DEFAULT_ASPECTS, Labels, LabelsError,
-                                MARK_COLUMNS, normalize_tag, parse_aspects, parse_tags,
-                                parse_target)
+                                MARK_COLUMNS, normalize_tag, parse_aspects, parse_glossary,
+                                parse_tags, parse_target, rename_in_glossary)
 from ca_gold_pan.spec import Trajectory
 from ca_gold_pan.store import RecipeStore
 
@@ -240,3 +240,94 @@ def test_migrate(labels):
     assert labels.check() == []
     with pytest.raises(LabelsError, match="Nothing to migrate"):
         labels.migrate()
+
+
+@pytest.mark.parametrize("text, message", [
+    ("- tag: a\n  doc: x\n- tag: a\n  doc: y\n", "listed twice"),
+    ("- tag: A\n", "invalid tag"),
+    ("- tag: a\n  meaning: x\n", "unknown meaning"),
+    ("- doc: x\n", "not a mapping with a tag"),
+    ("tag: a\n", "expected a list"),
+    ("- tag: a\n  see: [B c]\n", "invalid tag"),
+    ("- tag: 012\n", "not text: quote it"),
+    ("- tag: a\n  see: [2]\n", "not text: quote it"),
+])
+def test_glossary_errors(text, message):
+    with pytest.raises(LabelsError, match=message):
+        parse_glossary(text, "g.yaml")
+
+
+def test_glossary(labels):
+    assert labels.glossary() == [] and labels.add_missing_glossary_entries() == []
+    labels.set_marks(labels.target, {"overall": "seen", "texture": "maze,islands"})
+    labels.set_marks(labels.other, {"texture": "maze"})
+    labels.root.joinpath("glossary.yaml").write_text(
+        "# mine\n- tag: maze\n  doc: Walls and corridors.  # inline\n  aspects: texture\n"
+        "  see: [islands]\n- tag: unused\n  doc:\n")
+    assert labels.missing_glossary_tags() == ["islands", "seen"]
+    assert labels.add_missing_glossary_entries() == ["islands", "seen"]
+    text = labels.glossary_path.read_text()
+    assert text.startswith("# mine\n- tag: maze\n") and text.endswith(
+        '- tag: islands\n  doc: ""\n- tag: seen\n  doc: ""\n')
+    entries = {e.tag: e for e in labels.glossary()}
+    assert (entries["maze"].doc, entries["maze"].aspects, entries["maze"].see,
+            entries["unused"].doc) == ("Walls and corridors.", ("texture",), ("islands",), "")
+    assert {v["tag"]: v["doc"] for v in labels.vocabulary(docs=True)}["maze"] == \
+        "Walls and corridors."
+    assert labels.check() == []
+    labels.glossary_path.write_text(text + "- tag: x\n  aspects: [bogus]\n")
+    assert any("unknown aspects bogus" in p for p in labels.check())
+
+
+def test_rename_in_glossary():
+    text = ("# head\n- tag: a\n  doc: A thing\n  see: [b]\n- tag: b\n  doc: \"\"\n"
+            "  see: [a, c]\n# tail\n")
+    assert rename_in_glossary(text, "a", "z") == (
+        "# head\n- tag: z\n  doc: A thing\n  see: [b]\n  renamed_from: [a]\n"
+        "- tag: b\n  doc: \"\"\n  see: [z, c]\n# tail\n")
+    assert rename_in_glossary(text, "a", "b") == (
+        "# head\n- tag: b\n  doc: A thing\n  see: [c]\n  renamed_from: [a]\n# tail\n")
+    assert rename_in_glossary(text, "q", "z") == text
+    both = "- tag: a\n  doc: 'one: two'\n- tag: b\n  doc: other\n"
+    assert rename_in_glossary(both, "a", "b") == (
+        "- tag: b\n  doc: other\n  renamed_from: [a]\n  # doc of a: one: two\n")
+
+
+def test_change_tag(labels):
+    t, o = labels.target, labels.other
+    labels.set_marks(t, {"overall": "fractal-filler-2,seen", "texture": "crystallization,maze"},
+                     run="s:1")
+    labels.set_marks(t, {"texture": "fractal-filler-2"}, step=500)
+    labels.set_marks(t, {"overall": "fractal-filler-2"}, author="bob")
+    labels.set_marks(o, {"overall": "fractal-fill", "dynamics": "chaos"})
+    labels.root.joinpath("glossary.yaml").write_text(
+        "- tag: fractal-filler-2\n  doc: Fills with a fractal.\n")
+    # Rename: every aspect, author and step; authors, runs and steps kept.
+    planned = labels.tag_change("Fractal Filler 2", "fractal-fill")
+    assert len(planned) == 3 and len(labels.log()) == 6          # only planned
+    labels.change_tag("fractal-filler-2", "fractal-fill")
+    cur = tags_of(labels.current())
+    assert cur[(t, "overall", "alice", None)] == ("fractal-fill", "seen")
+    assert cur[(t, "texture", "alice", 500)] == ("fractal-fill",)
+    assert cur[(t, "overall", "bob", None)] == ("fractal-fill",)
+    assert [m.run for m in labels.log()[-3:]].count("s:1") == 1
+    assert [(e.tag, e.renamed_from) for e in labels.glossary()] == [
+        ("fractal-fill", ("fractal-filler-2",))]
+    # Move to another aspect, merging into the author's mark there.
+    labels.set_marks(t, {"dynamics": "chaos"})
+    labels.change_tag("crystallization", aspect="texture", to_aspect="dynamics")
+    cur = tags_of(labels.current())
+    assert cur[(t, "texture", "alice", None)] == ("maze",)
+    assert cur[(t, "dynamics", "alice", None)] == ("chaos", "crystallization")
+    # A tag that is the only one of its mark: the source mark is removed.
+    labels.change_tag("chaos", aspect="dynamics", to_aspect="overall")
+    cur = tags_of(labels.current())
+    assert (o, "dynamics", "alice", None) not in cur
+    assert cur[(o, "overall", "alice", None)] == ("chaos", "fractal-fill")
+    assert labels.check() == []
+    for args, message in ((("nope", "x"), "No current mark"), (("maze", "maze"), "Nothing"),
+                          (("maze", "Bad/x"), "Invalid tag"),
+                          (("maze", None, "bogus"), "Unknown aspect"),
+                          (("maze", None, None, "bogus"), "Unknown aspect")):
+        with pytest.raises(LabelsError, match=message):
+            labels.change_tag(*args)

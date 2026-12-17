@@ -400,7 +400,7 @@ export async function renderRuns(root, params) {
     el("div", { class: "toolbar" }, columnsButton, presetSelect, saveButton),
     filterBar, status, tableDiv,
     el("p", { class: "dim" }, "Views: runs, runs_marked, scans, aspects, marks, marks_log, marks_wide, tags_long, " +
-       "tag_vocabulary, comments, comments_log; " +
+       "tag_vocabulary, glossary, comments, comments_log; " +
        "macros: tail_mean, head_mean, series_trend, series_min/max/mean/std/first/last, von_neumann, " +
        "is_frozen, is_noise (`ca_gold_pan catalog` prints their SQL). Click a header to sort the whole result."));
 

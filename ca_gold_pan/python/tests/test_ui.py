@@ -186,6 +186,9 @@ def test_marks(client, scan):
     assert row["observations"] == "texture: chaotizes (16x16, step 1300) | overall: chaotizes (500x500)"
     ok(client.post("/api/marks", json={"target": key, "comment": ""}))
     assert ok(client.get("/api/marks", params={"target": key}))["comments"] == []
+    Labels().glossary_path.write_text("- tag: torch\n  doc: A burning tip.\n")
+    assert {v["tag"]: v["doc"] for v in ok(client.get("/api/tags"))} == {
+        "torch": "A burning tip.", "chaotizes": ""}
     assert sorted((v["tag"], v["aspect"]) for v in ok(client.get("/api/tags"))) == [
         ("chaotizes", "overall"), ("chaotizes", "texture"), ("torch", "overall")]
     for bad in ({"target": key, "tags": {"bogus": ["x"]}},

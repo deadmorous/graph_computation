@@ -6,6 +6,8 @@ Files (`$CA_GOLD_PAN_DATA/labels/`, kept apart from the recomputable scan data):
     aspects.yaml    the vocabulary: what can be tagged (name, doc, since, status)
     tags.csv        the marks: an append-only log, one mark per line
     comments.csv    free comments: an append-only log, one comment per line
+    glossary.yaml   what each tag means (tag, doc, and optionally aspects, see,
+                    renamed_from); hand-edited, read by the catalog and the web UI
     marks-v1.csv    the marks of the first format (values in [0, 1] and notes), kept as
                     history after `migrate()`; nothing reads it
 
@@ -64,6 +66,14 @@ RESERVED_NAMES = {"target", "trajectory", "state_count", "count_self", "mark_cou
                   "nochange_share"}
 MIGRATE_HINT = "run `ca_gold_pan labels migrate` (marks of values and notes become tags)"
 
+GLOSSARY_KEYS = ("tag", "doc", "aspects", "see", "renamed_from")
+GLOSSARY_HEADER = """\
+# The tag glossary: what each tag means (see ca_gold_pan/python/ca_gold_pan/labels.py).
+# Each entry: tag, doc (its meaning), and optionally aspects (where it belongs), see
+# (related tags) and renamed_from (old names; `labels rename-tag` adds them). Entries for
+# tags in use but missing here are added by `ca_gold_pan labels glossary --add-missing`.
+"""
+
 DEFAULT_ASPECTS = """\
 # The aspect vocabulary of marks (see ca_gold_pan/python/ca_gold_pan/labels.py).
 # Each aspect: name (lower case, digits, _; it becomes a column), doc (what its tags
@@ -106,6 +116,19 @@ class Aspect:
 
     def to_json(self) -> dict:
         return {k: getattr(self, k) for k in ASPECT_KEYS}
+
+
+@dataclass(frozen=True)
+class GlossaryEntry:
+    tag: str
+    doc: str = ""
+    aspects: tuple[str, ...] = ()
+    see: tuple[str, ...] = ()
+    renamed_from: tuple[str, ...] = ()
+
+    def to_json(self) -> dict:
+        return {"tag": self.tag, "doc": self.doc, "aspects": list(self.aspects),
+                "see": list(self.see), "renamed_from": list(self.renamed_from)}
 
 
 @dataclass(frozen=True)
@@ -234,6 +257,10 @@ class Labels:
         return self.root / "comments.csv"
 
     @property
+    def glossary_path(self) -> Path:
+        return self.root / "glossary.yaml"
+
+    @property
     def legacy_marks_path(self) -> Path:
         """The marks log of the first format (values and notes), before migration."""
         return self.root / "marks.csv"
@@ -268,6 +295,48 @@ class Labels:
         if for_writing and aspects[name].status != "active":
             raise LabelsError(f"Aspect '{name}' is retired: it takes no new marks")
         return aspects[name]
+
+    # ---- glossary
+
+    def glossary(self) -> list[GlossaryEntry]:
+        """The glossary's entries, in file order (none if there is no file)."""
+        if not self.glossary_path.exists():
+            return []
+        return parse_glossary(self.glossary_path.read_text(), str(self.glossary_path))
+
+    def glossary_docs(self) -> dict[str, str]:
+        return {e.tag: e.doc for e in self.glossary()}
+
+    def missing_glossary_tags(self) -> list[str]:
+        """Tags in use without a glossary entry, most used first."""
+        known = {e.tag for e in self.glossary()}
+        seen, result = set(), []
+        for v in self.vocabulary():
+            if v["tag"] not in known and v["tag"] not in seen:
+                seen.add(v["tag"])
+                result.append(v["tag"])
+        return result
+
+    def add_missing_glossary_entries(self) -> list[str]:
+        """Appends an entry with an empty doc for every tag in use that has none (the file's
+        text is kept as it is); returns the added tags."""
+        with self.lock():
+            missing = self.missing_glossary_tags()
+            if missing:
+                text = (self.glossary_path.read_text() if self.glossary_path.exists()
+                        else GLOSSARY_HEADER)
+                if text and not text.endswith("\n"):
+                    text += "\n"
+                text += "".join(f"- tag: {_yaml_str(t)}\n  doc: \"\"\n" for t in missing)
+                parse_glossary(text, str(self.glossary_path))
+                self._write_text(self.glossary_path, text)
+            return missing
+
+    @staticmethod
+    def _write_text(path: Path, text: str) -> None:
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(text)
+        tmp.replace(path)
 
     def ensure_files(self) -> None:
         """Creates the labels directory, the default vocabulary and the log headers."""
@@ -377,15 +446,21 @@ class Labels:
                 result.append(m)
         return result
 
-    def vocabulary(self) -> list[dict]:
-        """Tags in use: tag, aspect and the number of targets, most used first."""
+    def vocabulary(self, docs: bool = False) -> list[dict]:
+        """Tags in use: tag, aspect and the number of targets, most used first; with `docs`,
+        also the tag's glossary doc ("" if none)."""
         counts: dict[tuple[str, str], set[str]] = {}
         for m in self.current():
             for tag in m.tags:
                 counts.setdefault((tag, m.aspect), set()).add(m.target)
-        return sorted(({"tag": tag, "aspect": aspect, "targets": len(targets)}
-                       for (tag, aspect), targets in counts.items()),
-                      key=lambda d: (-d["targets"], d["tag"], d["aspect"]))
+        result = sorted(({"tag": tag, "aspect": aspect, "targets": len(targets)}
+                         for (tag, aspect), targets in counts.items()),
+                        key=lambda d: (-d["targets"], d["tag"], d["aspect"]))
+        if docs:
+            glossary = self.glossary_docs()
+            for d in result:
+                d["doc"] = glossary.get(d["tag"], "")
+        return result
 
     # ---- writing
 
@@ -492,6 +567,68 @@ class Labels:
                 self._write_rows(self.comments_path, kept_comments, COMMENT_COLUMNS, mode="w")
             return len(marks) + len(comments), len(kept_marks) + len(kept_comments)
 
+    # ---- renaming and moving tags
+
+    def tag_change(self, old: str, new: str | None = None, aspect: str | None = None,
+                   to_aspect: str | None = None) -> list[Mark]:
+        """The mark lines `change_tag` would write: in every current mark (of `aspect`, if
+        given) holding tag `old`, the tag becomes `new` and, with `to_aspect`, moves to that
+        aspect (into the same author's mark at the same step). Authors, runs and steps are
+        kept: this edits the vocabulary, not the judgments."""
+        old_n, new_n = normalize_tag(old), normalize_tag(new if new is not None else old)
+        for t in (old_n, new_n):
+            if not TAG_RE.match(t):
+                raise LabelsError(f"Invalid tag '{t}': lower case letters, digits, - . = +")
+        if aspect is not None:
+            self.aspect(aspect, for_writing=False)
+        if to_aspect is not None:
+            self.aspect(to_aspect)
+        if new_n == old_n and (to_aspect is None or to_aspect == aspect):
+            raise LabelsError("Nothing to change: give a new name or --to-aspect")
+        current = self.current()
+        by_key = {m.key: m for m in current}
+        changed: dict[tuple, Mark] = {}
+
+        def tags_of(key: tuple) -> set[str]:
+            m = changed.get(key) or by_key.get(key)
+            return set(m.tags) if m else set()
+
+        for m in current:
+            if old_n not in m.tags or (aspect is not None and m.aspect != aspect):
+                continue
+            dest = to_aspect or m.aspect
+            src_tags = tags_of(m.key) - {old_n}
+            if dest == m.aspect:
+                src_tags.add(new_n)
+                changed[m.key] = replace(m, tags=tuple(sorted(src_tags)), time="")
+                continue
+            changed[m.key] = replace(m, tags=tuple(sorted(src_tags)), time="")
+            dkey = (m.target, dest, m.author, m.step)
+            base = changed.get(dkey) or by_key.get(dkey) or replace(m, aspect=dest, tags=())
+            changed[dkey] = replace(base, tags=tuple(sorted(tags_of(dkey) | {new_n})),
+                                    run=base.run or m.run, time="")
+        return [m for m in changed.values()
+                if by_key.get(m.key) is None or set(by_key[m.key].tags) != set(m.tags)]
+
+    def change_tag(self, old: str, new: str | None = None, aspect: str | None = None,
+                   to_aspect: str | None = None) -> list[Mark]:
+        """Renames (and / or moves) a tag in the current marks (see `tag_change`), and in
+        the glossary: its entry gets the new name, the old one in renamed_from (merged into
+        the new name's entry if both exist)."""
+        with self.lock():
+            lines = self.tag_change(old, new, aspect, to_aspect)
+        if not lines:
+            raise LabelsError(f"No current mark has tag '{normalize_tag(old)}'"
+                              + (f" in aspect '{aspect}'" if aspect else ""))
+        written = self._append(marks=lines)[0]
+        old_n, new_n = normalize_tag(old), normalize_tag(new if new is not None else old)
+        if new_n != old_n and self.glossary_path.exists():
+            with self.lock():
+                text = rename_in_glossary(self.glossary_path.read_text(), old_n, new_n)
+                parse_glossary(text, str(self.glossary_path))
+                self._write_text(self.glossary_path, text)
+        return written
+
     # ---- migration from marks of values and notes
 
     def migration(self) -> tuple[list[Mark], list[str]]:
@@ -578,6 +715,14 @@ class Labels:
         last = None
         for n, c in enumerate(comments, start=1):
             last = common(f"{self.comments_path.name}, comment {n} ({c.target})", c, last)
+        try:
+            for e in self.glossary():
+                unknown = [a for a in e.aspects if a not in aspects]
+                if unknown:
+                    problems.append(f"{self.glossary_path.name}, tag {e.tag}: unknown aspects "
+                                    + ", ".join(unknown))
+        except LabelsError as e:
+            problems.append(str(e))
         return problems
 
 
@@ -659,3 +804,120 @@ def parse_aspects(text: str, where: str) -> list[Aspect]:
         names.add(name)
         aspects.append(Aspect(**values))
     return aspects
+
+
+def _tag_list(value, where: str) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    items = value if isinstance(value, list) else [value]
+    result = []
+    for item in items:
+        if not isinstance(item, str):
+            raise LabelsError(f"{where}: tag {item!r} is not text: quote it ('...')")
+        tag = item
+        if not TAG_RE.match(tag):
+            raise LabelsError(f"{where}: invalid tag '{tag}'")
+        result.append(tag)
+    return tuple(result)
+
+
+def parse_glossary(text: str, where: str) -> list[GlossaryEntry]:
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        raise LabelsError(f"{where}: {e}") from None
+    if data is None:
+        return []
+    if not isinstance(data, list):
+        raise LabelsError(f"{where}: expected a list of entries (- tag: ..., doc: ...)")
+    entries, tags = [], set()
+    for n, item in enumerate(data, start=1):
+        if not isinstance(item, dict) or "tag" not in item:
+            raise LabelsError(f"{where}: entry {n} is not a mapping with a tag")
+        unknown = [k for k in item if k not in GLOSSARY_KEYS]
+        if unknown:
+            raise LabelsError(f"{where}: entry {n}: unknown {', '.join(unknown)}; expected "
+                              f"keys: {', '.join(GLOSSARY_KEYS)}")
+        if not isinstance(item["tag"], str):
+            raise LabelsError(f"{where}: entry {n}: tag {item['tag']!r} is not text: quote it "
+                              "('...'; YAML reads e.g. 012 as the number 10)")
+        tag = item["tag"]
+        if not TAG_RE.match(tag):
+            raise LabelsError(f"{where}: entry {n}: invalid tag '{tag}'")
+        if tag in tags:
+            raise LabelsError(f"{where}: tag '{tag}' is listed twice")
+        tags.add(tag)
+        aspects = item.get("aspects") or []
+        aspects = aspects if isinstance(aspects, list) else [aspects]
+        entries.append(GlossaryEntry(
+            tag, "" if item.get("doc") is None else str(item["doc"]).strip(),
+            tuple(str(a) for a in aspects), _tag_list(item.get("see"), f"{where}, tag {tag}"),
+            _tag_list(item.get("renamed_from"), f"{where}, tag {tag}")))
+    return entries
+
+
+def _entry_spans(lines: list[str]) -> dict[str, tuple[int, int]]:
+    """Line ranges [start, end) of the glossary's entries by tag (a `- tag: X` line up to the
+    next entry or a top-level comment)."""
+    spans, current, start = {}, None, 0
+    for i, line in enumerate(lines + ["- tag: "]):
+        m = re.match(r"^-\s+tag:\s*['\"]?([^'\"\s#]*)", line)
+        if m or (current is not None and re.match(r"^\S", line) and not line.startswith("-")):
+            if current is not None:
+                spans[current] = (start, i)
+                current = None
+            if m:
+                current, start = m.group(1), i
+    return spans
+
+
+def rename_in_glossary(text: str, old: str, new: str) -> str:
+    """The glossary's text with tag `old` renamed to `new`: its entry gets the new name and
+    `old` in renamed_from; if `new` has an entry already, `old` is added to its renamed_from
+    and the old entry dropped (its doc, if any, appended to the new entry's as a comment).
+    Text outside the touched entries is kept."""
+    entries = {e.tag: e for e in parse_glossary(text, "glossary")}
+    if old not in entries:
+        return text
+    lines = text.splitlines(keepends=True)
+    spans = _entry_spans(lines)
+
+    def block(e: GlossaryEntry) -> list[str]:
+        out = [f"- tag: {_yaml_str(e.tag)}\n", f"  doc: {_yaml_str(e.doc)}\n"]
+        for key in ("aspects", "see", "renamed_from"):
+            values = getattr(e, key)
+            if values:
+                out.append(f"  {key}: [{', '.join(_yaml_str(v) for v in values)}]\n")
+        return out
+
+    o = entries[old]
+    renamed = tuple(dict.fromkeys(o.renamed_from + (old,)))
+    if new in entries:
+        n = entries[new]
+        merged = replace(n, doc=n.doc or o.doc,
+                         see=tuple(t for t in dict.fromkeys(n.see + o.see)
+                                   if t not in (new, old)),
+                         renamed_from=tuple(dict.fromkeys(n.renamed_from + renamed)),
+                         aspects=tuple(dict.fromkeys(n.aspects + o.aspects)))
+        replacements = {new: block(merged), old: []}
+        if o.doc and n.doc and o.doc != n.doc:
+            replacements[new].append(f"  # doc of {old}: {o.doc}\n")
+    else:
+        replacements = {old: block(replace(o, tag=new, renamed_from=renamed))}
+    # References in other entries' see follow the rename.
+    for e in entries.values():
+        if e.tag not in (old, new) and old in e.see:
+            see = tuple(t for t in dict.fromkeys(new if t == old else t for t in e.see)
+                        if t != e.tag)
+            replacements[e.tag] = block(replace(e, see=see))
+    for tag in sorted(replacements, key=lambda t: spans[t][0], reverse=True):
+        a, b = spans[tag]
+        lines[a:b] = replacements[tag]
+    return "".join(lines)
+
+
+def _yaml_str(text: str) -> str:
+    if not text:
+        return '""'
+    dumped = yaml.safe_dump(text, default_style=None, width=10**6).strip()
+    return dumped[:-4].rstrip() if dumped.endswith("\n...") else dumped.removesuffix("...").strip()
