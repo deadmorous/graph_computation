@@ -243,12 +243,12 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
     const other = vocabulary.filter(v => v.aspect !== name).map(v => v.tag);
     return [...new Set([...own, ...other])];
   };
-  // What each tag means (labels/glossary.yaml), shown in tooltips and suggestions.
+  // What each tag means (labels/glossary.yaml), shown as tooltips of the chips. (Not as
+  // labels of the suggestions: browsers then list the docs instead of the tags.)
   const tagDoc = new Map(vocabulary.filter(v => v.doc).map(v => [v.tag, v.doc]));
   const markRows = {};
   for (const a of active) {
-    const list = el("datalist", { id: `tags-${a.name}` },
-      suggestions(a.name).map(t => tagDoc.has(t) ? el("option", { value: t, label: tagDoc.get(t) }) : el("option", { value: t })));
+    const list = el("datalist", { id: `tags-${a.name}` }, suggestions(a.name).map(t => el("option", { value: t })));
     const chips = el("span", { class: "tag-chips" });
     const input = el("input", { type: "text", class: "tag-input", list: list.id, spellcheck: "false",
                                 placeholder: "add tags", title: "Enter or comma adds a tag; Backspace in an empty box removes the last one" });

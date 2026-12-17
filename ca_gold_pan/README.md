@@ -205,8 +205,8 @@ ca_gold_pan labels rename-tag crystallization --aspect texture --to-aspect dynam
   place if the entries are sorted, else at the end; the rest of the file is kept), `--sort`
   sorts the entries by tag (numbers first, by value; each entry moves as written, with the
   comment lines just above it); `labels check` notes missing entries and empty docs. Number-like
-  tags must be quoted (`- tag: '2'`). The docs show in the `tag_vocabulary` view, as
-  tooltips on tag chips and in the tag suggestions of the run view.
+  tags must be quoted (`- tag: '2'`). The docs show in the `tag_vocabulary` view and as
+  tooltips on the tag chips of the run view.
 - **Renaming** `labels rename-tag OLD [NEW] [--aspect A] [--to-aspect B]`: in every current
   mark holding OLD (of aspect A), the tag becomes NEW and / or moves to aspect B (into the
   same author's mark at the same step); authors, runs and steps are kept (new log lines).
