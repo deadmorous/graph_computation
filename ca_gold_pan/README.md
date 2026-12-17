@@ -290,7 +290,8 @@ ca_gold_pan ui --port 8800 --no-browser
   (presets: a stratified review of unmarked runs (a few per stratum of state count,
   count_self, recipe, NoChange share and activity band, strata interleaved), unmarked runs
   in a stable random order, tagged, commented, with related observations, tags in use (a
-  row opens an example run), the tag glossary, not frozen / not
+  row opens an example run), the tag glossary (a row opens all runs with the tag in a new
+  tab), not frozen / not
   noise, ..., and your own: "Save as preset..." keeps the query, filters, sort and shown
   columns), a filter bar (chips such as `mean(activity) < 0.3`; click one to edit it;
   changing filters or the query keeps the sort) with the sort keys at its end (× clears

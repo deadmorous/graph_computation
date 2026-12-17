@@ -190,6 +190,7 @@ export async function renderRuns(root, params) {
     suggest(columns, (await filtersHelp).reductions);
     const canOpen = ["run_index", "run", "trajectory", "target"].some(n => names.includes(n));
     status.textContent = `${probe.total} rows` + (canOpen ? " · click a row to open the run"
+      : names.includes("tag") ? " · click a row to see all runs with the tag (a new tab)"
       : ` · to open runs, the result needs the columns ${OPEN_COLUMNS}`);
     status.className = "status-line dim";
     const pageSize = +(localStorage.getItem("pageSize") ?? 50);
@@ -258,10 +259,16 @@ export async function renderRuns(root, params) {
     table.keepScrollLeft = v => { keepScrollLeft = v; };
     table.on("rowClick", (e, row) => {
       const d = row.getData();
+      const t = target(d);
+      // A row of tags without runs (the glossary): all runs with the tag, in a new tab.
+      const tag = !t && names.includes("tag") ? d["c" + names.indexOf("tag")] : null;
+      if (tag) {
+        window.open("/" + runsHash("SELECT * FROM runs_marked", [`tags = ${tag}`]), "_blank");
+        return;
+      }
       const nav = JSON.parse(sessionStorage.getItem("nav") ?? "{}");
       sessionStorage.setItem("nav", JSON.stringify({
         ...nav, lastPos: d.__pos, lastRun: rowId(d), scrollLeft: holder()?.scrollLeft ?? 0 }));
-      const t = target(d);
       if (t) location.hash = t.hash;
       else toast(`Nothing to open: the row needs the columns ${OPEN_COLUMNS}`, true);
     });
