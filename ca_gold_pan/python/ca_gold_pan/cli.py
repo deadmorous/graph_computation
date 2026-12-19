@@ -19,7 +19,7 @@ from ca_gold_pan import gc_export
 from ca_gold_pan import run as run_mod
 from ca_gold_pan import scan as scan_mod
 from ca_gold_pan import scan_spec
-from ca_gold_pan.labels import Labels, LabelsError, parse_tags
+from ca_gold_pan.labels import Labels, LabelsError, normalize_tag, parse_tags
 from ca_gold_pan.spec import Trajectory
 from ca_gold_pan.store import RecipeStore, data_dir, preset_names
 
@@ -366,9 +366,10 @@ def cmd_labels_glossary(args: argparse.Namespace) -> int:
         return 0
     for e in entries:
         extra = "".join(f"  [{k}: {', '.join(v)}]" for k, v in
-                        (("aspects", e.aspects), ("see also", e.see_also), ("renamed from", e.renamed_from))
+                        (("see also", e.see_also), ("renamed from", e.renamed_from))
                         if v)
-        print(f"{e.tag}{'' if e.tag in used else '  (not in use)'}{extra}\n  {e.doc or '-'}")
+        print(f"{e.tag}  ({e.aspect}){'' if e.tag in used else '  (not in use)'}{extra}\n"
+              f"  {e.doc or '-'}")
     missing = labels.missing_glossary_tags()
     if missing:
         print(f"\n{len(missing)} tags in use have no entry (--add-missing adds them): "
@@ -388,6 +389,15 @@ def cmd_labels_rename_tag(args: argparse.Namespace) -> int:
         print(f"{m.run or m.target}  {m.aspect}{f' @{m.step}' if m.step is not None else ''}"
               f" ({m.author}): {','.join(before.tags) if before else '-'} -> "
               f"{','.join(m.tags) or '(removed)'}")
+    old, new = normalize_tag(args.old), normalize_tag(args.new or args.old)
+    entries = {e.tag: e for e in labels.glossary()}
+    if old in entries:
+        changes = ([f"renamed to {new}" + (" (merged into its entry)" if new in entries else "")]
+                   if new != old else [])
+        if args.to_aspect and args.to_aspect != entries[old].aspect:
+            changes.append(f"aspect {entries[old].aspect} -> {args.to_aspect}")
+        if changes:
+            print(f"glossary: {old}: {', '.join(changes)}")
     if not args.apply:
         print(f"\n{len(lines)} mark lines would be written. Run with --apply to change them.",
               file=sys.stderr)
@@ -815,8 +825,10 @@ def make_parser() -> argparse.ArgumentParser:
                                     "dynamics (a move).")
     q.add_argument("old", help="the tag to change")
     q.add_argument("new", nargs="?", help="its new name (default: the same, with --to-aspect)")
-    q.add_argument("--aspect", help="only in marks of this aspect")
-    q.add_argument("--to-aspect", help="move the tag to this aspect (the same author's mark "
+    q.add_argument("--aspect", help="check that every use of the tag is in this aspect (a "
+                                    "tag is renamed or moved in all its uses)")
+    q.add_argument("--to-aspect", help="move the tag, all its uses and its glossary entry, to "
+                                       "this aspect (the same author's mark "
                                        "at the same step)")
     q.add_argument("--apply", action="store_true", help="change the marks (default: only print)")
     q.set_defaults(func=cmd_labels_rename_tag)

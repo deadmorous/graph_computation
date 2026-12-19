@@ -8,7 +8,7 @@ import pytest
 from ca_gold_pan.labels import (COMMENT_COLUMNS, DEFAULT_ASPECTS, Labels, LabelsError,
                                 MARK_COLUMNS, normalize_tag, parse_aspects, parse_glossary,
                                 parse_tags, parse_target, rename_in_glossary,
-                                sort_glossary_text)
+                                set_glossary_aspect, sort_glossary_text)
 from ca_gold_pan.spec import Trajectory
 from ca_gold_pan.store import RecipeStore
 
@@ -244,14 +244,17 @@ def test_migrate(labels):
 
 
 @pytest.mark.parametrize("text, message", [
-    ("- tag: a\n  doc: x\n- tag: a\n  doc: y\n", "listed twice"),
-    ("- tag: A\n", "invalid tag"),
-    ("- tag: a\n  meaning: x\n", "unknown meaning"),
+    ("- tag: a\n  aspect: x\n- tag: a\n  aspect: y\n", "listed twice"),
+    ("- tag: A\n  aspect: x\n", "invalid tag"),
+    ("- tag: a\n  aspect: x\n  meaning: x\n", "unknown meaning"),
     ("- doc: x\n", "not a mapping with a tag"),
     ("tag: a\n", "expected a list"),
-    ("- tag: a\n  see_also: [B c]\n", "invalid tag"),
-    ("- tag: 012\n", "not text: quote it"),
-    ("- tag: a\n  see_also: [2]\n", "not text: quote it"),
+    ("- tag: a\n  aspect: x\n  see_also: [B c]\n", "invalid tag"),
+    ("- tag: 012\n  aspect: x\n", "not text: quote it"),
+    ("- tag: a\n  aspect: x\n  see_also: [2]\n", "not text: quote it"),
+    ("- tag: a\n  doc: x\n", "aspect .one aspect name. is required"),
+    ("- tag: a\n  aspect: [x, y]\n", "aspect .one aspect name. is required"),
+    ("- tag: a\n  aspects: [texture]\n", "one aspect per tag: write aspect"),
 ])
 def test_glossary_errors(text, message):
     with pytest.raises(LabelsError, match=message):
@@ -263,99 +266,146 @@ def test_glossary(labels):
     labels.set_marks(labels.target, {"overall": "seen", "texture": "maze,islands"})
     labels.set_marks(labels.other, {"texture": "maze"})
     labels.root.joinpath("glossary.yaml").write_text(
-        "# mine\n- tag: maze\n  doc: Walls and corridors.  # inline\n  aspects: texture\n"
-        "  see_also: [islands]\n- tag: unused\n  doc:\n")
+        "# mine\n- tag: maze\n  doc: Walls and corridors.  # inline\n  aspect: texture\n"
+        "  see_also: [islands]\n- tag: unused\n  doc:\n  aspect: texture\n")
     assert labels.missing_glossary_tags() == ["islands", "seen"]
     assert labels.add_missing_glossary_entries() == ["islands", "seen"]
     text = labels.glossary_path.read_text()
-    assert text.startswith('# mine\n- tag: islands\n  doc: ""\n- tag: maze\n') and \
-        text.endswith('- tag: seen\n  doc: ""\n- tag: unused\n  doc:\n')   # sorted: in place
+    assert text.startswith('# mine\n- tag: islands\n  doc: ""\n  aspect: texture\n- tag: maze\n') \
+        and text.endswith('- tag: seen\n  doc: ""\n  aspect: overall\n'
+                          '- tag: unused\n  doc:\n  aspect: texture\n')   # sorted: in place
     entries = {e.tag: e for e in labels.glossary()}
-    assert (entries["maze"].doc, entries["maze"].aspects, entries["maze"].see_also,
-            entries["unused"].doc) == ("Walls and corridors.", ("texture",), ("islands",), "")
+    assert (entries["maze"].doc, entries["maze"].aspect, entries["maze"].see_also,
+            entries["unused"].doc) == ("Walls and corridors.", "texture", ("islands",), "")
     assert {v["tag"]: v["doc"] for v in labels.vocabulary(docs=True)}["maze"] == \
         "Walls and corridors."
     assert labels.check() == []
     assert {v["tag"]: v["see_also"] for v in labels.vocabulary(docs=True)}["maze"] == ["islands"]
-    labels.glossary_path.write_text(text + "- tag: x\n  aspects: [bogus]\n"
+    labels.glossary_path.write_text(text + "- tag: x\n  aspect: bogus\n"
                                     "  see_also: [maze, nowhere, x]\n")
     problems = labels.check()
-    assert any("unknown aspects bogus" in p for p in problems)
+    assert any("unknown aspect 'bogus'" in p for p in problems)
     assert any("see_also names" in p and p.endswith(": nowhere, x") for p in problems)
 
 
+def test_one_aspect_per_tag(labels):
+    t, o = labels.target, labels.other
+    labels.set_marks(t, {"texture": "maze", "overall": "seen"})
+    assert labels.tag_owners() == {"maze": "texture", "seen": "overall"}
+    # A tag of another aspect is refused, by usage and by the glossary.
+    with pytest.raises(LabelsError, match="would be in aspects overall, texture"):
+        labels.set_marks(o, {"overall": "maze"})
+    labels.root.joinpath("glossary.yaml").write_text(
+        "- tag: glider\n  doc: g\n  aspect: moving_structures\n")
+    with pytest.raises(LabelsError, match="'glider' is a moving_structures tag .the glossary"):
+        labels.set_marks(o, {"texture": "glider"})
+    with pytest.raises(LabelsError, match="would be in aspects overall, texture"):
+        labels.set_marks(o, {"texture": "new-one", "overall": "new-one"})   # new, twice
+    # New tags are fine anywhere; moving a tag within one write is fine (judged after it).
+    labels.set_marks(o, {"dynamics": "new-one", "moving_structures": "glider"})
+    labels.set_marks(t, {"texture": (), "dynamics": "maze"})
+    assert labels.tag_owners()["maze"] == "dynamics"
+    assert labels.check() == []
+    # check reports violations in the files (old data, hand edits).
+    labels.glossary_path.write_text("- tag: glider\n  doc: g\n  aspect: texture\n")
+    with labels.marks_path.open("a") as f:
+        f.write(f"{o},overall,maze,alice,2099-01-01T00:00:00.000000+00:00,,\n")
+    problems = labels.check()
+    assert any("tag glider is used in moving_structures, but the glossary puts it in texture"
+               in p for p in problems)
+    assert any("tag maze is used in several aspects: dynamics, overall" in p for p in problems)
+
+
 def test_rename_in_glossary():
-    text = ("# head\n- tag: a\n  doc: A thing\n  see_also: [b]\n- tag: b\n  doc: \"\"\n"
-            "  see_also: [a, c]\n# tail\n")
+    text = ("# head\n- tag: a\n  doc: A thing\n  aspect: x\n  see_also: [b]\n- tag: b\n"
+            "  doc: \"\"\n  aspect: x\n  see_also: [a, c]\n# tail\n")
     assert rename_in_glossary(text, "a", "z") == (
-        "# head\n- tag: z\n  doc: A thing\n  see_also: [b]\n  renamed_from: [a]\n"
-        "- tag: b\n  doc: \"\"\n  see_also: [z, c]\n# tail\n")
+        "# head\n- tag: z\n  doc: A thing\n  aspect: x\n  see_also: [b]\n  renamed_from: [a]\n"
+        "- tag: b\n  doc: \"\"\n  aspect: x\n  see_also: [z, c]\n# tail\n")
     assert rename_in_glossary(text, "a", "b") == (
-        "# head\n- tag: b\n  doc: A thing\n  see_also: [c]\n  renamed_from: [a]\n# tail\n")
+        "# head\n- tag: b\n  doc: A thing\n  aspect: x\n  see_also: [c]\n  renamed_from: [a]\n"
+        "# tail\n")
     assert rename_in_glossary(text, "q", "z") == text
-    both = "- tag: a\n  doc: 'one: two'\n- tag: b\n  doc: other\n"
+    both = "- tag: a\n  doc: 'one: two'\n  aspect: x\n- tag: b\n  doc: other\n  aspect: x\n"
     assert rename_in_glossary(both, "a", "b") == (
-        "- tag: b\n  doc: other\n  renamed_from: [a]\n  # doc of a: one: two\n")
+        "- tag: b\n  doc: other\n  aspect: x\n  renamed_from: [a]\n  # doc of a: one: two\n")
+    assert set_glossary_aspect(text, "b", "y").count("  aspect: y\n") == 1
+    assert set_glossary_aspect(text, "q", "y") == text
+    assert set_glossary_aspect("- tag: a\n  doc: d # c\n", "a", "y") == \
+        "- tag: a\n  aspect: y\n  doc: d # c\n"
 
 
 def test_change_tag(labels):
     t, o = labels.target, labels.other
     labels.set_marks(t, {"overall": "fractal-filler-2,seen", "texture": "crystallization,maze"},
                      run="s:1")
-    labels.set_marks(t, {"texture": "fractal-filler-2"}, step=500)
+    labels.set_marks(t, {"overall": "fractal-filler-2"}, step=500)
     labels.set_marks(t, {"overall": "fractal-filler-2"}, author="bob")
     labels.set_marks(o, {"overall": "fractal-fill", "dynamics": "chaos"})
     labels.root.joinpath("glossary.yaml").write_text(
-        "- tag: fractal-filler-2\n  doc: Fills with a fractal.\n")
-    # Rename: every aspect, author and step; authors, runs and steps kept.
+        "- tag: fractal-filler-2\n  doc: Fills with a fractal.\n  aspect: overall\n"
+        "- tag: crystallization\n  doc: c\n  aspect: texture\n")
+    # Rename: every author and step; authors, runs and steps kept.
     planned = labels.tag_change("Fractal Filler 2", "fractal-fill")
     assert len(planned) == 3 and len(labels.log()) == 6          # only planned
     labels.change_tag("fractal-filler-2", "fractal-fill")
     cur = tags_of(labels.current())
     assert cur[(t, "overall", "alice", None)] == ("fractal-fill", "seen")
-    assert cur[(t, "texture", "alice", 500)] == ("fractal-fill",)
+    assert cur[(t, "overall", "alice", 500)] == ("fractal-fill",)
     assert cur[(t, "overall", "bob", None)] == ("fractal-fill",)
     assert [m.run for m in labels.log()[-3:]].count("s:1") == 1
     assert [(e.tag, e.renamed_from) for e in labels.glossary()] == [
-        ("fractal-fill", ("fractal-filler-2",))]
-    # Move to another aspect, merging into the author's mark there.
+        ("fractal-fill", ("fractal-filler-2",)), ("crystallization", ())]
+    # Move to another aspect, merging into the author's mark there; the glossary follows.
     labels.set_marks(t, {"dynamics": "chaos"})
     labels.change_tag("crystallization", aspect="texture", to_aspect="dynamics")
     cur = tags_of(labels.current())
     assert cur[(t, "texture", "alice", None)] == ("maze",)
     assert cur[(t, "dynamics", "alice", None)] == ("chaos", "crystallization")
+    assert {e.tag: e.aspect for e in labels.glossary()}["crystallization"] == "dynamics"
     # A tag that is the only one of its mark: the source mark is removed.
-    labels.change_tag("chaos", aspect="dynamics", to_aspect="overall")
+    labels.change_tag("chaos", to_aspect="overall")
     cur = tags_of(labels.current())
     assert (o, "dynamics", "alice", None) not in cur
     assert cur[(o, "overall", "alice", None)] == ("chaos", "fractal-fill")
     assert labels.check() == []
     for args, message in ((("nope", "x"), "No current mark"), (("maze", "maze"), "Nothing"),
+                          (("maze", None, None, "texture"), "Nothing"),
                           (("maze", "Bad/x"), "Invalid tag"),
                           (("maze", None, "bogus"), "Unknown aspect"),
-                          (("maze", None, None, "bogus"), "Unknown aspect")):
+                          (("maze", None, None, "bogus"), "Unknown aspect"),
+                          (("maze", None, "overall", "dynamics"),
+                           "used in texture, not only in overall"),
+                          (("maze", "seen"), "'seen' is an overall tag, 'maze' a texture one: "
+                                             "add --to-aspect overall")):
         with pytest.raises(LabelsError, match=message):
             labels.change_tag(*args)
+    labels.change_tag("maze", "seen", to_aspect="overall")       # merge into seen's aspect
+    cur = tags_of(labels.current())
+    assert cur[(t, "overall", "alice", None)] == ("chaos", "fractal-fill", "seen")
+    assert (t, "texture", "alice", None) not in cur and labels.check() == []
 
 
 def test_sort_glossary_text():
-    text = ("# head\n\n- tag: maze\n  doc: Walls.  # mine\n  # inner\n"
-            "# about 10\n- tag: '10'\n  doc: \"\"\n- tag: 'abc'\n  doc: x\n"
-            "- tag: '2'\n  doc: two\n# tail\n")
+    text = ("# head\n\n- tag: maze\n  doc: Walls.  # mine\n  aspect: t\n  # inner\n"
+            "# about 10\n- tag: '10'\n  doc: \"\"\n  aspect: p\n- tag: 'abc'\n  aspect: t\n"
+            "- tag: '2'\n  aspect: p\n# tail\n")
     assert sort_glossary_text(text, "g") == (
-        "# head\n\n- tag: '2'\n  doc: two\n# about 10\n- tag: '10'\n  doc: \"\"\n"
-        "- tag: 'abc'\n  doc: x\n- tag: maze\n  doc: Walls.  # mine\n  # inner\n# tail\n")
+        "# head\n\n- tag: '2'\n  aspect: p\n# about 10\n- tag: '10'\n  doc: \"\"\n  aspect: p\n"
+        "- tag: 'abc'\n  aspect: t\n- tag: maze\n  doc: Walls.  # mine\n  aspect: t\n"
+        "  # inner\n# tail\n")
     assert sort_glossary_text("# only a header\n", "g") == "# only a header\n"
-    assert sort_glossary_text("- tag: b\n  doc: x\n- tag: a", "g") == \
-        "- tag: a\n- tag: b\n  doc: x\n"
+    assert sort_glossary_text("- tag: b\n  aspect: x\n- tag: a\n  aspect: x", "g") == \
+        "- tag: a\n  aspect: x\n- tag: b\n  aspect: x\n"
     with pytest.raises(LabelsError, match="cannot sort"):
-        sort_glossary_text("- doc: x\n  tag: a\n", "g")
+        sort_glossary_text("- aspect: x\n  tag: a\n", "g")
 
 
 def test_glossary_sorting(labels):
     labels.set_marks(labels.target, {"overall": "seen,fireworks", "periods": "2,10"})
     labels.glossary_path.parent.mkdir(parents=True, exist_ok=True)
-    labels.glossary_path.write_text("- tag: zebra\n  doc: z\n- tag: dull\n  doc: d\n")
+    labels.glossary_path.write_text("- tag: zebra\n  doc: z\n  aspect: texture\n"
+                                    "- tag: dull\n  doc: d\n  aspect: overall\n")
     labels.add_missing_glossary_entries()                  # unsorted: appended at the end
     assert [e.tag for e in labels.glossary()] == ["zebra", "dull", "10", "2", "fireworks",
                                                   "seen"]
@@ -364,13 +414,15 @@ def test_glossary_sorting(labels):
                                                   "zebra"]
     labels.set_marks(labels.other, {"texture": "maze", "periods": "4"})
     assert labels.add_missing_glossary_entries() == ["4", "maze"]   # sorted: in place
-    assert [e.tag for e in labels.glossary()] == ["2", "4", "10", "dull", "fireworks", "maze",
-                                                  "seen", "zebra"]
+    assert [(e.tag, e.aspect) for e in labels.glossary()] == [
+        ("2", "periods"), ("4", "periods"), ("10", "periods"), ("dull", "overall"),
+        ("fireworks", "overall"), ("maze", "texture"), ("seen", "overall"), ("zebra", "texture")]
     assert {e.tag: e.doc for e in labels.glossary()}["zebra"] == "z"
     # A rename keeps a sorted glossary sorted; an unsorted one keeps its order.
     labels.change_tag("fireworks", "pyro")
     assert [e.tag for e in labels.glossary()] == ["2", "4", "10", "dull", "maze", "pyro",
                                                   "seen", "zebra"]
-    labels.glossary_path.write_text("- tag: zebra\n  doc: z\n- tag: maze\n  doc: m\n")
+    labels.glossary_path.write_text("- tag: zebra\n  doc: z\n  aspect: texture\n"
+                                    "- tag: maze\n  doc: m\n  aspect: texture\n")
     labels.change_tag("maze", "aisles")
     assert [e.tag for e in labels.glossary()] == ["zebra", "aisles"]

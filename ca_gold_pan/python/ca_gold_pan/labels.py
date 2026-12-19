@@ -6,7 +6,7 @@ Files (`$CA_GOLD_PAN_DATA/labels/`, kept apart from the recomputable scan data):
     aspects.yaml    the vocabulary: what can be tagged (name, doc, since, status)
     tags.csv        the marks: an append-only log, one mark per line
     comments.csv    free comments: an append-only log, one comment per line
-    glossary.yaml   what each tag means (tag, doc, and optionally aspects, see_also,
+    glossary.yaml   what each tag means (tag, doc, aspect, and optionally see_also,
                     renamed_from); hand-edited, read by the catalog and the web UI
     marks-v1.csv    the marks of the first format (values in [0, 1] and notes), kept as
                     history after `migrate()`; nothing reads it
@@ -66,12 +66,12 @@ RESERVED_NAMES = {"target", "trajectory", "state_count", "count_self", "mark_cou
                   "nochange_share"}
 MIGRATE_HINT = "run `ca_gold_pan labels migrate` (marks of values and notes become tags)"
 
-GLOSSARY_KEYS = ("tag", "doc", "aspects", "see_also", "renamed_from")
+GLOSSARY_KEYS = ("tag", "doc", "aspect", "see_also", "renamed_from")
 GLOSSARY_HEADER = """\
 # The tag glossary: what each tag means (see ca_gold_pan/python/ca_gold_pan/labels.py).
-# Each entry: tag, doc (its meaning), and optionally aspects (where it belongs), see_also
-# (related tags, e.g. [glider, hv-glider]) and renamed_from (old names; `labels rename-tag`
-# adds them). Entries for tags in use but missing here are added by
+# Each entry: tag, doc (its meaning), aspect (the one aspect it belongs to), and optionally
+# see_also (related tags, e.g. [glider, hv-glider]) and renamed_from (old names; `labels
+# rename-tag` adds them). Entries for tags in use but missing here are added by
 # `ca_gold_pan labels glossary --add-missing`.
 """
 
@@ -123,12 +123,12 @@ class Aspect:
 class GlossaryEntry:
     tag: str
     doc: str = ""
-    aspects: tuple[str, ...] = ()
+    aspect: str = ""
     see_also: tuple[str, ...] = ()
     renamed_from: tuple[str, ...] = ()
 
     def to_json(self) -> dict:
-        return {"tag": self.tag, "doc": self.doc, "aspects": list(self.aspects),
+        return {"tag": self.tag, "doc": self.doc, "aspect": self.aspect,
                 "see_also": list(self.see_also), "renamed_from": list(self.renamed_from)}
 
 
@@ -331,12 +331,50 @@ class Labels:
                     text += "\n"
                 tags = [e.tag for e in parse_glossary(text, str(self.glossary_path))]
                 was_sorted = tags == sorted(tags, key=glossary_sort_key)
-                text += "".join(f"- tag: {_yaml_str(t)}\n  doc: \"\"\n" for t in missing)
+                used = self._usage_owners()
+                text += "".join(f"- tag: {_yaml_str(t)}\n  doc: \"\"\n"
+                                f"  aspect: {used[t]}\n" for t in missing)
                 if was_sorted:
                     text = sort_glossary_text(text, str(self.glossary_path))
                 parse_glossary(text, str(self.glossary_path))
                 self._write_text(self.glossary_path, text)
             return missing
+
+    # ---- one aspect per tag
+
+    def _usage_owners(self, marks: list[Mark] | None = None) -> dict[str, str]:
+        """The aspect each tag is used in (the most used one if, against the rule, several)."""
+        counts: dict[str, dict[str, int]] = {}
+        for m in self.current() if marks is None else marks:
+            for t in m.tags:
+                by = counts.setdefault(t, {})
+                by[m.aspect] = by.get(m.aspect, 0) + 1
+        return {t: max(sorted(by), key=lambda a: by[a]) for t, by in counts.items()}
+
+    def tag_owners(self) -> dict[str, str]:
+        """The aspect each known tag belongs to: its glossary entry's, else the aspect it is
+        used in. A tag missing here is new: its first use decides its aspect."""
+        return self._usage_owners() | {e.tag: e.aspect for e in self.glossary()}
+
+    def _check_owners(self, marks: list[Mark], tags: set[str]) -> None:
+        """Refuses a state (`marks`: the current marks after a write) in which one of `tags`
+        is in an aspect other than its own."""
+        glossary = {e.tag: e.aspect for e in self.glossary()}
+        used: dict[str, set[str]] = {}
+        for m in marks:
+            for t in m.tags:
+                if t in tags:
+                    used.setdefault(t, set()).add(m.aspect)
+        for t in sorted(tags):
+            owner = glossary.get(t)
+            aspects = used.get(t, set())
+            wrong = sorted(aspects - {owner}) if owner else []
+            if wrong:
+                raise LabelsError(f"'{t}' is {_a(owner)} tag "
+                                  f"(the glossary says so), not {wrong[0]}: one aspect per tag")
+            if not owner and len(aspects) > 1:
+                raise LabelsError(f"'{t}' would be in aspects {', '.join(sorted(aspects))}: "
+                                  "one aspect per tag")
 
     def sort_glossary(self) -> bool:
         """Sorts the glossary's entries by tag, each moved with its text as written; returns
@@ -557,6 +595,9 @@ class Labels:
                 raise LabelsError(f"No mark of '{aspect}' by {author} on {target}"
                                   + (f" at step {step}" if step is not None else ""))
             lines.append(Mark(target, aspect, parsed, author, "", run, step))
+        after = {m.key: m for m in self.current()} | {m.key: m for m in lines}
+        self._check_owners([m for m in after.values() if m.tags],
+                           {t for m in lines for t in m.tags})
         return self._append(marks=lines)[0]
 
     def remove_marks(self, target: str, aspects: list[str], run: str = "",
@@ -603,9 +644,20 @@ class Labels:
             self.aspect(aspect, for_writing=False)
         if to_aspect is not None:
             self.aspect(to_aspect)
-        if new_n == old_n and (to_aspect is None or to_aspect == aspect):
-            raise LabelsError("Nothing to change: give a new name or --to-aspect")
         current = self.current()
+        uses = sorted({m.aspect for m in current if old_n in m.tags})
+        if aspect is not None and any(a != aspect for a in uses):
+            raise LabelsError(f"'{old_n}' is used in {', '.join(uses)}, not only in {aspect}: "
+                              "a tag moves or is renamed in all its uses (one aspect per tag)")
+        owner = self.tag_owners().get(old_n)
+        if new_n == old_n and (to_aspect is None or to_aspect == owner):
+            raise LabelsError("Nothing to change: give a new name or --to-aspect")
+        result_aspect = to_aspect or owner
+        new_owner = self.tag_owners().get(new_n) if new_n != old_n else None
+        if new_owner and result_aspect and new_owner != result_aspect:
+            raise LabelsError(f"'{new_n}' is {_a(new_owner)} tag, '{old_n}' "
+                              f"{_a(result_aspect)} one: add --to-aspect {new_owner} to merge "
+                              "them there")
         by_key = {m.key: m for m in current}
         changed: dict[tuple, Mark] = {}
 
@@ -634,7 +686,8 @@ class Labels:
                    to_aspect: str | None = None) -> list[Mark]:
         """Renames (and / or moves) a tag in the current marks (see `tag_change`), and in
         the glossary: its entry gets the new name, the old one in renamed_from (merged into
-        the new name's entry if both exist); a sorted glossary stays sorted."""
+        the new name's entry if both exist) and, with `to_aspect`, that aspect; a sorted
+        glossary stays sorted."""
         with self.lock():
             lines = self.tag_change(old, new, aspect, to_aspect)
         if not lines:
@@ -642,12 +695,14 @@ class Labels:
                               + (f" in aspect '{aspect}'" if aspect else ""))
         written = self._append(marks=lines)[0]
         old_n, new_n = normalize_tag(old), normalize_tag(new if new is not None else old)
-        if new_n != old_n and self.glossary_path.exists():
+        if self.glossary_path.exists():
             with self.lock():
                 where = str(self.glossary_path)
                 before = self.glossary_path.read_text()
                 tags = [e.tag for e in parse_glossary(before, where)]
-                text = rename_in_glossary(before, old_n, new_n)
+                text = rename_in_glossary(before, old_n, new_n) if new_n != old_n else before
+                if to_aspect is not None:
+                    text = set_glossary_aspect(text, new_n, to_aspect)
                 if tags == sorted(tags, key=glossary_sort_key):   # keep a sorted file sorted
                     text = sort_glossary_text(text, where)
                 parse_glossary(text, where)
@@ -742,12 +797,25 @@ class Labels:
             last = common(f"{self.comments_path.name}, comment {n} ({c.target})", c, last)
         try:
             entries = self.glossary()
-            known = {e.tag for e in entries} | {t for m in self.current() for t in m.tags}
+            current = self.current()
+            known = {e.tag for e in entries} | {t for m in current for t in m.tags}
+            used: dict[str, set[str]] = {}
+            for m in current:
+                for t in m.tags:
+                    used.setdefault(t, set()).add(m.aspect)
+            glossary = {e.tag: e.aspect for e in entries}
+            for t, by in sorted(used.items()):
+                if t in glossary and by - {glossary[t]}:
+                    problems.append(f"tag {t} is used in {', '.join(sorted(by - {glossary[t]}))}"
+                                    f", but the glossary puts it in {glossary[t]} (`labels "
+                                    f"rename-tag {t} --to-aspect ...` moves it)")
+                elif t not in glossary and len(by) > 1:
+                    problems.append(f"tag {t} is used in several aspects: "
+                                    f"{', '.join(sorted(by))} (one aspect per tag)")
             for e in entries:
-                unknown = [a for a in e.aspects if a not in aspects]
-                if unknown:
-                    problems.append(f"{self.glossary_path.name}, tag {e.tag}: unknown aspects "
-                                    + ", ".join(unknown))
+                if e.aspect not in aspects:
+                    problems.append(f"{self.glossary_path.name}, tag {e.tag}: unknown aspect "
+                                    f"'{e.aspect}'")
                 unknown = [t for t in e.see_also if t not in known or t == e.tag]
                 if unknown:
                     problems.append(f"{self.glossary_path.name}, tag {e.tag}: see_also names "
@@ -866,6 +934,9 @@ def parse_glossary(text: str, where: str) -> list[GlossaryEntry]:
     for n, item in enumerate(data, start=1):
         if not isinstance(item, dict) or "tag" not in item:
             raise LabelsError(f"{where}: entry {n} is not a mapping with a tag")
+        if "aspects" in item:
+            raise LabelsError(f"{where}: entry {n}: one aspect per tag: write aspect: NAME "
+                              "instead of aspects")
         unknown = [k for k in item if k not in GLOSSARY_KEYS]
         if unknown:
             raise LabelsError(f"{where}: entry {n}: unknown {', '.join(unknown)}; expected "
@@ -879,11 +950,12 @@ def parse_glossary(text: str, where: str) -> list[GlossaryEntry]:
         if tag in tags:
             raise LabelsError(f"{where}: tag '{tag}' is listed twice")
         tags.add(tag)
-        aspects = item.get("aspects") or []
-        aspects = aspects if isinstance(aspects, list) else [aspects]
+        aspect = item.get("aspect")
+        if not isinstance(aspect, str) or not aspect:
+            raise LabelsError(f"{where}: tag {tag}: aspect (one aspect name) is required")
         entries.append(GlossaryEntry(
             tag, "" if item.get("doc") is None else str(item["doc"]).strip(),
-            tuple(str(a) for a in aspects), _tag_list(item.get("see_also"), f"{where}, tag {tag}"),
+            aspect, _tag_list(item.get("see_also"), f"{where}, tag {tag}"),
             _tag_list(item.get("renamed_from"), f"{where}, tag {tag}")))
     return entries
 
@@ -932,6 +1004,27 @@ def sort_glossary_text(text: str, where: str) -> str:
     return result
 
 
+def _a(word: str) -> str:
+    """The word with its indefinite article."""
+    return ("an " if word[:1] in "aeiou" else "a ") + word
+
+
+def set_glossary_aspect(text: str, tag: str, aspect: str) -> str:
+    """The glossary's text with the aspect of `tag`'s entry set (its other lines kept); the
+    text as it is if the tag has no entry."""
+    lines = text.splitlines(keepends=True)
+    spans = _entry_spans(lines)
+    if tag not in spans:
+        return text
+    a, b = spans[tag]
+    for i in range(a, b):
+        if re.match(r"^\s+aspect:", lines[i]):
+            lines[i] = f"  aspect: {aspect}\n"
+            return "".join(lines)
+    lines.insert(a + 1, f"  aspect: {aspect}\n")
+    return "".join(lines)
+
+
 def rename_in_glossary(text: str, old: str, new: str) -> str:
     """The glossary's text with tag `old` renamed to `new`: its entry gets the new name and
     `old` in renamed_from; if `new` has an entry already, `old` is added to its renamed_from
@@ -944,8 +1037,9 @@ def rename_in_glossary(text: str, old: str, new: str) -> str:
     spans = _entry_spans(lines)
 
     def block(e: GlossaryEntry) -> list[str]:
-        out = [f"- tag: {_yaml_str(e.tag)}\n", f"  doc: {_yaml_str(e.doc)}\n"]
-        for key in ("aspects", "see_also", "renamed_from"):
+        out = [f"- tag: {_yaml_str(e.tag)}\n", f"  doc: {_yaml_str(e.doc)}\n",
+               f"  aspect: {e.aspect}\n"]
+        for key in ("see_also", "renamed_from"):
             values = getattr(e, key)
             if values:
                 out.append(f"  {key}: [{', '.join(_yaml_str(v) for v in values)}]\n")
@@ -958,8 +1052,7 @@ def rename_in_glossary(text: str, old: str, new: str) -> str:
         merged = replace(n, doc=n.doc or o.doc,
                          see_also=tuple(t for t in dict.fromkeys(n.see_also + o.see_also)
                                    if t not in (new, old)),
-                         renamed_from=tuple(dict.fromkeys(n.renamed_from + renamed)),
-                         aspects=tuple(dict.fromkeys(n.aspects + o.aspects)))
+                         renamed_from=tuple(dict.fromkeys(n.renamed_from + renamed)))
         replacements = {new: block(merged), old: []}
         if o.doc and n.doc and o.doc != n.doc:
             replacements[new].append(f"  # doc of {old}: {o.doc}\n")

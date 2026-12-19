@@ -135,12 +135,12 @@ def test_marks_views(data_dir, tmp_path):
     # Other sizes of the same rule, recipe and seed are related observations; comments.
     t = scan.spec.run_at(0).trajectory
     other_size = Trajectory(t.rule, t.init_recipe, 500, 500, t.seed).key
-    labels.set_marks(other_size, {"overall": "chaotizes"})
+    labels.set_marks(other_size, {"overall": "collapses"})
     labels.set_comment(t0, "nice")
     labels.set_comment(t0, "meh", author="bob")
     con = Catalog().connect()
     got = rows(con, "SELECT observations, comment FROM runs_marked WHERE run_index = 0")
-    assert got == [("texture: chaotizes (16x16, step 1300) | overall: chaotizes (500x500)",
+    assert got == [("texture: chaotizes (16x16, step 1300) | overall: collapses (500x500)",
                     "alice: nice | bob: meh")]
     assert rows(con, "SELECT count(*) FROM comments") == [(2,)]
     # A labelled trajectory without a scan run is a row of runs_marked too (scan, run_index
@@ -158,8 +158,8 @@ def test_marks_views(data_dir, tmp_path):
     small = ("overall: torch (16x16) | overall: seen (16x16) | texture: islands,maze (16x16) | "
              "texture: chaotizes (16x16, step 1300)")
     assert got == [(None, None, 300, None, "alice: only a comment",
-                    small + " | overall: chaotizes (500x500)", None),
-                   (None, None, 500, ["chaotizes"], None, small, 1)]
+                    small + " | overall: collapses (500x500)", None),
+                   (None, None, 500, ["collapses"], None, small, 1)]
     assert rows(con, "SELECT count(*) FROM runs_marked") == [(10,)]        # 8 runs + 2
     # The vocabulary decides the columns: a new aspect is a new column, retired ones go.
     labels.aspects_path.write_text(labels.aspects_text().replace("status: active\n- name: texture",

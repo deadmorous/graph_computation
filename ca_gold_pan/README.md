@@ -199,20 +199,28 @@ ca_gold_pan labels rename-tag crystallization --aspect texture --to-aspect dynam
   aspect, author, step) is the current mark, no tags remove it; the latest line per
   (target, author) the current comment, an empty text removes it. `run` is the run the mark
   was given from. Author: `$CA_GOLD_PAN_AUTHOR`, else the login name.
-- **Glossary** `labels/glossary.yaml`, hand-edited: per tag `doc` (its meaning) and
-  optionally `aspects`, `see_also` (related tags: shown in the run view's tooltips; `labels
+- **One aspect per tag.** A tag belongs to the aspect its glossary entry names, else (no
+  entry yet) to the aspect it is used in; a new tag belongs to the aspect of its first use.
+  Writing a tag into another aspect is refused (`mark`, the API; the run view moves it to
+  its own aspect instead), and `labels check` reports tags used in several aspects or
+  outside their glossary aspect.
+- **Glossary** `labels/glossary.yaml`, hand-edited: per tag `doc` (its meaning), `aspect`
+  (required) and optionally `see_also` (related tags: shown in the run view's tooltips; `labels
   check` reports ones neither in the glossary nor in use), `renamed_from`. `labels glossary
-  --add-missing` adds an entry with an empty doc for each tag in use without one (in sorted
+  --add-missing` adds an entry with an empty doc and the aspect it is used in for each tag
+  in use without one (in sorted
   place if the entries are sorted, else at the end; the rest of the file is kept), `--sort`
   sorts the entries by tag (numbers first, by value; each entry moves as written, with the
   comment lines just above it); `labels check` notes missing entries and empty docs. Number-like
   tags must be quoted (`- tag: '2'`). The docs show in the `tag_vocabulary` view and as
   tooltips on the tag chips of the run view.
 - **Renaming** `labels rename-tag OLD [NEW] [--aspect A] [--to-aspect B]`: in every current
-  mark holding OLD (of aspect A), the tag becomes NEW and / or moves to aspect B (into the
-  same author's mark at the same step); authors, runs and steps are kept (new log lines).
-  The glossary entry is renamed, OLD added to its `renamed_from` (merged into NEW's entry if
-  there is one), `see_also` references follow, and a sorted glossary stays sorted. Prints what it
+  mark holding OLD, the tag becomes NEW and / or moves to aspect B (into the same author's
+  mark at the same step); authors, runs and steps are kept (new log lines). A tag changes in
+  all its uses (`--aspect A` only checks that they are all in A); renaming onto a tag of
+  another aspect needs `--to-aspect` that aspect. The glossary entry is renamed (and gets
+  `aspect: B`), OLD added to its `renamed_from` (merged into NEW's entry if there is one),
+  `see_also` references follow, and a sorted glossary stays sorted. Prints what it
   would do; `--apply` does it.
 - **Migration** from the first format (`marks.csv`: values in [0, 1] and notes):
   `labels migrate` prints what it would do, `--apply` does it: a note split at commas
@@ -310,7 +318,8 @@ ca_gold_pan ui --port 8800 --no-browser
   pan, another size), the rule as a link to all runs of the rule in the scan (a new tab), the run's metrics and time-series charts with the viewer's step, marks
   (for the observation chosen above the grid: the run as measured, or a step; a hint offers
   "tag at step N" past the measured steps; per aspect its tags as chips with an input
-  suggesting tags in use, and ↺ revert; a comment box; changed aspects are tinted, Save
+  suggesting the aspect's own tags, and ↺ revert; a tag of another aspect, entered (Enter or
+  comma) in the wrong row, flies to its own row; a comment box; changed aspects are tinted, Save
   writes them; a "seen" button; links to related observations, opening that size at that
   step, `#/view?key=...&step=N`), "Open in gc_visual", "Check against C++"; *Playground*: any
   rule code from any stored recipe.

@@ -140,6 +140,8 @@ button.seen.on { background: #2b3d2b; border-color: #4f8a4f; color: #b9e6b9; }
 .chip button { border: none; background: transparent; color: var(--dim); padding: 0 5px;
                cursor: pointer; }
 .chip button:hover { color: #fff; }
+.chip.flying { position: fixed; z-index: 1000; pointer-events: none; padding: 0 8px;
+               transition: transform 0.5s ease-in-out; box-shadow: 0 0 8px #6aa0ff; }
 .save-popup { position: fixed; z-index: 10; background: var(--panel); border: 1px solid var(--line);
               border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column;
               gap: 8px; min-width: 22em; }

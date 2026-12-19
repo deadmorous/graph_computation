@@ -174,23 +174,31 @@ def test_marks(client, scan):
     ok(client.post("/api/marks", json={"target": key, "step": 1300,
                                        "tags": {"texture": ["chaotizes"]}}))
     other = Trajectory(t.rule, t.init_recipe, 500, 500, t.seed).key
-    ok(client.post("/api/marks", json={"target": other, "tags": {"overall": ["chaotizes"]}}))
+    ok(client.post("/api/marks", json={"target": other, "tags": {"overall": ["collapses"]}}))
     got = ok(client.get("/api/run/tiny/2"))
     assert sorted(((m["aspect"], m["step"], tuple(m["tags"])) for m in got["labels"]["marks"]),
                   key=repr) == sorted([("overall", None, ("torch",)),
                                        ("texture", 1300, ("chaotizes",))], key=repr)
     assert [(m["target"], m["tags"]) for m in got["labels"]["related"]] == [
-        (other, ["chaotizes"])]
+        (other, ["collapses"])]
     row = got["row"]
     assert row["overall"] == ["torch"] and row["texture"] is None and row["mark_count"] == 2
-    assert row["observations"] == "texture: chaotizes (16x16, step 1300) | overall: chaotizes (500x500)"
+    assert row["observations"] == "texture: chaotizes (16x16, step 1300) | overall: collapses (500x500)"
     ok(client.post("/api/marks", json={"target": key, "comment": ""}))
     assert ok(client.get("/api/marks", params={"target": key}))["comments"] == []
-    Labels().glossary_path.write_text("- tag: torch\n  doc: A burning tip.\n")
+    Labels().glossary_path.write_text("- tag: torch\n  doc: A burning tip.\n  aspect: overall\n"
+                                      "- tag: unused\n  doc: \"\"\n  aspect: texture\n")
     assert {v["tag"]: v["doc"] for v in ok(client.get("/api/tags"))} == {
-        "torch": "A burning tip.", "chaotizes": ""}
+        "torch": "A burning tip.", "chaotizes": "", "collapses": "", "unused": ""}
     assert sorted((v["tag"], v["aspect"]) for v in ok(client.get("/api/tags"))) == [
-        ("chaotizes", "overall"), ("chaotizes", "texture"), ("torch", "overall")]
+        ("chaotizes", "texture"), ("collapses", "overall"), ("torch", "overall"),
+        ("unused", "texture")]
+    assert {v["tag"]: (v["owner"], v["targets"]) for v in ok(client.get("/api/tags"))} == {
+        "torch": ("overall", 1), "chaotizes": ("texture", 1), "collapses": ("overall", 1),
+        "unused": ("texture", 0)}
+    # One aspect per tag: a tag of another aspect is refused (the run view moves it first).
+    bad = client.post("/api/marks", json={"target": key, "tags": {"texture": ["torch"]}})
+    assert bad.status_code == 400 and "'torch' is an overall tag" in bad.json()["error"]
     for bad in ({"target": key, "tags": {"bogus": ["x"]}},
                 {"target": key, "tags": {"overall": ["a/b"]}},
                 {"target": key, "remove": ["texture"]},

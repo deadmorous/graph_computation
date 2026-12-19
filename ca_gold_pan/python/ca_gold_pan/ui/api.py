@@ -295,9 +295,20 @@ def marks(request: Request, target: str = Query(...)) -> dict:
 
 @router.get("/tags")
 def tags(request: Request) -> list[dict]:
-    """The tags in use: tag, aspect, number of targets and the glossary's doc, most used
-    first."""
-    return data(request).labels.vocabulary(docs=True)
+    """The tags in use (tag, aspect, number of targets, the glossary's doc and see_also,
+    `owner`: the aspect the tag belongs to), most used first, then glossary tags not in use
+    (targets 0)."""
+    labels = data(request).labels
+    owners = labels.tag_owners()
+    result = labels.vocabulary(docs=True)
+    used = {v["tag"] for v in result}
+    for v in result:
+        v["owner"] = owners.get(v["tag"], v["aspect"])
+    for e in labels.glossary():
+        if e.tag not in used:
+            result.append({"tag": e.tag, "aspect": e.aspect, "targets": 0, "doc": e.doc,
+                           "see_also": list(e.see_also), "owner": e.aspect})
+    return result
 
 
 @router.post("/marks")

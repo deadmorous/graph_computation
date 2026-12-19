@@ -130,10 +130,10 @@ class Catalog:
         glossary = self.labels.glossary()
         glossary_source = (
             "(VALUES " + ", ".join(
-                f"({sql_string(e.tag)}, {sql_string(e.doc)}, {sql_list(e.aspects)}, "
+                f"({sql_string(e.tag)}, {sql_string(e.doc)}, {sql_string(e.aspect)}, "
                 f"{sql_list(e.see_also)}, {sql_list(e.renamed_from)})" for e in glossary)
-            + ") AS t(tag, doc, aspects, see_also, renamed_from)" if glossary
-            else _empty({"tag": "VARCHAR", "doc": "VARCHAR", "aspects": "VARCHAR[]",
+            + ") AS t(tag, doc, aspect, see_also, renamed_from)" if glossary
+            else _empty({"tag": "VARCHAR", "doc": "VARCHAR", "aspect": "VARCHAR",
                          "see_also": "VARCHAR[]", "renamed_from": "VARCHAR[]"}))
         named = [(r.id, r.name) for r in self.labels.store.list() if r.name]
         recipe_names_source = (

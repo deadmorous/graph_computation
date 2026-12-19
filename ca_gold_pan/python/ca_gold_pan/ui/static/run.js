@@ -35,7 +35,7 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
   const meta = await api(`/api/trajectory?key=${encodeURIComponent(key)}${hashParam}`);
   key = meta.key;     // canonical: the full recipe id
   if (!runId) labels = await api(`/api/marks?target=${encodeURIComponent(key)}`);
-  const [field, aspects, me, vocabulary] = await Promise.all([
+  let [field, aspects, me, vocabulary] = await Promise.all([
     apiBytes(`/api/trajectory/field?key=${encodeURIComponent(key)}`),
     api("/api/aspects"), session(), api("/api/tags").catch(() => [])]);
   const nav = JSON.parse(sessionStorage.getItem("nav") ?? "null");
@@ -238,18 +238,30 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
   const seenButton = el("button", { class: "seen", title: "Toggle the verdict tag seen in overall " +
     "(reviewed, nothing else to say)" + keyHint({ key: "0" }) }, "seen");
   seenButton.onclick = () => toggleSeen();
-  const suggestions = name => {
-    const own = vocabulary.filter(v => v.aspect === name).map(v => v.tag);
-    const other = vocabulary.filter(v => v.aspect !== name).map(v => v.tag);
-    return [...new Set([...own, ...other])];
-  };
-  // What each tag means (labels/glossary.yaml), shown as tooltips of the chips. (Not as
-  // labels of the suggestions: browsers then list the docs instead of the tags.)
-  const tagDoc = new Map(vocabulary.filter(v => v.doc || v.see_also?.length).map(v => [v.tag,
-    [v.doc, v.see_also?.length ? `See also: ${v.see_also.join(", ")}` : ""].filter(Boolean).join("\n")]));
+  // One aspect per tag: `owners` (from /api/tags: the glossary, else where the tag is used)
+  // says which; each aspect suggests only its own tags. What each tag means
+  // (labels/glossary.yaml) is shown as tooltips of the chips (not as labels of the
+  // suggestions: browsers then list the docs instead of the tags).
+  let owners = new Map(), tagDoc = new Map();
+  const suggestions = name => [...new Set(vocabulary.filter(v => (v.owner ?? v.aspect) === name).map(v => v.tag))];
+  function useVocabulary() {
+    owners = new Map(vocabulary.map(v => [v.tag, v.owner ?? v.aspect]));
+    tagDoc = new Map(vocabulary.filter(v => v.doc || v.see_also?.length).map(v => [v.tag,
+      [v.doc, v.see_also?.length ? `See also: ${v.see_also.join(", ")}` : ""].filter(Boolean).join("\n")]));
+    for (const [name, r] of Object.entries(markRows))
+      r.list.replaceChildren(...suggestions(name).map(t => el("option", { value: t })));
+  }
+  async function refreshVocabulary() {
+    vocabulary = await api("/api/tags").catch(() => vocabulary);
+    useVocabulary();
+  }
+  // The aspect a tag entered in row `name` goes to: its owner, else (a new tag) a row that
+  // has it unsaved, else this row.
+  const destination = (t, name) => owners.get(t)
+    ?? active.map(a => a.name).find(n => n !== name && tags[n]?.includes(t)) ?? name;
   const markRows = {};
   for (const a of active) {
-    const list = el("datalist", { id: `tags-${a.name}` }, suggestions(a.name).map(t => el("option", { value: t })));
+    const list = el("datalist", { id: `tags-${a.name}` });
     const chips = el("span", { class: "tag-chips" });
     const input = el("input", { type: "text", class: "tag-input", list: list.id, spellcheck: "false",
                                 placeholder: "add tags", title: "Enter or comma adds a tag; Backspace in an empty box removes the last one" });
@@ -261,10 +273,16 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
       const typed = input.value.split(",").map(normTag).filter(Boolean);
       const bad = typed.filter(t => !TAG_RE.test(t));
       if (bad.length) { toast(`Invalid tag '${bad[0]}': lower case letters, digits and - . = +`, true); return false; }
+      const moved = [];
+      for (const t of typed) {
+        const dest = destination(t, a.name);
+        if (!markRows[dest]) { toast(`'${t}' belongs to aspect ${dest}, which takes no new marks`, true); return false; }
+        if (!tags[dest].includes(t)) { tags[dest].push(t); tags[dest].sort(); }
+        if (dest !== a.name) moved.push([t, dest]);
+      }
       input.value = "";
-      for (const t of typed) if (!tags[a.name].includes(t)) tags[a.name].push(t);
-      tags[a.name].sort();
       renderMarks();
+      for (const [t, dest] of moved) fly(t, input, dest);
       return true;
     };
     input.addEventListener("keydown", e => {
@@ -279,7 +297,25 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
     input.addEventListener("input", () => { if (input.value.includes(",")) addTyped(); });
     input.addEventListener("blur", () => { if (input.value.trim()) addTyped(); });
     revert.addEventListener("click", () => { tags[a.name] = [...(saved[a.name] ?? [])]; renderMarks(); });
-    markRows[a.name] = { cells: [name, box, revert], chips, input, revert };
+    markRows[a.name] = { cells: [name, box, revert], chips, input, revert, list };
+  }
+  useVocabulary();
+  // A tag entered in another aspect's row flies (~0.5 s) from where it was typed to its chip
+  // in its own row.
+  function fly(t, from, dest) {
+    const chip = [...markRows[dest].chips.querySelectorAll(".chip")]
+      .find(c => c.firstChild?.textContent === t);
+    if (!chip || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const a = from.getBoundingClientRect(), b = chip.getBoundingClientRect();
+    const ghost = el("span", { class: "chip flying" }, t);
+    Object.assign(ghost.style, { left: `${a.left}px`, top: `${a.top}px` });
+    document.body.append(ghost);
+    chip.style.visibility = "hidden";
+    ghost.getBoundingClientRect();     // start the transition from here
+    ghost.style.transform = `translate(${b.left - a.left}px, ${b.top - a.top}px)`;
+    const done = () => { ghost.remove(); chip.style.visibility = ""; };
+    ghost.addEventListener("transitionend", done, { once: true });
+    setTimeout(done, 800);
   }
   loadSaved();
   onSteps = () => {
@@ -366,6 +402,7 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
     if (!Object.keys(changed).length && body.comment === undefined) return true;
     try {
       labels = await api("/api/marks", body);
+      await refreshVocabulary();       // new tags now belong to their aspects
       loadSaved();
       renderObservations();
       renderMarks();

@@ -1349,6 +1349,80 @@ comment per run and author, in a separate table (`comments.csv`).
 Confirmed with changes (2026-12-14): `seen` gets a visible toggle button (key `0`); no `_`
 in tags (typed `_` becomes `-`); step observations switched explicitly, with a hint.
 
+## M6.2 in detail: one aspect per tag (2026-12-19)
+
+Status: implemented 2026-12-19; see Progress.
+
+Decided by the user: every tag belongs to exactly one aspect. Now nothing enforces it: the
+glossary has `aspects` (a list), the run view suggests tags of all aspects (own first) and
+accepts any tag in any aspect, and `set_marks` checks only the tag alphabet.
+
+### Facts
+
+- The real glossary: 93 entries, each with `aspects` of exactly one value; since the
+  2026-12-19 clean-up, no tag is used outside its glossary aspect.
+- Ways a tag gets into an aspect: the run view (`POST /api/marks`), `ca_gold_pan mark`,
+  `labels rename-tag` (rename, `--to-aspect` move), the migration (done).
+- A new tag typed in the run view has no glossary entry until `labels glossary
+  --add-missing`.
+
+### Scope
+
+1. **Glossary: `aspect`**, one value, required in every entry (instead of `aspects`). An
+   entry with `aspects` is rejected ("one aspect per tag: write aspect: X"). The real
+   glossary is converted once by a throw-away script (no migration option: one user, and
+   such options go stale; see backlog 000008). `--add-missing` writes `aspect:` from where
+   the tag is used. Catalog: the `glossary` view's `aspects` list becomes `aspect`.
+2. **A tag's aspect** ("owner"), one rule used everywhere: the glossary's `aspect` if the
+   tag has an entry, else the aspect of its current marks (a new tag owns nothing until
+   first used).
+3. **Enforced when writing** (`Labels.set_marks`, so the run view, the API and `mark` all
+   get it): a tag owned by another aspect is refused: "'maze' is a texture tag".
+   Genuinely new tags (no entry, no marks) are accepted in any aspect, which makes it their
+   owner; the same new tag in two aspects of one write is refused. Ownership by usage is
+   judged on the state after the write (removing a tag from one aspect and adding it to
+   another in one save is fine).
+4. **`labels check`** reports tags used in more than one aspect and tags used outside
+   their glossary aspect (from old data or hand edits of the glossary or tags.csv).
+5. **`labels rename-tag`** keeps one aspect per tag:
+   - `--to-aspect B` moves every use of the tag (`--aspect` becomes a check that all uses
+     are in that aspect) and sets the glossary entry's `aspect: B`;
+   - a rename onto an existing tag of another aspect (`bomb` in dynamics to `bubble` in
+     moving_structures) is refused, with a hint to add `--to-aspect`;
+   - the dry run shows the glossary change too.
+6. **Run view:**
+   - each aspect's suggestions list only the tags it owns;
+   - a tag owned by another aspect, entered (Enter or comma; never while typing, so `foo`
+     of another aspect doesn't interrupt typing `foo-bar`) in the wrong row, goes to its
+     own aspect's row instead, without asking; a chip flying there (~0.5 s) shows where
+     it went. Unsaved tags count too: a new tag typed in one row and then in another goes
+     to the first. An owner that is retired (takes no marks): refused with a message;
+   - the owners come from `GET /api/tags` (each tag with its `aspect` from the glossary or
+     from usage), reloaded after a save, so a tag new in one aspect is refused in the
+     others right away.
+
+Not in scope: the tag cloud navigator (a pop-up per aspect): it waits for the relations
+design (backlog 000007); recorded there as a follow-up.
+
+### Steps
+
+1. `labels.py`: `GlossaryEntry.aspect`, parsing, `tag_owners()`, the check
+   in `set_marks`, `check()`, `rename-tag` rules, `--add-missing` with `aspect`; catalog
+   view; tests.
+2. API and run view: owners in `/api/tags`, suggestions per aspect, refusal while typing;
+   tests, Playwright.
+3. Convert the real glossary (throw-away script; diff checked), README, Progress; backlog
+   000008 (remove the stale `labels migrate`; data format versions).
+
+### Decisions (confirmed 2026-12-19)
+
+- (a) `aspect` required in every glossary entry.
+- (b) Enforced in `set_marks` (run view, API, CLI alike).
+- (c) `rename-tag --to-aspect` moves all uses and updates the glossary; no partial moves.
+- (d) A tag entered in the wrong row of the run view moves to its own aspect without
+  asking (visual feedback: the chip flies there), rather than being refused.
+- No `--migrate` option: a one-off conversion (user's correction).
+
 ## Progress
 
 **2026-12-09, M1 implemented** (commits `8fdd72f` .. this one):
@@ -1715,3 +1789,25 @@ Decisions made while implementing:
 - The user's labels: tags moved to their glossary aspects (proliferator, oscillator,
   partition, fractal, multiplex, rich-dynamics), serpinsky renamed sierpinski, typos fixed,
   see_also added where docs named a tag. Relations between tags: backlog 000007.
+
+**2026-12-19, M6.2 (one aspect per tag):**
+
+- Glossary entries have `aspect` (required) instead of `aspects`; the old key is refused.
+  `Labels.tag_owners()` (glossary, else usage); `set_marks` refuses a tag of another aspect
+  (judged on the state after the write, so moving a tag in one save is fine), and the same
+  new tag in two aspects of one write; `check()` reports tags used in several aspects or
+  outside their glossary aspect, and unknown glossary aspects. `rename-tag`: all uses
+  (`--aspect` is a check), `--to-aspect` also sets the glossary aspect, renaming onto a
+  tag of another aspect needs `--to-aspect`; the dry run prints the glossary change.
+  `--add-missing` writes `aspect:` from usage. `/api/tags` gives each tag's `owner` and
+  lists glossary tags not in use.
+- Run view: each aspect suggests its own tags; a tag of another aspect (or an unsaved new
+  tag of another row) entered with Enter or a comma goes to its own row, a chip flying
+  there for 0.5 s; typing is never interrupted; owners reloaded after a save.
+- The real glossary converted by a throw-away script (93 entries; only the `aspects` lines
+  and the header changed); `labels check` ok. Backlog 000008: remove the stale
+  `labels migrate`; data format versions once there are more users.
+- Tests: 131 pass. Playwright over a copy of the real labels: suggestions per aspect
+  (disjoint), typing `maze` in dynamics not interrupted (`maze-like` stays), Enter moves
+  `maze` to texture with a flying chip, an unsaved new tag typed again goes to its row,
+  after save the new tag is suggested only in its aspect and moves back; no page errors.

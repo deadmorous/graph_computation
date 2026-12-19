@@ -39,3 +39,10 @@ Open questions for the brainstorm: typed relations (`case_of`, `degree_of`, `con
 `makes`) instead of or next to `see_also`; whether the UI should show reverse links
 (computed, not written); whether `labels check` should report anything about them; whether
 relations should help queries (e.g. a filter on `oscillator` also finding `torch`).
+
+## Follow-up: a tag cloud navigator
+
+Wanted by the user (2026-12-19): a pop-up in the run view to navigate the "tag cloud" of
+one aspect (to find and pick tags). Its layout probably depends on the relations decided
+here (groups, hierarchies), so it waits for this design. Since M6.2, every tag belongs to
+exactly one aspect, so a cloud per aspect is well defined.
