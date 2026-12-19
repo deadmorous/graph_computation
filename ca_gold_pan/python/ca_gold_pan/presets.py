@@ -100,13 +100,13 @@ BUILTIN = [
            "      ORDER BY hash(run_index, 'review')) AS stratum_rank\n"
            "  FROM runs_marked WHERE scan = $scan AND mark_count IS NULL)\n"
            "ORDER BY stratum_rank, hash(run_index, 'review')"),
-    Preset("tagged", "Tagged runs (latest first)",
+    Preset("tagged", "Tagged runs",
            "SELECT * FROM runs_marked WHERE scan = $scan AND mark_count IS NOT NULL\n"
-           "ORDER BY mark_time DESC"),
+           "ORDER BY run_index"),
     Preset("commented", "Runs with comments",
            "SELECT * FROM runs_marked WHERE scan = $scan AND comment IS NOT NULL"),
     Preset("unscanned", "Marked trajectories without a scan run (e.g. after Show at size)",
-           "SELECT * FROM runs_marked WHERE scan IS NULL ORDER BY mark_time DESC NULLS LAST"),
+           "SELECT * FROM runs_marked WHERE scan IS NULL ORDER BY target"),
     Preset("observed", "Runs with related observations (other sizes, steps)",
            "SELECT * FROM runs_marked WHERE scan = $scan AND observations IS NOT NULL"),
     Preset("not-frozen-not-noise", "Not frozen, not noise",
