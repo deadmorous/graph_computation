@@ -135,6 +135,10 @@ class Catalog:
             + ") AS t(tag, doc, aspects, see_also, renamed_from)" if glossary
             else _empty({"tag": "VARCHAR", "doc": "VARCHAR", "aspects": "VARCHAR[]",
                          "see_also": "VARCHAR[]", "renamed_from": "VARCHAR[]"}))
+        named = [(r.id, r.name) for r in self.labels.store.list() if r.name]
+        recipe_names_source = (
+            "(VALUES " + ", ".join(f"({sql_string(i)}, {sql_string(n)})" for i, n in named)
+            + ") AS t(id, name)" if named else _empty({"id": "VARCHAR", "name": "VARCHAR"}))
         marks = csv_source(self.labels.marks_path, MARK_SQL_COLUMNS)
         comments = csv_source(self.labels.comments_path, COMMENT_SQL_COLUMNS)
         active = [a.name for a in aspects if a.status == "active"]
@@ -146,6 +150,7 @@ class Catalog:
         for key, value in {"runs_source": runs, "spec_source": spec, "log_source": log,
                            "units_source": units, "aspects_source": aspects_source,
                            "glossary_source": glossary_source,
+                           "recipe_names_source": recipe_names_source,
                            "marks_source": marks, "comments_source": comments,
                            "aspect_columns": aspect_columns}.items():
             text = text.replace("{{" + key + "}}", value)

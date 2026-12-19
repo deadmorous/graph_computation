@@ -105,6 +105,8 @@ BUILTIN = [
            "ORDER BY mark_time DESC"),
     Preset("commented", "Runs with comments",
            "SELECT * FROM runs_marked WHERE scan = $scan AND comment IS NOT NULL"),
+    Preset("unscanned", "Marked trajectories without a scan run (e.g. after Show at size)",
+           "SELECT * FROM runs_marked WHERE scan IS NULL ORDER BY mark_time DESC NULLS LAST"),
     Preset("observed", "Runs with related observations (other sizes, steps)",
            "SELECT * FROM runs_marked WHERE scan = $scan AND observations IS NOT NULL"),
     Preset("not-frozen-not-noise", "Not frozen, not noise",

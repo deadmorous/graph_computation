@@ -71,8 +71,8 @@ GLOSSARY_HEADER = """\
 # The tag glossary: what each tag means (see ca_gold_pan/python/ca_gold_pan/labels.py).
 # Each entry: tag, doc (its meaning), and optionally aspects (where it belongs), see_also
 # (related tags, e.g. [glider, hv-glider]) and renamed_from (old names; `labels rename-tag`
-# adds them). Entries for
-# tags in use but missing here are added by `ca_gold_pan labels glossary --add-missing`.
+# adds them). Entries for tags in use but missing here are added by
+# `ca_gold_pan labels glossary --add-missing`.
 """
 
 DEFAULT_ASPECTS = """\

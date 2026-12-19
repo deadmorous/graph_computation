@@ -460,7 +460,8 @@ Statements end with ';' (may span lines). Dot commands:
   .format F           table, csv or json
   .help, .quit (or Ctrl+D)
 Views: runs, runs_marked, scans, aspects, marks, marks_log, marks_wide, tags_long,
-tag_vocabulary, glossary, comments, comments_log
+tag_vocabulary, glossary, comments, comments_log, unscanned_trajectories,
+recipe_names
 (`ca_gold_pan catalog` prints their definitions)."""
 
 
@@ -824,6 +825,7 @@ def make_parser() -> argparse.ArgumentParser:
         "sql", help="query scans and marks with SQL (DuckDB)",
         description="Runs a query on the catalog's views (runs, runs_marked, scans, aspects, "
                     "marks, marks_log, marks_wide, tags_long, tag_vocabulary, glossary, comments, "
+                    "unscanned_trajectories, "
                     "comments_log) and macros (tail_mean, head_mean, "
                     "series_trend, series_min/max/mean/std/first/last, von_neumann, "
                     "is_frozen, is_noise, ...). Without a query: an "

@@ -201,7 +201,8 @@ def save_preset(body: PresetRequest, request: Request) -> dict:
 @router.get("/columns")
 def columns(request: Request) -> dict[str, list[dict]]:
     views = ("runs", "runs_marked", "scans", "aspects", "marks", "marks_log", "marks_wide",
-             "tags_long", "tag_vocabulary", "glossary", "comments", "comments_log")
+             "tags_long", "tag_vocabulary", "glossary", "comments", "comments_log",
+             "unscanned_trajectories")
     with _connect(request) as con:
         return {v: [{"name": r[0], "type": r[1]} for r in con.sql(f"DESCRIBE {v}").fetchall()]
                 for v in views}

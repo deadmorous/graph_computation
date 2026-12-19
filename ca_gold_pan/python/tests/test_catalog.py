@@ -143,6 +143,24 @@ def test_marks_views(data_dir, tmp_path):
     assert got == [("texture: chaotizes (16x16, step 1300) | overall: chaotizes (500x500)",
                     "alice: nice | bob: meh")]
     assert rows(con, "SELECT count(*) FROM comments") == [(2,)]
+    # A labelled trajectory without a scan run is a row of runs_marked too (scan, run_index
+    # and metrics NULL; spec columns from its key); so is one with only a comment.
+    commented = Trajectory(t.rule, t.init_recipe, 300, 200, t.seed).key
+    labels.set_comment(commented, "only a comment")
+    con = Catalog().connect()
+    name = RecipeStore().name_of(t.init_recipe)
+    assert sorted(rows(con, "SELECT trajectory, rule, init_name, width, height, seed, state_count "
+                            "FROM unscanned_trajectories"), key=repr) == sorted(
+        [(k, t.rule, name, w, h, t.seed, 2) for k, w, h in ((other_size, 500, 500),
+                                                                  (commented, 300, 200))], key=repr)
+    got = rows(con, "SELECT scan, run_index, width, overall, comment, observations, mark_count "
+                    "FROM runs_marked WHERE scan IS NULL ORDER BY width")
+    small = ("overall: torch (16x16) | overall: seen (16x16) | texture: islands,maze (16x16) | "
+             "texture: chaotizes (16x16, step 1300)")
+    assert got == [(None, None, 300, None, "alice: only a comment",
+                    small + " | overall: chaotizes (500x500)", None),
+                   (None, None, 500, ["chaotizes"], None, small, 1)]
+    assert rows(con, "SELECT count(*) FROM runs_marked") == [(10,)]        # 8 runs + 2
     # The vocabulary decides the columns: a new aspect is a new column, retired ones go.
     labels.aspects_path.write_text(labels.aspects_text().replace("status: active\n- name: texture",
                                                                  "status: retired\n- name: texture")

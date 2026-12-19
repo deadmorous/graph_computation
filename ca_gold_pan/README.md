@@ -247,7 +247,9 @@ ca_gold_pan catalog --db catalog.duckdb           # a database file with the vie
   (tag, aspect, trajectories, the glossary's doc, an example `run` and `target`), `comments_log`, `comments`, `marks_wide` (one row per
   trajectory, a column per active aspect: its tags, all authors, from marks of the run as
   measured; `tags`: all of them; `mark_count`, `mark_authors`, `mark_time` over all marks),
-  `runs_marked` (`runs` with `marks_wide`, `comment` (`author: text`, all authors) and
+  `unscanned_trajectories` (trajectories with marks or comments but no run in any scan, e.g.
+  marked after "Show at size": the spec columns from the key), `runs_marked` (`runs` and
+  `unscanned_trajectories` (scan, run_index and metrics NULL) with `marks_wide`, `comment` (`author: text`, all authors) and
   `observations` (marks at a step and of other sizes of the same rule, recipe and seed, as
   `aspect: tags (size[, step N])`)).
 - **Macros** for derived quantities (never stored): `tail_mean(xs, fraction)`,
@@ -291,7 +293,8 @@ ca_gold_pan ui --port 8800 --no-browser
 - **Pages:** *Scans* (click one to query its runs); *Runs*: any SQL over the catalog's views
   (presets: a stratified review of unmarked runs (a few per stratum of state count,
   count_self, recipe, NoChange share and activity band, strata interleaved), unmarked runs
-  in a stable random order, tagged, commented, with related observations, tags in use (a
+  in a stable random order, tagged, commented, with related observations, marked trajectories
+  without a scan run (a row opens the trajectory), tags in use (a
   row opens an example run), the tag glossary (a row opens all runs with the tag in a new
   tab), not frozen / not
   noise, ..., and your own: "Save as preset..." keeps the query, filters, sort and shown

@@ -189,9 +189,39 @@ SELECT trajectory_base(target) AS base,
             ORDER BY split_part(target, '|', 3), step NULLS FIRST, aspect, author) AS marks
 FROM marks GROUP BY base;
 
--- Runs with their marks and comments (NULL where a trajectory has none). observations: the
--- marks at a step on the trajectory and the marks of the same rule, recipe and seed at
--- other sizes, as text: `aspect: tags (size[, step N])`.
+-- The names the recipe store gives recipes now (one per recipe).
+CREATE OR REPLACE VIEW recipe_names AS
+SELECT * FROM {{recipe_names_source}};
+
+-- Trajectories with marks or comments but no run in any scan (e.g. marked after "Show at
+-- size" in the web UI): the spec columns of `runs`, from the trajectory key; init_name is a
+-- name the recipe store gives the recipe now.
+CREATE OR REPLACE VIEW unscanned_trajectories AS
+WITH labelled AS (
+    SELECT target FROM marks UNION SELECT target FROM comments
+),
+keys AS (
+    SELECT target AS trajectory,
+           split_part(target, '|', 1) AS rule,
+           split_part(target, '|', 2) AS init_recipe,
+           CAST(split_part(split_part(target, '|', 3), 'x', 1) AS BIGINT) AS width,
+           CAST(split_part(split_part(target, '|', 3), 'x', 2) AS BIGINT) AS height,
+           CAST(split_part(target, '|', 4) AS UBIGINT) AS seed
+    FROM labelled
+)
+SELECT k.rule, k.init_recipe, n.name AS init_name, k.seed, k.width, k.height, k.trajectory,
+       CAST(regexp_extract(k.rule, '^(\d+)[ns]:', 1) AS INTEGER) AS state_count,
+       regexp_extract(k.rule, '^\d+([ns]):', 1) = 's' AS count_self,
+       nochange_share(k.rule) AS nochange_share
+FROM keys k
+ANTI JOIN runs r ON r.rule = k.rule AND r.init_recipe = k.init_recipe AND r.width = k.width
+                AND r.height = k.height AND r.seed = k.seed
+LEFT JOIN recipe_names n ON n.id = k.init_recipe;
+
+-- Runs with their marks and comments (NULL where a trajectory has none), and the labelled
+-- trajectories without a scan run (unscanned_trajectories: scan, run_index and the metrics
+-- NULL). observations: the marks at a step on the trajectory and the marks of the same rule,
+-- recipe and seed at other sizes, as text: `aspect: tags (size[, step N])`.
 CREATE OR REPLACE VIEW runs_marked AS
 SELECT r.*, w.* EXCLUDE (target, mark_count, mark_authors, mark_time),
        c.comment,
@@ -200,7 +230,7 @@ SELECT r.*, w.* EXCLUDE (target, mark_count, mark_authors, mark_time),
            lambda m: m.aspect || ': ' || array_to_string(m.tags, ',') || ' (' || m.size
                      || coalesce(', step ' || m.step, '') || ')'), ' | '), '') AS observations,
        w.mark_count, w.mark_authors, w.mark_time
-FROM runs r
+FROM (SELECT * FROM runs UNION ALL BY NAME SELECT * FROM unscanned_trajectories) r
 LEFT JOIN marks_wide w ON w.target = r.trajectory
 LEFT JOIN (SELECT target, string_agg(author || ': ' || text, ' | ' ORDER BY author) AS comment
            FROM comments GROUP BY target) c ON c.target = r.trajectory

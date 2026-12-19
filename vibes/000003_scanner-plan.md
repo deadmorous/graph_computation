@@ -1702,3 +1702,16 @@ Decisions made while implementing:
 - The user's glossary created with empty docs for the 98 tags in use (on request).
 - Tests: 125 pass. Playwright over a copy of the real labels with one doc: chip tooltip,
   suggestion labels, both presets, a tag row opens its example run; no page errors.
+
+**2026-12-19, labelled trajectories without a scan run; glossary clean-up:**
+
+- View `unscanned_trajectories`: trajectories with marks or comments but no run in any scan
+  (e.g. marked after "Show at size"), spec columns from the key (init_name from the recipe
+  store, view `recipe_names`); found by an anti-join on the spec columns (no slowdown
+  measured on 2.85 million runs). `runs_marked` unites them with `runs` (scan, run_index and
+  metrics NULL), so tag filters, the glossary's runs-with-tag tables and queries without a
+  scan condition include them; scan presets don't. Preset `unscanned`; its rows open the
+  trajectory view, `j` / `k` walk them.
+- The user's labels: tags moved to their glossary aspects (proliferator, oscillator,
+  partition, fractal, multiplex, rich-dynamics), serpinsky renamed sierpinski, typos fixed,
+  see_also added where docs named a tag. Relations between tags: backlog 000007.
