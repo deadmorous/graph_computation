@@ -1426,8 +1426,8 @@ design (backlog 000007); recorded there as a follow-up.
 
 ## M7.1 in detail: metrics against tags (2026-12-19)
 
-Status: started 2026-12-20; exploration done first (vibe 000006), which changed points 2
-and 3 below (comparisons within a start, feature coverage).
+Status: implemented 2026-12-20; see Progress. Exploration came first (vibe 000006), which
+changed points 2 and 3 below (comparisons within a start, feature coverage).
 
 The first part of M7 (vibe 000005, steps 2 and 4 there): which metrics go with which tags.
 The tagged example-rules scan is the input; tagging more by hand is too slow, so the
@@ -1533,13 +1533,12 @@ between tags (backlog 000007; only if sparse tags blur the report).
 - (c) Steps 1–4 of the earlier sketch; the gap report and "similar runs" later.
 - (d) Relations between tags (backlog 000007) deferred.
 
-Open, to settle when starting:
+Settled when starting (2026-12-20, the defaults proposed):
 
-- (e) The command's name: `ca_gold_pan report tags --scan NAME [-o FILE]` proposed.
+- (e) The command: `ca_gold_pan report tags --scan NAME [-o FILE] [--json]`.
 - (f) One scan per report (ranks within the scan); several scans later if needed.
-- (g) The features are computed on demand, not stored; a cached Parquet file only if a
-  corpus scan turns out slow. Whether to expose them to SQL (a `features` relation) as
-  well, or only to the report.
+- (g) Features computed on demand, not stored (a 324k-run corpus scan takes ~11 s); not
+  exposed to SQL for now.
 
 ## Progress
 
@@ -1929,3 +1928,29 @@ Decisions made while implementing:
   (disjoint), typing `maze` in dynamics not interrupted (`maze-like` stays), Enter moves
   `maze` to texture with a flying chip, an unsaved new tag typed again goes to its row,
   after save the new tag is suggested only in its aspect and moves back; no page errors.
+
+**2026-12-20, M7.1 implemented: metrics against tags.**
+
+- Exploration first (vibe 000006): tags depend strongly on the start, so comparisons stay
+  within a start; features defined for few runs need a coverage rule. Two metrics the
+  exploration points to are parked: moving object detection (backlog 000009, with the
+  user's view: patch starts of the per-rule protocols, `rich-dynamics` runs, objects that
+  leave traces) and connected components (backlog 000010; CPU and GPU, a state reduction
+  for many-state rules).
+- `features.py`: the feature table of a scan (159 features for example-rules; series reduced
+  to mean, trend, von Neumann ratio and a two-phase fit; ranks within start, state count
+  and size), read through Arrow; 0.25 s for example-rules, 11 s for a 324k-run corpus scan.
+- `tagstats.py`: comparisons per tag (negatives within the aspect), AUC over pairs of the
+  same start, coverage ≥ 60 %, chance level and p from shuffles within starts, intervals from
+  a bootstrap over rules, distinct best features (|r| ≤ 0.9), the reductions check against
+  raw bins and thirds, tag similarity (shared runs, profiles).
+- `tag_report.py` and `ca_gold_pan report tags`: one self-contained HTML file (summary, per
+  tag details with strip plots and run links, reductions check, feature × tag table,
+  similarity) or `--json`.
+- On example-rules: 63 tags with two runs or more on each side, 34 separated (p < 0.05), 26
+  of the 36 with at least 5 runs and 3 rules; identical verdicts with another seed; 8 s.
+  Not separated among the larger tags: `maze`, `islands`, `crowded`, `self-sustained`,
+  `scatter`, `fractal-fill`, `population-dance` (marginal), `periods` 1 and 2. Similarity
+  finds tags on exactly the same runs (`blow-up`/`fireworks`, `borders`/`rectangles`).
+- Tests: 138 pass (series reductions, ranks, AUC within strata, chance and bootstrap,
+  distinct features, the command on a tiny scan). The HTML checked in headless Chrome.

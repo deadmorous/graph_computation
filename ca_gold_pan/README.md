@@ -291,6 +291,35 @@ ca_gold_pan catalog --db catalog.duckdb           # a database file with the vie
   (`Labels().set_marks`, `remove_marks`, `set_comment`, `current`, `related_marks`,
   `vocabulary`, `aspects`, `compact`, `check`, `migrate`).
 
+### Metrics against tags
+
+Which metrics separate the runs of each tag from runs with other tags of the same aspect
+(vibe 000006 has the method and first findings):
+
+```bash
+ca_gold_pan report tags --scan example-rules              # writes tags-example-rules.html
+ca_gold_pan report tags --scan example-rules --json > t.json   # the same as data
+```
+
+- **Features** (`features.py`, computed on demand): every metric column; per time series its
+  mean, trend, von Neumann ratio and a two-phase fit (`X.split`, `X.before`, `X.after`,
+  `X.explained`: where the series changes level, the levels, and how much of its variance
+  that explains); fixed-length columns element by element. Each feature is ranked within
+  runs of the same start, state count and size over the whole scan.
+- **Who takes part**, per tag: positives are its runs, negatives the runs with another tag of
+  its aspect. Untagged runs (not seen) and runs without tags in that aspect (not looked at)
+  take no part.
+- **Statistics** (`tagstats.py`): the AUC (the chance that a positive ranks above a negative)
+  over pairs of the same start only, since tags depend strongly on the start; a feature counts
+  only if it covers 60 % of the pairs; a chance level from shuffling the tag within starts
+  (`--shuffles`, `p`); intervals from a bootstrap over rules (`--draws`).
+- **The report** (`tag_report.py`, one HTML file, links to the run view of `ui`): a summary
+  per tag, the best distinct features per tag with strip plots, a check of the series
+  reductions against raw time bins and thirds, a feature × tag table, and tag similarity
+  (shared runs, metric profiles).
+- The tagged runs are a selection: results tell tagged behaviours apart, not interesting
+  rules from random ones; with many tags tested, a few p < 0.05 are expected by chance.
+
 ### Web UI
 
 ```bash

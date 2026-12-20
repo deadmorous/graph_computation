@@ -575,6 +575,31 @@ def cmd_sql(args: argparse.Namespace) -> int:
     return _print_query(args, sql, con=con, order_by=order_by, filters=filters)
 
 
+def cmd_report_tags(args: argparse.Namespace) -> int:
+    from ca_gold_pan import features, tag_report, tagstats
+    con = catalog_mod.Catalog().connect()
+    table = features.load(con, args.scan)
+
+    def progress(done: int, total: int, label: str) -> None:
+        if sys.stderr.isatty():
+            print(f"\r{done}/{total} tags {label[:40]:40}", end="" if done < total else "\n",
+                  file=sys.stderr, flush=True)
+    analysis = tagstats.analyse(con, args.scan, table, shuffles=args.shuffles,
+                                draws=args.draws, min_runs=args.min_runs, seed=args.seed,
+                                diagnostic=not args.no_diagnostic, progress=progress)
+    if not analysis.results:
+        raise ValueError(f"No tag of scan {args.scan!r} has {args.min_runs} runs with it and "
+                         f"{args.min_runs} with other tags of its aspect")
+    if args.json:
+        print(tag_report.dumps(analysis))
+        return 0
+    out = Path(args.output or f"tags-{args.scan}.html")
+    out.write_text(tag_report.render(analysis, ui=args.ui))
+    separated = sum(r.separated for r in analysis.results)
+    print(f"{out}: {len(analysis.results)} tags, {separated} separated (p < 0.05)")
+    return 0
+
+
 def cmd_presets(args: argparse.Namespace) -> int:
     from ca_gold_pan import presets as presets_mod
     for p in presets_mod.Presets().all():
@@ -855,6 +880,31 @@ def make_parser() -> argparse.ArgumentParser:
                         "reductions of series: min max mean std first last trend vn)")
     add_output_arguments(p, page_size=catalog_mod.DEFAULT_PAGE_SIZE)
     p.set_defaults(func=cmd_sql)
+
+    p = sub.add_parser("report", help="analyses written as reports")
+    rsub = p.add_subparsers(dest="report_command", required=True, metavar="<report>")
+    q = rsub.add_parser(
+        "tags", help="which metrics separate each tag (an HTML file)",
+        description="For each tag, the features (metrics and reductions of their series) that "
+                    "separate its runs from runs with other tags of the same aspect, compared "
+                    "within the same start, with a chance level from shuffles; plus a check "
+                    "of the series reductions and tag similarity. Untagged runs take no part. "
+                    "See vibe 000006 for the method.")
+    q.add_argument("--scan", required=True, help="the scan whose tagged runs are analysed")
+    q.add_argument("-o", "--output", help="the HTML file (default tags-SCAN.html)")
+    q.add_argument("--json", action="store_true", help="print the results as JSON instead")
+    q.add_argument("--shuffles", type=int, default=500,
+                   help="shuffles per tag for the chance level (default 500)")
+    q.add_argument("--draws", type=int, default=200,
+                   help="bootstrap draws of rules for intervals (default 200)")
+    q.add_argument("--min-runs", type=int, default=2,
+                   help="runs needed with the tag and without it (default 2)")
+    q.add_argument("--seed", type=int, default=0, help="random seed (default 0)")
+    q.add_argument("--no-diagnostic", action="store_true",
+                   help="skip comparing reductions with raw time bins and thirds")
+    q.add_argument("--ui", default="http://127.0.0.1:8765",
+                   help="base URL of `ca_gold_pan ui` for run links")
+    q.set_defaults(func=cmd_report_tags)
 
     p = sub.add_parser("presets", help="list the query presets (built-in and own)",
                        description="Own presets are $CA_GOLD_PAN_DATA/queries/NAME.yaml with "
