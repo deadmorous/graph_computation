@@ -361,7 +361,9 @@ ca_gold_pan ui --port 8800 --no-browser
   fetched again only if `j` / `k` left it or marks were saved.
 - **Security:** the server listens on 127.0.0.1 only; each start makes a session token
   (in the URL it opens, then a `SameSite=Strict` cookie), and the `Host` header is checked,
-  so other web pages can't use the API. The API is documented at `/docs`.
+  so other web pages can't use the API. The page shell (code, no data) opens without the
+  cookie, so links from other pages and files (e.g. `report tags`) work in a browser that
+  has opened the token URL; the page can't be framed. The API is documented at `/docs`.
 - **Code:** `python/ca_gold_pan/ui/` (`server.py`, `api.py`, `static/`); no build step:
   plain ES modules with the vendored libraries Tabulator and uPlot
   (`static/vendor/VERSIONS.md`). `tests/test_ui.py` checks the viewer against `ca::step` in

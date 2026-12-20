@@ -6,8 +6,13 @@ processes, and any web page the user visits could send requests to localhost. So
 - the server listens on 127.0.0.1 only;
 - every server start makes a random session token; the URL the command opens carries it
   (`?token=...`), the server then sets it as a cookie (`SameSite=Strict`, `HttpOnly`) and
-  redirects to the URL without it; every request needs the cookie (other sites' requests
-  don't carry a `SameSite=Strict` cookie);
+  redirects to the URL without it; every request for data (the API, its docs, the self
+  test) needs the cookie (other sites' requests don't carry a `SameSite=Strict` cookie);
+- the page shell (`GET /` and `/static/...`: code, no data) is served without the cookie,
+  since a link from another site or a file (e.g. a `report tags` page) is a cross-site
+  navigation that doesn't carry it either; the page's own API requests are same-site and
+  do. The shell may not be framed (`frame-ancestors 'none'`), and a frame's requests would
+  be cross-site anyway;
 - the `Host` header must name this server (against DNS rebinding); no CORS headers.
 """
 
@@ -53,12 +58,15 @@ def create_app(token: str, allowed_hosts: list[str], root: Path | None = None,
                                         status_code=303)
             response.set_cookie(COOKIE, token, httponly=True, samesite="strict")
             return response
-        if not hmac.compare_digest(request.cookies.get(COOKIE, ""), token):
+        path = request.url.path
+        shell = request.method in ("GET", "HEAD") and (path == "/" or path.startswith("/static/"))
+        if not shell and not hmac.compare_digest(request.cookies.get(COOKIE, ""), token):
             return PlainTextResponse(
                 "Not authorized: open the URL that `ca_gold_pan ui` printed (each server "
                 "start has a new token).", status_code=403)
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
         return response
 
     @app.exception_handler(ValueError)

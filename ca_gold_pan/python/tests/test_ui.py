@@ -70,6 +70,16 @@ def test_token_and_host(data_dir):
     client = TestClient(create_app(TOKEN, ["testserver"]))
     assert client.get("/api/session").status_code == 403
     assert client.get("/api/session?token=wrong").status_code == 403
+    # The page shell (code, no data) needs no cookie: links from other pages or files open
+    # it; everything with data does, and the shell may not be framed.
+    shell = client.get("/")
+    assert shell.status_code == 200 and "frame-ancestors 'none'" in \
+        shell.headers["content-security-policy"]
+    assert client.get("/static/app.js").status_code == 200
+    for path in ("/docs", "/openapi.json", "/selftest.html", "/api/scans"):
+        assert client.get(path).status_code == 403, path
+    assert client.post("/", json={}).status_code == 403
+    assert client.get("/", headers={"Host": "evil.example:8765"}).status_code == 403
     r = client.get(f"/api/session?token={TOKEN}&x=1", follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/api/session?x=1"
     cookie = r.headers["set-cookie"].lower()
