@@ -85,8 +85,9 @@ Goal: data to learn what the metrics mean.
 
 ### Later (not planned yet)
 
-- Next (tentatively M7, not detailed yet): a metric space anchored by tagged examples,
-  "similar runs", a gap report, a map, mutation neighborhoods; see vibe 000005.
+- Next: M7, a metric space anchored by tagged examples, "similar runs", a gap report, a
+  map, mutation neighborhoods; see vibe 000005. Its first part, M7.1 (metrics against
+  tags), is detailed below; the rest is not detailed yet.
 
 - GPU backend behind the same batch interface (`ca_cuda` with all metrics).
 - Grades, thresholds, audit sampling, retention (threshold 0 until M6 says otherwise).
@@ -1422,6 +1423,123 @@ design (backlog 000007); recorded there as a follow-up.
 - (d) A tag entered in the wrong row of the run view moves to its own aspect without
   asking (visual feedback: the chip flies there), rather than being refused.
 - No `--migrate` option: a one-off conversion (user's correction).
+
+## M7.1 in detail: metrics against tags (2026-12-19)
+
+Status: started 2026-12-20; exploration done first (vibe 000006), which changed points 2
+and 3 below (comparisons within a start, feature coverage).
+
+The first part of M7 (vibe 000005, steps 2 and 4 there): which metrics go with which tags.
+The tagged example-rules scan is the input; tagging more by hand is too slow, so the
+approach has to work with the tags there are (automatic tagging, e.g. by computer vision,
+may come later and reopen decision (b)).
+
+### Facts
+
+- example-rules: 3762 runs, 175 tagged: 88 with specific tags, 87 with only `seen`.
+- 94 tags in 5 aspects; half of them have fewer than 5 runs (dynamics 30 tags, 15 with ≥5
+  runs; texture 27/17; periods 18/5; moving_structures 15/4; overall 4/3).
+- Runs with tags per aspect (all marks): overall 114, dynamics 107, texture 100,
+  moving_structures 57, periods 47. Only 4 marks carry a step, so marks say nothing about
+  when in a run a thing happens.
+- Metric columns (`columns.yaml`): 15 series of 16 time bins, 23 scalars, 5 fixed-length
+  columns (`spatial_corr_final` 5, `lag_activity` 8, `temporal_mi_final` 4,
+  `period_hist_final` 9, `euler_final` per state). Several can be null (no cycle,
+  constant series, not measured).
+- Runs of one rule (recipes, seeds, sizes) are not independent; the example rules were
+  chosen for being interesting, so results tell interesting behaviors apart, not
+  interesting rules from random ones.
+
+### Scope
+
+1. **Features**, one row per run of a scan, computed in Python (numpy) from the catalog:
+   - scalars as they are; fixed-length columns element by element;
+   - per series, over the whole run: mean, trend (`series_trend`), von Neumann ratio;
+   - per series, a **two-phase fit**: the split bin that best divides the series into two
+     flat parts (least squares, each part at least one bin), giving the split time (as a
+     fraction of the run), the level before, the level after, and the share explained
+     (1 − residual ÷ total sum of squares; 0 no change, 1 a clean step). This finds where
+     phases like `fast-drain` then `still` change, rather than assuming a boundary;
+   - a null (not applicable) becomes its own feature `X_present`, and X is ranked among
+     the runs that have it;
+   - every feature as a percentile rank within its state count, over all runs of the
+     scan (not only tagged ones), since raw scales differ between state counts.
+
+   About 160 features. Raw bins and means over thirds are not features; they appear only
+   in the diagnostic of step 3.
+2. **Which runs take part, per tag T** (aspect A):
+   - positives: runs with T (at any step);
+   - negatives: runs with some other tag of A but not T;
+   - everything else is unknown and left out: untagged runs (not seen), and runs with no
+     tag in A (an empty aspect means "not looked", not "nothing there");
+   - so every comparison is "T against the other tags of its aspect". For `overall`, the
+     87 `seen`-only runs are negatives of `interesting` and `cool`.
+   - marks of trajectories outside the scan (other sizes) take no part: they have no
+     records.
+   - **within a start** (vibe 000006): tags depend heavily on the initial state
+     (`fractal` almost only on `pixel-0-on-1`, `fast-drain` only on `fill-uniform`), so
+     AUC is computed within each start and pooled by pairs; shuffles stay within starts.
+     Within a start each rule appears about once, so runs are close to independent and
+     the bootstrap over rules matters less.
+3. **The tag report**, a command writing one self-contained HTML file:
+   - per tag: runs and distinct rules; the features separating it best, by AUC (area under
+     the ROC curve: the chance that a random positive ranks above a random negative),
+     ranked by |AUC − 0.5|, with direction, an interval from a bootstrap over rules (not
+     runs), and a small strip plot of positives against negatives;
+   - a chance level per tag: the best |AUC − 0.5| over all features when T is shuffled
+     among the runs taking part (by rule), so that with ~160 features a lucky one is not
+     taken for a finding; tags with fewer than 5 runs or 3 rules are flagged;
+   - a feature counts for a tag only if it covers at least 60 % of the tag's pairs
+     (otherwise features defined for few runs win by chance); per tag, the starts its
+     runs come from;
+   - `periods` shown apart, as viewing hints rather than behaviors;
+   - a feature × tag table of |AUC − 0.5|: which tags each metric separates (help in
+     understanding the metrics, next to `doc/metrics.md`);
+   - a diagnostic "did the reductions lose anything": per tag, the best reduced feature
+     against the best raw bin and the best third-mean, each against its chance level. A
+     tag where raw bins clearly win points to a missing reduction;
+   - run lists link to the run view of `ui` (base URL an option).
+4. **Tag similarity** (a section of the same report; input to backlog 000007):
+   - co-occurrence: pairs of tags on the same runs (Jaccard index of their runs);
+   - metric profiles: per tag, the mean rank of its runs per feature; the closest pairs
+     of profiles, across aspects too;
+   - pairs close in metrics yet never on the same run, and pairs often together but far
+     apart in metrics, listed separately.
+
+Not in scope: the gap report (pairs of runs tagged differently but close), "similar runs",
+the map, mutation neighborhoods (later parts of M7); finer early time bins (a C++ metrics
+change; only if the report shows fast phases poorly separated); `case_of` relations
+between tags (backlog 000007; only if sparse tags blur the report).
+
+### Steps
+
+1. `features.py`: the feature table (two-phase fit, null indicators, ranks per state
+   count); tests on synthetic series (a clean step, a constant, a trend); timing on a
+   corpus scan.
+2. Statistics: runs taking part per tag, AUC, bootstrap over rules, shuffle chance
+   level, profiles and co-occurrence; tests on synthetic tags with known separations.
+3. The report command and its HTML (plain HTML, inline SVG, a little JavaScript for
+   sorting tables; no server needed); CLI test.
+4. Run it on example-rules and read it with the user; README, Progress.
+
+### Decisions (2026-12-19)
+
+- (a) Series reductions: mean, trend, von Neumann ratio and the two-phase fit; raw bins
+  and thirds only in the diagnostic (user: dumb reductions miss time scales; phase
+  boundaries are not known in advance).
+- (b) Untagged runs are not seen and take no part; an aspect without tags on a seen run is
+  unknown, not negative; no "looked, nothing here" tags (user: hand tagging is too slow;
+  revisit if automatic tagging comes).
+- (c) Steps 1–4 of the earlier sketch; the gap report and "similar runs" later.
+- (d) Relations between tags (backlog 000007) deferred.
+
+Open, to settle when starting:
+
+- (e) The command's name: `ca_gold_pan report tags --scan NAME [-o FILE]` proposed.
+- (f) One scan per report (ranks within the scan); several scans later if needed.
+- (g) The features are computed on demand, not stored; a cached Parquet file only if a
+  corpus scan turns out slow. Whether to expose them to SQL (a `features` relation) as
+  well, or only to the report.
 
 ## Progress
 
