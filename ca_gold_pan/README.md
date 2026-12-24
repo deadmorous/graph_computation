@@ -312,7 +312,9 @@ ca_gold_pan report tags --scan example-rules --json > t.json   # the same as dat
 - **Statistics** (`tagstats.py`): the AUC (the chance that a positive ranks above a negative)
   over pairs of the same start only, since tags depend strongly on the start; a feature counts
   only if it covers 60 % of the pairs; a chance level from shuffling the tag within starts
-  (`--shuffles`, `p`); intervals from a bootstrap over rules (`--draws`).
+  (`--shuffles`, `p`); intervals from a bootstrap over rules (`--draws`). The mathematics, with
+  proofs, is in [doc/tag-statistics.tex](doc/tag-statistics.tex); its PDF is built with
+  `-DGRAPH_COMPUTATION_BUILD_DOC=ON` (needs `latexmk`) into `build/<dir>/ca_gold_pan/doc/`.
 - **The report** (`tag_report.py`, one HTML file, links to the run view of `ui`): a summary
   per tag, the best distinct features per tag with strip plots, a check of the series
   reductions against raw time bins and thirds, a feature × tag table, and tag similarity

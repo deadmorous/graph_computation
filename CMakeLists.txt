@@ -23,6 +23,8 @@ if(GRAPH_COMPUTATION_BUILD_PYTHON)
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 endif()
 
+option(GRAPH_COMPUTATION_BUILD_DOC "Build the PDF notes of ca_gold_pan/doc (needs latexmk)" OFF)
+
 add_subdirectory(lib_config)
 
 include(cmake/gc_build_lib_config.cmake)

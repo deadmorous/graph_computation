@@ -1,0 +1,461 @@
+% Statistics behind `ca_gold_pan report tags' and the tag-metric prototype.
+% Build: pdflatex tag-statistics.tex (twice, for the references).
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{proposition}{Proposition}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+\newtheorem{example}{Example}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\ind}[1]{[\,#1\,]}          % Iverson bracket: 1 if true, 0 if false
+\newcommand{\AUC}{\mathrm{AUC}}
+\newcommand{\R}{\mathbb{R}}
+\DeclareMathOperator{\Var}{Var}
+\DeclareMathOperator{\E}{E}
+
+\title{Metrics against tags: the statistics\\[2pt]
+  \large \code{ca\_gold\_pan report tags} and tag-metrics}
+\author{}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+  This note gives the plain mathematics behind two tools: the tag report
+  (\code{ca\_gold\_pan report tags}), which asks which metrics separate the runs that carry a
+  tag from the runs that do not, and the tag-metric prototype, which turns the answer into a
+  score that orders the runs of a corpus scan. It covers features of time series, percentile
+  ranks, the AUC and why it equals the area under the ROC curve and the Mann--Whitney
+  statistic, the chance level from shuffles, the bootstrap over rules, and the tag-metric
+  score. The definitions follow the code: \code{ca\_gold\_pan/python/ca\_gold\_pan/features.py}
+  (features and ranks), \code{tagstats.py} (AUC, shuffles, bootstrap, choice of features) and
+  the prototype \code{tag\_metrics.py} (scores; not in the repository yet). If this text and
+  the code disagree, the code is right.
+\end{abstract}
+
+\tableofcontents
+
+%======================================================================
+\section{Setting and notation}
+
+\begin{itemize}[leftmargin=*]
+  \item A \emph{scan} is a set of runs. A \emph{run} $i$ is one rule started from one initial
+    state (\emph{start}, made by a recipe such as \code{fill-uniform} or \code{pixel-1}) on a
+    field of one size. Runs of the same rule and start at the same size are one
+    \emph{trajectory}; the analysis keeps one run per trajectory.
+  \item A \emph{feature} $f$ gives each run a number $x_f(i) \in \R$, or no number at all
+    (undefined, NaN in the code): a period histogram entry of a run without a cycle, a von
+    Neumann ratio of a constant series. Undefined values never take part in a comparison.
+  \item The \emph{rank group} $g(i)$ of a run is its start, state count and field size.
+    Ranks (Section~\ref{sec:ranks}) are taken within rank groups.
+  \item The \emph{stratum} $s(i)$ of a run is its start alone. Comparisons of tagged runs
+    (Section~\ref{sec:auc}) are made within strata.
+  \item $\ind{A}$ is $1$ if the statement $A$ is true and $0$ otherwise. $|S|$ is the number of
+    elements of a set $S$.
+\end{itemize}
+
+%======================================================================
+\section{Features of a run}\label{sec:features}
+
+Every metric column of the registry (\code{ca\_gold\_pan/columns.yaml}) gives features:
+a scalar column is one feature; a fixed-length column (for example
+\code{period\_hist\_final}) gives one feature per element; a series column gives the seven
+features below. Features that are undefined or constant for all runs of the scan are left
+out.
+
+A series column holds one value per time bin: $y_1, \dots, y_b$ (16 bins in the corpus;
+see \code{metrics.md} next to this file for what a bin is). If any $y_t$ is undefined, all seven
+features of the series are undefined. Let $\bar y = \frac1b \sum_t y_t$ and
+$T = \sum_t (y_t - \bar y)^2$ (the total sum of squares).
+
+\begin{description}[leftmargin=*,style=nextline]
+  \item[\code{X.mean}] $\bar y$.
+  \item[\code{X.trend}] the mean of the last third minus the mean of the first third. With
+    $m = \lceil b/3 \rceil$ bins in a third,
+    \[ \mathrm{trend} = \frac1m \sum_{t=b-m+1}^{b} y_t - \frac1m \sum_{t=1}^{m} y_t . \]
+  \item[\code{X.vn}] the von Neumann ratio
+    \[ \mathrm{vn} = \frac{\sum_{t=1}^{b-1} (y_{t+1} - y_t)^2}{T}, \]
+    undefined for a constant series ($T = 0$). For independent noise it is about $2$; for a
+    smooth series (a slow trend) it is close to $0$. It tells jitter from drift.
+  \item[\code{X.split}, \code{X.before}, \code{X.after}, \code{X.explained}] the two-phase
+    fit: the series approximated by one constant up to bin $k$ and another after it,
+    $1 \le k \le b-1$. For a split $k$ the best constants are the means of the two parts,
+    $a_k = \frac1k \sum_{t \le k} y_t$ and $c_k = \frac1{b-k} \sum_{t > k} y_t$, and the error is
+    \[ E_k = \sum_{t \le k} (y_t - a_k)^2 + \sum_{t > k} (y_t - c_k)^2 . \]
+    Let $k^*$ minimize $E_k$ (the smallest such $k$ on ties). Then
+    \[ \mathrm{split} = k^*/b, \qquad \mathrm{before} = a_{k^*}, \qquad
+       \mathrm{after} = c_{k^*}, \qquad \mathrm{explained} = 1 - E_{k^*}/T . \]
+    \code{explained} lies in $[0, 1]$: $1$ for a clean step (two flat phases), near $0$ when
+    no split helps. For a constant series: split undefined, before $=$ after $= \bar y$,
+    explained $= 0$.
+\end{description}
+
+The two-phase fit locates a phase change (noise, then structure; growth, then a still
+field) without fixing in advance where it happens. All seven are cheap: the $E_k$ for all
+$k$ come from running sums of $y_t$ and $y_t^2$.
+
+%======================================================================
+\section{Percentile ranks}\label{sec:ranks}
+
+Raw values of a feature are not comparable across rank groups: the entropy of a 5-state
+rule has a different range from that of a 2-state rule, and a single pixel start has a
+different population from a uniform fill. So every feature is replaced by its rank within
+the rank group, scaled to $(0, 1)$.
+
+\begin{definition}[percentile rank]
+  Let $G$ be the runs of a rank group where $x_f$ is defined, $n = |G|$. For $i \in G$,
+  \[
+    r_f(i) = \frac{1}{n}\Bigl( \#\{ j \in G : x_f(j) < x_f(i) \}
+      + \tfrac12\, \#\{ j \in G,\ j \ne i : x_f(j) = x_f(i) \} + \tfrac12 \Bigr).
+  \]
+  Where $x_f(i)$ is undefined, $r_f(i)$ is undefined.
+\end{definition}
+
+In words: the share of the group below the run, with ties and the run itself counted half.
+Without ties the ranks are $\frac{1}{2n}, \frac{3}{2n}, \dots, \frac{2n-1}{2n}$: evenly spread
+over $(0, 1)$, symmetric about $\frac12$. In the code (\code{percentile\_ranks}) this is
+$(\rho + \frac12)/n$ with $\rho$ the 0-based position in sorted order, ties given the average
+position.
+
+Properties used below:
+\begin{enumerate}[label=(R\arabic*)]
+  \item $0 < r_f(i) < 1$, and the mean of $r_f$ over a group is exactly $\frac12$ (also with
+    ties: each tied block gets the mean of the positions it occupies).
+  \item Ranks depend only on order: any strictly increasing transformation of $x_f$ (a log, a
+    square) gives the same ranks. A decreasing one maps $r$ to $1 - r$. So ``high'' and
+    ``low'' are the only things a rank says; distances between raw values are lost.
+  \item Ranks are relative to the scan. $r = 0.9$ means ``above 90\,\% of runs of the same
+    start, state count and size \emph{in this scan}''. The same raw value has a different
+    rank in example-rules (rules chosen as interesting) and in a random corpus.
+\end{enumerate}
+
+%======================================================================
+\section{Does a feature separate a tag?}\label{sec:auc}
+
+\subsection{Who takes part}
+
+Tags are grouped in aspects (\code{dynamics}, \code{texture}, \dots). For a tag $\tau$ of
+aspect $A$:
+\begin{itemize}[leftmargin=*]
+  \item \emph{positives} $P$: runs with $\tau$;
+  \item \emph{negatives} $N$: runs with some other tag of $A$, but not $\tau$;
+  \item all other runs take no part: untagged runs were not looked at, and a run with no tag in
+    $A$ was not judged for $A$. An absent tag is unknown, not negative.
+\end{itemize}
+A comparison needs at least 2 positives and 2 negatives. Within stratum $s$ write $P_s$, $N_s$,
+$p_s = |P_s|$, $q_s = |N_s|$.
+
+\subsection{The AUC within strata}
+
+\begin{definition}[AUC]
+  For a feature with values $x$ (raw or ranked; see Remark~\ref{rem:rank-vs-raw}),
+  \[
+    \AUC = \frac{1}{W} \sum_{s} \sum_{i \in P_s} \sum_{j \in N_s}
+      \Bigl( \ind{x_i > x_j} + \tfrac12 \ind{x_i = x_j} \Bigr),
+  \]
+  where the sum runs over pairs (positive, negative) of the same stratum with both values
+  defined, and $W$ is the number of such pairs.
+\end{definition}
+
+So the AUC is the share of (positive, negative) pairs in the right order, a tie counting
+half. Read it as a probability: pick uniformly one of the $W$ pairs; then
+\[
+  \AUC = \Pr(x_{\text{pos}} > x_{\text{neg}}) + \tfrac12 \Pr(x_{\text{pos}} = x_{\text{neg}}).
+\]
+\begin{itemize}[leftmargin=*]
+  \item $\AUC = 1$: every positive above every negative of its start. $\AUC = 0$: every
+    positive below; equally useful, with the feature reversed ($1 - x$ has
+    $\AUC' = 1 - \AUC$). $\AUC = \frac12$: no information. The strength of a feature is
+    therefore $|\AUC - \frac12|$ and its \emph{direction} is the sign of $\AUC - \frac12$.
+  \item Only order counts: by (R2), the AUC does not change under increasing
+    transformations of the feature.
+  \item Pairs from different starts are never compared. Many tags occur almost only on one
+    start (\code{fractal} on pixel starts, \code{fast-drain} on uniform fills); a pooled
+    comparison would find ``pixel start against uniform fill'' instead of the tag.
+\end{itemize}
+
+\begin{proposition}[pooled AUC is a weighted mean]\label{prop:pooled}
+  Let $\AUC_s$ be the AUC computed in stratum $s$ alone and $W_s$ its number of defined
+  pairs ($W_s = p_s q_s$ when the feature is defined for all runs). Then
+  \[ \AUC = \frac{\sum_s W_s \AUC_s}{\sum_s W_s} . \]
+\end{proposition}
+\begin{proof}
+  The numerator of the AUC is a sum over strata of $W_s \AUC_s$, and $W = \sum_s W_s$.
+\end{proof}
+So a start with many positives and many negatives weighs more than one with a single
+positive; a stratum with no positive or no negative contributes nothing.
+
+\begin{remark}[coverage]
+  A feature counts for a tag only if it is defined for at least $60\,\%$ of the tag's
+  pairs ($W \ge 0.6 \sum_s p_s q_s$); otherwise its AUC is set undefined. Without this rule,
+  a feature defined for 2 positives and 3 negatives puts both positives on top with
+  probability $1/\binom{5}{2} = 0.1$ (AUC 1), and both at the bottom just as often (AUC 0), among some 160 features a few always do.
+\end{remark}
+
+\begin{remark}[ranked or raw]\label{rem:rank-vs-raw}
+  The tag report feeds percentile ranks to the AUC. Within one rank group ranks have the
+  same order as raw values, so if strata and rank groups were the same, ranked and raw
+  values would give the same AUC. A stratum (a start) can hold several rank groups
+  (state counts, sizes); there the ranks put the groups on a common scale before pairs
+  across them are compared.
+\end{remark}
+
+\subsection{The AUC is the area under the ROC curve}
+
+Take one stratum (or drop strata altogether) with $p$ positives and $q$ negatives, all
+values defined. Pick a threshold $t$ and call a run ``predicted positive'' if $x > t$. The
+\emph{true positive rate} and \emph{false positive rate} are
+\[
+  \mathrm{TPR}(t) = \frac{\#\{i \in P : x_i > t\}}{p}, \qquad
+  \mathrm{FPR}(t) = \frac{\#\{j \in N : x_j > t\}}{q} .
+\]
+Lowering $t$ from $+\infty$ to $-\infty$ moves the point $(\mathrm{FPR}, \mathrm{TPR})$ from
+$(0,0)$ to $(1,1)$. Let $v_1 > v_2 > \dots > v_m$ be the distinct values that occur, and let
+$a_k$, $b_k$ be the numbers of positives and negatives with value $v_k$. Just below $v_k$
+the point is
+\[
+  (F_k, T_k) = \Bigl( \tfrac1q \textstyle\sum_{l \le k} b_l,\ \tfrac1p \sum_{l \le k} a_l \Bigr),
+  \qquad (F_0, T_0) = (0, 0).
+\]
+The \emph{ROC curve} (receiver operating characteristic) is the broken line through the
+points $(F_k, T_k)$, $k = 0, \dots, m$, the last being $(1,1)$. A tie block moves the point diagonally,
+which is where the half for ties comes from.
+
+\begin{proposition}\label{prop:roc}
+  The area under the ROC curve equals the AUC of the definition.
+\end{proposition}
+\begin{proof}
+  The area under segment $k$ is a trapezoid of width $F_k - F_{k-1} = b_k/q$ and mean height
+  $\frac12 (T_{k-1} + T_k)$. Write $A_{<k} = \sum_{l<k} a_l$ for the number of positives with
+  values above $v_k$; then $T_{k-1} = A_{<k}/p$ and $T_k = (A_{<k} + a_k)/p$, and
+  \[
+    \text{area} = \sum_{k=1}^m \frac{b_k}{q} \cdot \frac{A_{<k} + \frac12 a_k}{p}
+      = \frac{1}{pq} \sum_{k=1}^m b_k \Bigl( A_{<k} + \tfrac12 a_k \Bigr).
+  \]
+  The $b_k$ negatives with value $v_k$ each have exactly $A_{<k}$ positives above them and
+  $a_k$ positives tied with them. So the last sum is
+  $\sum_{j \in N} \bigl( \#\{i \in P : x_i > x_j\} + \frac12 \#\{i \in P : x_i = x_j\} \bigr)$,
+  which is the numerator of the AUC, and $pq = W$.
+\end{proof}
+
+The ROC view explains the name and shows what the number does not depend on: no threshold
+is chosen; the AUC sums up how well \emph{all} thresholds do at once.
+
+\subsection{The AUC is the Mann--Whitney statistic}
+
+Still within one stratum, the Mann--Whitney statistic is
+$U = \sum_{i \in P} \sum_{j \in N} ( \ind{x_i > x_j} + \frac12 \ind{x_i = x_j} )$, so
+$\AUC = U / (pq)$ by definition. Its classical form uses ranks.
+
+\begin{proposition}\label{prop:mw}
+  Rank the $n = p + q$ runs together, $R(i) = \#\{j : x_j < x_i\} + \frac12 \#\{j \ne i : x_j =
+  x_i\} + 1$ (positions $1..n$, ties averaged), and let $R_P = \sum_{i \in P} R(i)$. Then
+  \[
+    U = R_P - \frac{p(p+1)}{2}, \qquad
+    \AUC = \frac{1}{q} \Bigl( \bar R_P - \frac{p+1}{2} \Bigr),
+  \]
+  where $\bar R_P = R_P/p$ is the mean rank of the positives. In percentile ranks of the
+  same $n$ runs, $r = (R - \frac12)/n$, this reads
+  $\AUC = \frac{n}{q}\bigl(\bar r_P - \frac{p}{2n}\bigr)$.
+\end{proposition}
+\begin{proof}
+  Split the count in $R(i)$ for $i \in P$ by whether $j$ is a positive or a negative:
+  \[
+    \begin{split}
+    R(i) = {} & \Bigl(\#\{j \in P : x_j < x_i\} + \tfrac12 \#\{j \in P, j \ne i : x_j = x_i\}\Bigr) \\
+      & + \Bigl(\#\{j \in N : x_j < x_i\} + \tfrac12 \#\{j \in N : x_j = x_i\}\Bigr) + 1 .
+    \end{split}
+  \]
+  Summed over $i \in P$, the second bracket gives $U$. In the first bracket every unordered
+  pair of distinct positives contributes $1$ in total (to the larger one, or $\frac12$ to each
+  if tied), so it sums to $\binom{p}{2}$. Hence $R_P = \binom{p}{2} + U + p = U +
+  \frac{p(p+1)}{2}$. The other two forms follow by dividing.
+\end{proof}
+
+So ``positives have a high mean rank'' and ``high AUC'' are the same statement; the AUC
+just rescales the mean rank so that $0$ and $1$ are the extremes and $\frac12$ is chance.
+
+%======================================================================
+\section{Chance level: shuffles}\label{sec:chance}
+
+\subsection{Why a single AUC means little}
+
+Suppose the tag has nothing to do with feature $f$: within each stratum, which runs are
+positive is unrelated to $x_f$. Without ties, every assignment of the $p_s$ positive
+labels to the $p_s + q_s$ runs of stratum $s$ is then equally likely, and the AUC still
+varies around $\frac12$. For one stratum the classical result is
+\[
+  \E[\AUC] = \tfrac12, \qquad \Var(\AUC) = \frac{n + 1}{12\, p q} \qquad (n = p + q),
+\]
+and, the strata being shuffled independently, by Proposition~\ref{prop:pooled}
+\[
+  \Var(\AUC) = \frac{\sum_s (p_s q_s)^2 \frac{p_s + q_s + 1}{12\,p_s q_s}}{(\sum_s p_s q_s)^2}
+  = \frac{\sum_s p_s q_s (p_s + q_s + 1)}{12\,(\sum_s p_s q_s)^2}.
+\]
+
+\begin{example}
+  One stratum, $p = 5$, $q = 30$: the standard deviation is $\sqrt{36/1800} \approx 0.14$,
+  so an AUC of $0.75$ or more, or $0.25$ or less, arises by pure chance for about 7\,\% of
+  unrelated features ($0.25 / 0.14 \approx 1.8$ standard deviations, two-sided). With $p = 20$, $q = 60$ it is about $0.075$.
+\end{example}
+
+The report looks at some 160 features per tag and keeps the best. The best of $m$
+unrelated features lies about $\sqrt{2 \ln (2m)}$ standard deviations from $\frac12$
+(normal approximation; $\approx 3.4$ for $m = 160$): about $0.98$ for $p=5, q=30$ and about
+$0.75$ for $p=20, q=60$. Features are correlated, which lowers the effective $m$, so these are
+upper estimates; the observed chance levels (0.74--0.96 on example-rules, vibe 000006) are
+of this size. A high best AUC on a small tag is expected even when nothing is there.
+
+\subsection{The shuffle test}
+
+Instead of formulas (which ignore ties, undefined values, the coverage rule and correlated
+features) the report measures the chance level directly.
+
+\begin{enumerate}[leftmargin=*]
+  \item \emph{Statistic.} $D = \max_f |\AUC_f - \frac12|$ over the features that pass the
+    coverage rule: how well the best feature does.
+  \item \emph{Shuffle.} Within each stratum, permute the labels (positive, negative) among
+    the runs at random. Counts per stratum stay the same; any link between labels and
+    features is broken. Compute $D^*$ for the shuffled labels exactly as $D$. Repeat $B$
+    times ($B = 500$): $D^*_1, \dots, D^*_B$.
+  \item \emph{p-value.} $p = \frac1B \#\{ b : D^*_b \ge D \}$, the share of shuffles that do
+    at least as well as the real tags. Small $p$ (below $0.05$): the tag is
+    \emph{separated} by the features beyond chance.
+  \item \emph{Chance level} reported as an AUC: $\frac12 + $ the 95th percentile of the
+    $D^*_b$. A best feature above it is unlikely to be a fluke.
+\end{enumerate}
+
+Because the statistic is the maximum over all features, the test already pays for looking
+at many features: $p$ is the chance that \emph{some} feature does this well, not that one
+given feature does. It does not pay for looking at many \emph{tags}: with 35 tags tested,
+one or two with $p < 0.05$ are expected by chance alone. With $B$ shuffles $p$ is known
+only to about $\pm\sqrt{p(1-p)/B}$, and $p = 0$ means $p < 1/B$ (a careful report writes
+$(1 + \#)/(B + 1)$ instead).
+
+The null hypothesis is ``within each start, the tag is unrelated to every feature''. It
+does not say that runs of the same rule are independent: the shuffle treats runs as
+exchangeable within a start. On example-rules a start holds about one run per rule, so this
+is close to true.
+
+%======================================================================
+\section{How sure is an AUC: bootstrap over rules}\label{sec:bootstrap}
+
+The shuffle asks whether anything is there; the bootstrap asks how precise the AUC of a
+chosen feature is.
+
+\begin{enumerate}[leftmargin=*]
+  \item Let $\mathcal R$ be the rules among the runs taking part, $|\mathcal R| = K$.
+  \item Draw $K$ rules from $\mathcal R$ uniformly \emph{with replacement}; take all runs of
+    each drawn rule (a rule drawn twice comes in twice). Compute the AUC on this sample, with
+    no coverage rule. Skip the draw if it has no positive or no negative.
+  \item Repeat 200 times; the interval is from the 2.5th to the 97.5th percentile of the
+    AUCs.
+\end{enumerate}
+Rules, not runs, are drawn because runs of one rule (other starts, sizes, seeds) resemble
+each other: drawing runs separately would treat them as independent evidence and give
+intervals that are too narrow. The bootstrap pretends that the rules at hand stand for the
+rules one might have tagged; with 5--20 positives the intervals are rough.
+
+%======================================================================
+\section{Choosing distinct features}\label{sec:distinct}
+
+The best features of a tag are often near copies (the mean and the level after a split of
+one series). \code{distinct\_best} goes through the features by decreasing
+$|\AUC - \frac12|$ and takes one unless its values correlate too strongly with a feature
+already taken:
+\[
+  |\mathrm{corr}(r_f, r_{f'})| > 0.9
+\]
+over the runs taking part where both are defined (Pearson correlation of the ranks, which
+is Spearman's correlation within a rank group). It stops after the requested number of
+features.
+
+%======================================================================
+\section{Tag-metrics: a score from a tag's features}\label{sec:score}
+
+A tag-metric orders the runs of a scan (the target, a corpus scan) so that runs likely to
+carry the tag come first. It is learned on a tagged scan (example-rules) and applied to the
+target, which has almost no tags.
+
+\subsection{The recipe}
+
+For tag $\tau$, on the tagged scan:
+\begin{enumerate}[leftmargin=*]
+  \item Compute the AUC of every feature (Section~\ref{sec:auc}), using only features the
+    target scan also has.
+  \item Take the 3 distinct best features $f_1, f_2, f_3$ (Section~\ref{sec:distinct}) with
+    directions $\sigma_k = +1$ if $\AUC_{f_k} > \frac12$, else $-1$.
+  \item Note the \emph{start families} where $\tau$ had at least 2 positives: \emph{dense}
+    (\code{fill-uniform}, \code{fill-sparse} and their variants) and \emph{localized}
+    (\code{pixel-*}, \code{patch-5}). \code{disk-16} is left out.
+\end{enumerate}
+
+\subsection{The score}
+
+For a run $i$ of the target scan, with percentile ranks $r_f(i)$ computed \emph{in the
+target scan} (rank groups as in Section~\ref{sec:ranks}), let
+\[
+  u_k(i) = \begin{cases} r_{f_k}(i) & \sigma_k = +1, \\ 1 - r_{f_k}(i) & \sigma_k = -1, \end{cases}
+  \qquad
+  S_\tau(i) = \frac{1}{|K_i|} \sum_{k \in K_i} u_k(i),
+\]
+where $K_i$ are the terms defined for run $i$. The score is defined only if $|K_i| \ge 2$
+and the run's start is in one of the recipe's families. ``Best of wanted'' is the maximum of
+$S_\tau(i)$ over the 16 wanted tags; ``interesting'' is the recipe of the verdict tag
+\code{interesting}, learned against the other verdicts.
+
+What the score means:
+\begin{itemize}[leftmargin=*]
+  \item $u_k(i)$ is the share of comparable runs of the target scan that run $i$ beats in
+    the direction typical of the tag. $S_\tau(i) = 1$ means ``at the top of every term'';
+    $S_\tau(i) = \frac12$ is typical.
+  \item Over a rank group each $u_k$ has mean $\frac12$ (R1), so $S_\tau$ does too. If the
+    three terms were independent, each close to uniform on $(0,1)$ (variance $\frac1{12}$),
+    $S_\tau$ would have standard deviation $\sqrt{3 \cdot \frac{1}{12}}/3 = \frac16$;
+    correlated terms widen it. The score is not a probability.
+  \item The terms have equal weights; nothing is fitted beyond the choice of features and
+    signs.
+\end{itemize}
+
+The report gives, per run, the score's percentile among the scored runs of the target,
+$\#\{j : S(j) < S(i)\} / \#\{\text{scored}\}$, and its place in the order,
+$1 + \#\{j : S(j) > S(i)\}$ (``0.99 \#1079''). Per score it lists the 30 highest runs of
+distinct rules.
+
+\subsection{What can go wrong}
+
+\begin{enumerate}[leftmargin=*]
+  \item \emph{Selection on the same data.} The 3 features are the best of some 160 on the
+    tagged scan, so their AUCs there are biased upward (Section~\ref{sec:chance}); on new
+    runs they do worse. The shuffle chance level tells how much of the AUC could be this
+    bias alone.
+  \item \emph{Different populations.} The recipe learns ``positives against the other tags
+    of the aspect'' among rules chosen as interesting. Ranks in the target are relative to
+    a random corpus (R3), where most runs do something the tagged scan never shows (dying
+    early, draining to a blank). A direction that separated two living behaviours (low
+    entropy for gliders, a clean phase change for \code{interesting}) can be satisfied even
+    better by a dying run. The AUC on the tagged scan says nothing about such runs, because
+    there were none to compare.
+  \item \emph{Maximum of many scores.} ``Best of wanted'' is a maximum of 16 scores; a run
+    that is extreme in some way scores high on some tag.
+\end{enumerate}
+
+\subsection{Measuring a tag-metric on the target}
+
+A review of the top $k$ runs of a score, each judged ``has $\tau$'' or ``has not'', gives
+the \emph{precision at $k$}: the share of hits $h/k$. With $k = 30$ it is known only to about
+$\pm \sqrt{(h/k)(1-h/k)/k}$, about $\pm 0.09$ at $h = 15$. Reviewed runs, hits and misses
+alike, are tagged runs of the target scan: they can be compared within the target by the
+methods above, so recipes can be refit on the population actually searched.
+
+\end{document}
