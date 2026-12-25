@@ -24,7 +24,11 @@ build/release/ca_gold_pan/python/ca_gold_pan --help
 ```
 
 The launcher `build/<dir>/ca_gold_pan/python/ca_gold_pan` runs the package with the module of
-that build and the venv's interpreter; the venv needn't be activated. To add a Python
+that build and the venv's interpreter; the venv needn't be activated. To call it as
+`ca_gold_pan`, source `python/env.sh` (bash): it picks the build whose module was built last,
+or the build directory or launcher given (`source ca_gold_pan/python/env.sh build/release`),
+says which, and exports `CA_GOLD_PAN_CMD` (the launcher's path, for programs and scripts) and
+the shell function `ca_gold_pan` (also seen by bash scripts started from that shell). To add a Python
 dependency, add a pinned line to `python/requirements.txt` and rerun `setup_venv.sh`. The
 pytest suite (`python/tests`) runs under `ctest`.
 

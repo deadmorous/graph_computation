@@ -39,6 +39,7 @@ cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release \
       -DGRAPH_COMPUTATION_BUILD_PYTHON=ON -DPython_EXECUTABLE=$PWD/.venv/bin/python
 cmake --build build/release -j$(nproc)
 ./build/release/ca_gold_pan/python/ca_gold_pan --help
+source ca_gold_pan/python/env.sh   # optional: `ca_gold_pan` and $CA_GOLD_PAN_CMD for the newest build
 ```
 
 Key CMake options:
