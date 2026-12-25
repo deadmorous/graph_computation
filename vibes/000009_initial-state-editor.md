@@ -1,7 +1,7 @@
 # An editor for initial states in the web UI
 
 Created 2026-12-25. Design proposal; milestone 1 detailed, the others are milestones only
-(each is detailed just before it is implemented). Milestones 1 and 2 implemented 2026-12-25 (see the end). The atlas of moving objects (vibe 000011) builds on it.
+(each is detailed just before it is implemented). Milestones 1–3 implemented 2026-12-25 (see the end). The atlas of moving objects (vibe 000011) builds on it.
 
 ## Wanted (user, 2026-12-25)
 
@@ -235,3 +235,55 @@ As planned. Details:
   not below the rule's states refused, "Run ▶" opens the run view of the scratch recipe in a
   new tab ("unsaved recipe"), a saved mark moves the recipe into the store, "Save recipe"
   with a name.
+
+## Milestone 3 in detail (2026-12-25)
+
+**Transport between pages and tabs: IndexedDB** (`static/clipboard.js`). Frames may be large
+(up to 8192² cells), far beyond `localStorage`'s few megabytes; IndexedDB stores the cells as
+they are (`Uint8Array`) and is shared by all tabs of the origin. A `BroadcastChannel` tells
+open editors that the clipboard changed (their status line shows it).
+
+- **Clipboard**: a block `{width, height, n, data}` plus where it came from (run or
+  trajectory, step). Written by copy in the editor and in the run view; paste in the editor
+  reads it, so a block copied in one tab pastes in another.
+- **Editor import**: "edit frame" in the run view writes the frame (or the selection) with
+  the run's rule and opens the editor in a new tab; the editor takes it at start as a new
+  field (one undo step back to the field it had), with the viewer's colours, and puts the
+  run's rule into its run panel.
+- **The editor's own field** moves from `localStorage` (fields up to 2^20 cells) to
+  IndexedDB, so fields of any size survive a reload; the old `localStorage` entry is read
+  once and removed.
+
+**Run view.**
+
+| Input | Action |
+|-------|--------|
+| Shift + drag | select a rectangle of cells (left drag still pans) |
+| Esc | drop the selection |
+| Ctrl+C, button "Copy" | copy the selection of the current frame (the whole frame without a selection) |
+| button "Edit frame ↗" | the selection (or the whole frame) at the current step into the editor, in a new tab |
+
+The selection is drawn as an outline over the field, follows zoom and scrolling, and stays
+in place as the run steps (cells, not content), so the same area can be copied at another
+step. The status line shows it. Keys in text fields (the comment box) are left alone.
+
+**Tests**: the clipboard functions in the editor self-test (a block written and read back,
+an import taken once); headless Chrome by hand: select in a run view, copy, paste in an
+editor in another tab; "edit frame" of a selection.
+
+### Milestone 3 as implemented (2026-12-25)
+
+As planned. Details:
+
+- The run view's buttons "Copy" and "Edit frame ↗" sit after "Check against C++"; without
+  a selection they take the whole frame. A block remembers its source (`run step N`), which
+  the editor shows when it takes an import.
+- Ctrl+C in the run view is left to the browser when page text is selected or a text field
+  has the focus.
+- When the browser blocks the new tab (no user gesture), "Edit frame ↗" opens the editor in
+  the same tab.
+- Tests: three clipboard checks in the editor self-test (round trip, a 4096×4096 frame, an
+  import taken once; 55 checks in all). Checked in headless Chrome with three tabs: a
+  selection copied in a run view shows in an open editor's status at once, pasted there it
+  equals the run's cells; "Edit frame ↗" opens a new editor tab with the selection (2 states)
+  and the run's rule, the run view stays; undo there returns to the previous field.

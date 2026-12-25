@@ -367,7 +367,11 @@ ca_gold_pan ui --port 8800 --no-browser
   suggesting the aspect's own tags, and ↺ revert; a tag of another aspect, entered (Enter or
   comma) in the wrong row, flies to its own row; a comment box; changed aspects are tinted, Save
   writes them; a "seen" button; links to related observations, opening that size at that
-  step, `#/view?key=...&step=N`), "Open in gc_visual", "Check against C++"; *Playground*: any
+  step, `#/view?key=...&step=N`), "Open in gc_visual", "Check against C++", a selection of cells
+  (Shift + drag; Esc drops it) with "Copy" (Ctrl+C: the selection of the current frame, or the
+  whole frame, into the clipboard the editor pastes from, in any tab) and "Edit frame ↗" (the
+  selection or the frame as a new field in the editor, in a new tab, with the run's rule);
+  *Playground*: any
   rule code from any stored recipe; *Editor* (`#/edit`, vibe 000009): an initial state of N
   states on a torus, painted with a square or round pencil (1–500 cells; left button the
   primary state, right button the secondary, chosen on the palette), zoomed with the wheel
@@ -376,7 +380,8 @@ ca_gold_pan ui --port 8800 --no-browser
   click places, wrapping across the edges), undo; new, resize (centred, as the `fit_image`
   node) and the number of states; paletted PNG files loaded (palette index = state, the
   image's colours kept) and saved (the smallest bit depth for the states). The field of the
-  last visit is kept in the browser (fields up to 2^20 cells). The run panel: a rule code,
+  last visit, and the clipboard, are kept in the browser's IndexedDB (any size), shared by
+  its tabs. The run panel: a rule code,
   the run's size (default: the field's) and a padding state (default 0) for a field larger
   than the image (the image is centred, cropped if larger); "Run ▶" opens the run in a new
   tab with a trial recipe (scratch store; the run view says "unsaved recipe"), "Save recipe"
@@ -399,4 +404,4 @@ ca_gold_pan ui --port 8800 --no-browser
   headless Chrome (software WebGL) when Chrome or Chromium is installed, and the editor's
   field functions (`static/field_edit.js`, page `static/editor_selftest.html`): PNG decoding
   against `image_loader`, PNG files it writes read by `image_loader`, resizing against
-  `fit_image`, brushes and wrapping.
+  `fit_image`, brushes and wrapping, the clipboard (`static/clipboard.js`).

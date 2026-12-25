@@ -78,7 +78,11 @@ canvas.spark { display: block; }
 .viewport { position: relative; overflow: auto; background: #000; flex: 1; min-height: 240px;
             border: 1px solid var(--line); cursor: grab; }
 .viewport.dragging { cursor: grabbing; }
+.viewport.selecting { cursor: crosshair; }
 .viewport canvas { image-rendering: pixelated; display: block; margin: auto; }
+.run-selection { position: absolute; pointer-events: none; outline: 1px dashed #ffcb6b;
+                 box-shadow: 0 0 0 1px #000a; }
+.run-selection[hidden] { display: none; }
 .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
 .controls input[type=number] { width: 6em; }
 .controls button.play { width: 3em; }

@@ -7,6 +7,12 @@ import { Viewer, base64 } from "/static/viewer.js";
 import { api, apiBytes, el, formatValue, keyHint, setPageKeys, sqlString, toast } from "/static/util.js";
 import uPlot from "/static/vendor/uplot/uPlot.esm.js";
 import { runsHash, rowTarget } from "/static/table.js";
+import { sendToEditor, setClipboard } from "/static/clipboard.js";
+
+function inTextField(target) {
+  return target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement ||
+    (target instanceof HTMLInputElement && !["range", "checkbox", "button"].includes(target.type));
+}
 
 // Columns shown in the info panel rather than among the metrics (aspect columns too).
 const SPEC_COLUMNS = new Set(["scan", "run_index", "rule", "rule_canonical", "rule_flipped",
@@ -48,7 +54,10 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
 
   // ---- viewer
   const canvas = el("canvas");
-  const viewport = el("div", { class: "viewport" }, canvas);
+  // a selection of cells (Shift + drag) to copy or edit (vibes/000009, milestone 3)
+  const selBox = el("div", { class: "run-selection", hidden: true });
+  const viewport = el("div", { class: "viewport" }, canvas, selBox);
+  let selection = null, selDrag = null;
   const viewer = new Viewer(canvas);
   viewer.load(meta, field);
   let playing = false, zoom = 1, raf = null, frames = [], lastChartUpdate = 0, nextTick = 0;
@@ -80,7 +89,9 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
     const z = zoom >= 1 ? `${zoom}×` : `${Math.round(zoom * 100)}%`;
     stats.replaceChildren(`step ${viewer.steps}`,
       rates ? `   ${rates.sps.toFixed(0)} steps/s   ${rates.fps.toFixed(0)} updates/s` : "",
-      `   zoom ${z}   ${meta.width}×${meta.height}   `, hover);
+      `   zoom ${z}   ${meta.width}×${meta.height}   `,
+      selection ? `selection ${selection.w}×${selection.h} at ${selection.x}, ${selection.y}   ` : "",
+      hover);
   }
 
   function frame(now) {
@@ -146,8 +157,74 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
       viewport.scrollLeft = cx * canvas.offsetWidth - viewport.clientWidth / 2;
       viewport.scrollTop = cy * canvas.offsetHeight - viewport.clientHeight / 2;
     }
+    placeSelection();
     updateStats();
   }
+
+  // ---- selection, copy, edit frame
+  function cellAt(e) {
+    const r = canvas.getBoundingClientRect();
+    const clamp = (v, m) => Math.min(Math.max(v, 0), m - 1);
+    return { x: clamp(Math.floor((e.clientX - r.left) / zoom), meta.width),
+             y: clamp(Math.floor((e.clientY - r.top) / zoom), meta.height) };
+  }
+  function placeSelection() {
+    selBox.hidden = !selection;
+    if (!selection) return;
+    Object.assign(selBox.style, {
+      left: canvas.offsetLeft + selection.x * zoom + "px", top: canvas.offsetTop + selection.y * zoom + "px",
+      width: selection.w * zoom + "px", height: selection.h * zoom + "px" });
+  }
+  function setSelection(ax, ay, bx, by) {
+    const x = Math.min(ax, bx), y = Math.min(ay, by);
+    selection = { x, y, w: Math.abs(bx - ax) + 1, h: Math.abs(by - ay) + 1 };
+    placeSelection();
+    updateStats();
+  }
+  // The current frame, or its selection, as a block of cells.
+  function frameBlock() {
+    const all = viewer.readField(), W = meta.width, n = meta.state_count;
+    const source = `${runId ?? "trajectory"} step ${viewer.steps}`;
+    if (!selection) return { width: W, height: meta.height, n, data: all, source };
+    const { x, y, w, h } = selection, data = new Uint8Array(w * h);
+    for (let j = 0; j < h; ++j) data.set(all.subarray((y + j) * W + x, (y + j) * W + x + w), j * w);
+    return { width: w, height: h, n, data, source };
+  }
+  async function copyFrame() {
+    try {
+      const b = frameBlock();
+      await setClipboard(b);
+      toast(`Copied ${b.width}×${b.height} at step ${viewer.steps}: paste it in the editor`);
+    } catch (e) { toast("Not copied: " + e.message, true); }
+  }
+  async function editFrame() {
+    try {
+      const b = frameBlock();
+      await sendToEditor({ ...b, rule: meta.rule });
+      if (!window.open("#/edit", "_blank")) location.hash = "#/edit";
+    } catch (e) { toast(e.message, true); }
+  }
+  // a crosshair while Shift is held over the field (Shift + drag selects); CSS can't see keys
+  let overField = false;
+  const showSelecting = on => viewport.classList.toggle("selecting", on || !!selDrag);
+  viewport.addEventListener("mouseenter", e => { overField = true; showSelecting(e.shiftKey); });
+  viewport.addEventListener("mouseleave", () => { overField = false; showSelecting(false); });
+  function onShiftKey(e) { if (e.key === "Shift" && overField) showSelecting(e.type === "keydown"); }
+  document.addEventListener("keyup", onShiftKey);
+  function onSelectionKey(e) {
+    onShiftKey(e);
+    if (inTextField(e.target)) return;
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "c") {
+      if (window.getSelection()?.toString()) return;      // page text: the browser copies it
+      e.preventDefault();
+      copyFrame();
+    } else if (e.key === "Escape" && selection) {
+      selection = null;
+      placeSelection();
+      updateStats();
+    }
+  }
+  document.addEventListener("keydown", onSelectionKey);
   function fit() {
     const z = Math.min(viewport.clientWidth / meta.width, viewport.clientHeight / meta.height);
     applyZoom(z >= 1 ? Math.floor(z) : Math.max(1 / 16, z), false);
@@ -158,12 +235,21 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
   // Pan by dragging; the state under the cursor.
   let drag = null;
   viewport.addEventListener("mousedown", e => {
+    if (e.shiftKey && e.button === 0) {
+      e.preventDefault();
+      const c = cellAt(e);
+      selDrag = { ax: c.x, ay: c.y };
+      setSelection(c.x, c.y, c.x, c.y);
+      return;
+    }
     drag = { x: e.clientX, y: e.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
     viewport.classList.add("dragging");
   });
   window.addEventListener("mouseup", onMouseUp);
-  function onMouseUp() { drag = null; viewport.classList.remove("dragging"); }
+  function onMouseUp() { drag = null; selDrag = null; viewport.classList.remove("dragging"); }
   viewport.addEventListener("mousemove", e => {
+    showSelecting(e.shiftKey && !drag);
+    if (selDrag) { const c = cellAt(e); setSelection(selDrag.ax, selDrag.ay, c.x, c.y); }
     if (drag) {
       viewport.scrollLeft = drag.left - (e.clientX - drag.x);
       viewport.scrollTop = drag.top - (e.clientY - drag.y);
@@ -539,7 +625,12 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
              el("button", { onclick: showAtSize, title: "The same rule, recipe and seed at another size (another trajectory)" }, "Show at size"),
              el("span", { class: "sep" }),
              el("button", { onclick: openGcVisual, title: "Open in gc_visual" + keyHint({ key: "o" }) }, "Open in gc_visual"),
-             el("button", { onclick: cppCheck, title: "Compare the current field with C++ (ca::step)" + keyHint({ key: "c" }) }, "Check against C++")),
+             el("button", { onclick: cppCheck, title: "Compare the current field with C++ (ca::step)" + keyHint({ key: "c" }) }, "Check against C++"),
+             el("span", { class: "sep" }),
+             el("button", { onclick: copyFrame, title: "Copy the selection (Shift + drag) of the current frame, " +
+                            "or the whole frame, for the editor (Ctrl+C)" }, "Copy"),
+             el("button", { onclick: editFrame, title: "Open the selection, or the whole frame, at the current " +
+                            "step in the editor (a new tab), with this rule" }, "Edit frame ↗")),
           viewport),
        el("div", {},
           el("div", { class: "panel" },
@@ -586,6 +677,9 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
       { key: "f", label: "fit the field into the view", fn: fit },
       { key: "o", label: "open in gc_visual", fn: openGcVisual },
       { key: "c", label: "check the field against C++", fn: cppCheck },
+      { display: "Shift+drag", label: "select cells (to copy or edit)", docOnly: true },
+      { display: "Ctrl+C", label: "copy the selection of the current frame (or the frame) for the editor", docOnly: true },
+      { display: "Esc", label: "drop the selection", docOnly: true },
     ] },
     { title: "Result", keys: [
       { key: "j", label: "next run of the result (saves unsaved marks)", fn: () => go(1) },
@@ -602,6 +696,8 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
     if (raf !== null) cancelAnimationFrame(raf);
     window.removeEventListener("mouseup", onMouseUp);
     window.removeEventListener("resize", placeColumn);
+    document.removeEventListener("keydown", onSelectionKey);
+    document.removeEventListener("keyup", onShiftKey);
     for (const c of charts) c.destroy();
     // leaving by a link or the address bar: the router waits for the save
     if (!leaving && isDirty()) return saveMarks(true);

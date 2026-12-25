@@ -12,6 +12,7 @@
 // resizing against fit_image, PNG round trips, brushes, strokes, wrapping, shifts; posts a
 // report (server started with selftest; tests/test_ui.py).
 import * as F from "/static/field_edit.js";
+import * as C from "/static/clipboard.js";
 
 const log = text => { document.getElementById("log").textContent += text + "\n"; };
 const report = { checks: [] };
@@ -115,6 +116,20 @@ try {
   check("shift by the size is identity", equal(F.shifted(g, 3, -4).data, g.data));
   check("rect from corners", JSON.stringify(F.rectFromCorners(g, 2, 5, -1, 1)) ===
         JSON.stringify({ x: 0, y: 1, w: 3, h: 1 }));
+
+  // ---- clipboard and editor import (IndexedDB, shared by tabs)
+  const block = { width: 3, height: 2, n: 4, data: Uint8Array.from([0, 1, 2, 3, 2, 1]), source: "test" };
+  await C.setClipboard(block);
+  const back = await C.getClipboard();
+  check("clipboard round trip", back.width === 3 && back.height === 2 && back.n === 4 &&
+        back.data instanceof Uint8Array && equal(back.data, block.data) && back.source === "test");
+  const frame = { width: 4096, height: 4096, n: 5, data: new Uint8Array(4096 * 4096).fill(3) };
+  await C.setClipboard(frame);
+  check("clipboard holds a 4096x4096 frame", (await C.getClipboard()).data.length === 4096 * 4096);
+  await C.sendToEditor({ ...block, rule: "4n:x" });
+  const taken = await C.takeEditorImport();
+  check("editor import taken once", taken?.rule === "4n:x" && equal(taken.data, block.data) &&
+        (await C.takeEditorImport()) === null);
 } catch (e) {
   report.error = String(e.stack || e);
   log("ERROR " + report.error);

@@ -5,14 +5,16 @@
 import { api, el, setPageKeys, toast } from "/static/util.js";
 import { paletteRgba } from "/static/viewer.js";
 import * as F from "/static/field_edit.js";
+import { getClipboard, idbGet, idbSet, onClipboardChange, setClipboard, takeEditorImport }
+  from "/static/clipboard.js";
 
-const PNG_KEY = "editor.png";              // the field as a base64 PNG (small fields only)
+const PNG_KEY = "editor.png";              // until milestone 3: the field as a base64 PNG
+const FIELD_KEY = "editor.field";          // IndexedDB: {width, height, n, data, rgb}
 const SETTINGS_KEY = "editor.settings";
-const PERSIST_MAX_CELLS = 1 << 20;
 const UNDO_STEPS = 100, UNDO_BYTES = 256 << 20;
 const ZOOM_MAX = 64, ZOOM_STEP = 1.25;
 
-// The clipboard outlives the page (milestone 3 shares it between pages and tabs).
+// The last known clipboard (clipboard.js keeps it, shared by pages and tabs).
 let clipboard = null;
 
 function defaultRgb(n) {
@@ -290,12 +292,10 @@ export async function renderEditor(root) {
 
   async function persist() {
     persistTimer = null;
-    if (field.width * field.height > PERSIST_MAX_CELLS) { localStorage.removeItem(PNG_KEY); return; }
     try {
-      localStorage.setItem(PNG_KEY, toBase64(await F.encodePng(field, rgb)));
-    } catch (e) {
-      localStorage.removeItem(PNG_KEY);
-    }
+      await idbSet(FIELD_KEY, { width: field.width, height: field.height, n: field.n,
+                                data: field.data, rgb });
+    } catch (e) { console.error("The editor's field was not kept:", e); }
   }
 
   function saveSettings() {
@@ -380,7 +380,9 @@ export async function renderEditor(root) {
 
   function copySelection(cut = false) {
     if (!selection) { toast("Select an area first (S, then drag)", true); return; }
-    clipboard = F.copyRect(field, selection.x, selection.y, selection.w, selection.h);
+    clipboard = { ...F.copyRect(field, selection.x, selection.y, selection.w, selection.h),
+                  source: "editor" };
+    setClipboard(clipboard).catch(e => toast("The clipboard is not shared: " + e.message, true));
     if (cut) {
       pushUndo();
       F.fillRect(field, selection.x, selection.y, selection.w, selection.h, secondary);
@@ -391,7 +393,8 @@ export async function renderEditor(root) {
     renderStatus();
   }
 
-  function startPaste() {
+  async function startPaste() {
+    clipboard = (await getClipboard().catch(() => null)) ?? clipboard;
     if (!clipboard) { toast("The clipboard is empty", true); return; }
     let m = 0;
     for (const v of clipboard.data) if (v > m) m = v;
@@ -680,7 +683,7 @@ export async function renderEditor(root) {
        el("label", {}, "Tool "), toolSel, sep(),
        el("label", {}, "Pencil "), shapeSel, sizeRange, sizeNum, sep(),
        undoBtn, redoBtn, sep(),
-       el("button", { onclick: () => fitView(), title: "F" }, "Fit")),
+       el("button", { onclick: () => fitView(), title: "Zoom to fit the field into the window (F)" }, "Fit")),
     el("div", { class: "controls" },
        el("label", {}, "Width"), wIn, el("label", {}, "Height"), hIn,
        el("label", {}, "States"), nIn,
@@ -720,16 +723,40 @@ export async function renderEditor(root) {
   observer.observe(viewport);
   window.addEventListener("resize", layout);
 
-  // ---- start: the field of the last visit, else a new one
-  const saved = localStorage.getItem(PNG_KEY);
+  // ---- start: the field of the last visit, else a new one; then a frame sent by a run view
+  try {
+    const kept = await idbGet(FIELD_KEY);
+    if (kept) {
+      field = { width: kept.width, height: kept.height, n: kept.n, data: kept.data };
+      rgb = kept.rgb;
+    }
+  } catch (e) { console.error(e); }
+  const saved = localStorage.getItem(PNG_KEY);          // kept before milestone 3
   if (saved) {
-    try {
-      const img = await F.decodePng(fromBase64(saved));
-      field = F.fieldFromImage(img);
-      rgb = img.rgb.slice(0, field.n * 3);
-    } catch (e) { console.error(e); field = null; }
+    if (!field) {
+      try {
+        const img = await F.decodePng(fromBase64(saved));
+        field = F.fieldFromImage(img);
+        rgb = img.rgb.slice(0, field.n * 3);
+      } catch (e) { console.error(e); field = null; }
+    }
+    localStorage.removeItem(PNG_KEY);
   }
   if (!field) { field = F.makeField(64, 64, 5, 0); rgb = defaultRgb(5); }
+  const imported = await takeEditorImport().catch(() => null);
+  if (imported) {
+    undoStack.push(field);                // undo returns to the field the editor had
+    field = { width: imported.width, height: imported.height, n: imported.n, data: imported.data };
+    rgb = defaultRgb(imported.n);
+    selection = null;
+    if (imported.rule) { ruleIn.value = imported.rule; localStorage.setItem("playRule", imported.rule); }
+    toast(`From ${imported.source || "a run"}: ${field.width}×${field.height}, ${field.n} states`);
+  }
+  clipboard = await getClipboard().catch(() => null);
+  const stopClipboard = onClipboardChange(async () => {
+    clipboard = await getClipboard().catch(() => clipboard);
+    renderStatus();
+  });
   requestAnimationFrame(() => { layout(); fieldReplaced({ fit: true }); });
   fieldCanvas.width = 0;      // forces fieldReplaced to size the canvas
   rgb ??= defaultRgb(field.n);
@@ -740,6 +767,7 @@ export async function renderEditor(root) {
     document.removeEventListener("keyup", onKeyUp);
     window.removeEventListener("resize", layout);
     observer.disconnect();
+    stopClipboard();
     if (frame) cancelAnimationFrame(frame);
     if (persistTimer) { clearTimeout(persistTimer); await persist(); }
   };
