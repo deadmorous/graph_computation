@@ -255,6 +255,7 @@ ca_gold_pan sql "SELECT * FROM runs_marked WHERE scan = $scan" --scan example-ru
     --filter 'state_count = 3' --filter 'vn(activity) > 2' --filter 'moving_structures ~ glider'
 ca_gold_pan presets                               # built-in and own query presets
 ca_gold_pan sql --preset unmarked --scan example-rules
+ca_gold_pan sql --preset tagged --scan example-rules --scan corpus-1   # a set of scans
 ca_gold_pan sql                                   # interactive prompt (.help)
 ca_gold_pan catalog                               # the views' SQL (for duckdb -init FILE)
 ca_gold_pan catalog --db catalog.duckdb           # a database file with the views
@@ -297,9 +298,11 @@ ca_gold_pan catalog --db catalog.duckdb           # a database file with the vie
   end; the element's type decides the operators). The query is wrapped as `SELECT * FROM (<query>) WHERE ...`, columns are
   checked and values passed as parameters.
 - **Presets:** built-in, and your own files `$CA_GOLD_PAN_DATA/queries/<name>.yaml`
-  (`title`, `sql` where `$scan` stands for a scan's name, optional `filters`, `sort`
-  (`[{field, dir}]`), `hidden` (columns)); share them by sharing the files. The web UI
-  saves them ("Save as preset...").
+  (`title`, `sql`, optional `filters`, `sort` (`[{field, dir}]`), `hidden` (columns));
+  share them by sharing the files. The web UI saves them ("Save as preset..."). In the SQL
+  `$scans` stands for the current scan set as an SQL list (`scan IN $scans`; built-in
+  presets use it), `$scan` for one scan's name (a set of exactly one): the scans chosen last
+  in the web UI, the `--scan` options (repeatable) of `ca_gold_pan sql`.
 - `--db` writes a generated file: regenerate it after changing aspects or updating the code.
 - **Python API** (for scripts and a future GUI): `ca_gold_pan.catalog` (`Catalog().connect()`,
   `query(con, sql, params, order_by, offset, limit) -> Page`) and `ca_gold_pan.labels`
@@ -344,7 +347,10 @@ ca_gold_pan ui                    # starts the explorer and opens it in the brow
 ca_gold_pan ui --port 8800 --no-browser
 ```
 
-- **Pages:** *Scans* (click one to query its runs); *Runs*: any SQL over the catalog's views
+- **Pages:** *Scans* (click one to query its runs, or tick several and "Query ticked": the
+  chosen scans are the current scan set, `$scans` of presets; named scan sets, in
+  `$CA_GOLD_PAN_DATA/scan_sets.yaml`, tick their scans, "Save set..." names the ticked
+  ones); *Runs*: any SQL over the catalog's views
   (presets: a stratified review of unmarked runs (a few per stratum of state count,
   count_self, recipe, NoChange share and activity band, strata interleaved), unmarked runs
   in a stable random order, tagged, commented, with related observations, marked trajectories

@@ -61,6 +61,40 @@ export function formatValue(v) {
 
 export function sqlString(s) { return "'" + String(s).replaceAll("'", "''") + "'"; }
 
+// ---- the current scan set (vibes/000010): the scans the runs page and presets work on
+export function sqlList(names) { return "(" + names.map(sqlString).join(", ") + ")"; }
+export function scanSet() {
+  try {
+    const v = JSON.parse(localStorage.getItem("scanSet") ?? "null");
+    if (Array.isArray(v)) return v;
+  } catch { /* fall through */ }
+  const last = localStorage.getItem("lastScan");          // before scan sets: one scan
+  return last ? [last] : [];
+}
+export function setScanSet(names) {
+  localStorage.setItem("scanSet", JSON.stringify([...new Set(names)]));
+  localStorage.removeItem("lastScan");
+}
+// The query of the runs of the scans.
+export function scanSetQuery(names) {
+  if (!names.length) return "SELECT * FROM runs_marked";
+  return names.length === 1 ? `SELECT * FROM runs_marked WHERE scan = ${sqlString(names[0])}`
+                            : `SELECT * FROM runs_marked WHERE scan IN ${sqlList(names)}`;
+}
+// $scans and $scan of a preset's SQL replaced by the scan set (as presets.substitute_scans).
+export function substituteScans(sql, names) {
+  if (/\$scans\b/.test(sql)) {
+    if (!names.length) throw new Error("Choose scans first (on the Scans page): the preset uses $scans");
+    sql = sql.replace(/\$scans\b/g, sqlList(names));
+  }
+  if (/\$scan\b/.test(sql)) {
+    if (names.length !== 1)
+      throw new Error(`The preset uses $scan: it needs exactly one scan, not ${names.length}`);
+    sql = sql.replace(/\$scan\b/g, sqlString(names[0]));
+  }
+  return sql;
+}
+
 // ---- keyboard: pages register groups of keys; the help overlay lists them.
 // A key: {key: "j" | " " | ..., or code: "Digit1" with shift: bool; label, fn, display;
 // docOnly: listed in the help, handled elsewhere (e.g. Ctrl+Enter in the SQL box);

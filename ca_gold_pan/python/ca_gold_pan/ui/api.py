@@ -24,7 +24,7 @@ from ca_gold_pan import run as run_mod
 from ca_gold_pan.catalog import Catalog, json_value, query
 from ca_gold_pan.filters import BOOL_OPS, NULL_OPS, NUMERIC_OPS, REDUCTIONS, TEXT_OPS
 from ca_gold_pan.labels import Labels, default_author, parse_target
-from ca_gold_pan.presets import BUILTIN, Preset, Presets
+from ca_gold_pan.presets import BUILTIN, Preset, Presets, ScanSets
 from ca_gold_pan.scan import ScanDir
 from ca_gold_pan.spec import Trajectory
 from ca_gold_pan.store import REPO_ROOT, RecipeStore
@@ -163,6 +163,31 @@ def session(request: Request) -> dict:
 def scans(request: Request) -> list[dict]:
     with _connect(request) as con:
         return _rows(con, "SELECT * FROM scans ORDER BY name")
+
+
+class ScanSetRequest(BaseModel):
+    name: str
+    scans: list[str] | None = None      # None: delete the set
+
+
+@router.get("/scan_sets")
+def scan_sets(request: Request) -> list[dict]:
+    """Named sets of scans, each with the scans it names that don't exist (`missing`)."""
+    d = data(request)
+    existing = {p.name for p in (d.root / "scans").iterdir() if p.is_dir()} \
+        if (d.root / "scans").is_dir() else set()
+    return [{"name": name, "scans": scans, "missing": [s for s in scans if s not in existing]}
+            for name, scans in sorted(ScanSets(d.root).all().items())]
+
+
+@router.post("/scan_sets")
+def save_scan_set(body: ScanSetRequest, request: Request) -> list[dict]:
+    sets = ScanSets(data(request).root)
+    if body.scans is None:
+        sets.delete(body.name)
+    else:
+        sets.save(body.name, body.scans)
+    return scan_sets(request)
 
 
 @router.post("/query")

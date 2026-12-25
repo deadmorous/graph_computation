@@ -1,6 +1,7 @@
 # Data management: dull runs apart, queries over sets of scans
 
-Created 2026-12-25. Design proposal (milestones only). Related: vibe 000002 (tiers,
+Created 2026-12-25. Design proposal; milestone 1 detailed below (each milestone is
+detailed just before it is implemented). Related: vibe 000002 (tiers,
 coverage without storing every record), experiment `2026-12-25_trivial-runs` in the data
 repository (the flags `vanished` and `chaotic`), vibe 000011 (sieves that skip dull runs
 early).
@@ -76,3 +77,50 @@ dropped should be cheap to get back.
 - Is a flag set one per data directory (the current definition), or per scan family
   (corpora of other state counts may need other thresholds)?
 - Should hiding dull runs apply to the tag reports and tag-metrics too, or only to browsing?
+
+## Milestone 1 in detail: scan sets in the UI (2026-12-25)
+
+**The current scan becomes the current scan set**: the scans the runs page and the presets
+work on, one or more, remembered in the browser (`localStorage`, replacing `lastScan`; a
+remembered single scan becomes a set of one).
+
+**Scans page.** A tick column selects scans; "Query selected" makes the ticked scans the
+current set and opens the runs page with `SELECT * FROM runs_marked WHERE scan IN ('a',
+'b')`. A click on a row (not on its tick) still opens that one scan (a set of one). The
+current set's rows are ticked when the page opens.
+
+**Named sets**, `$CA_GOLD_PAN_DATA/scan_sets.yaml` (`name: [scan, ...]`; in the data repo,
+so shared like presets; not in `queries/`, whose every file is a preset): a "Sets…" list on the scans page ticks a set's
+scans; "Save set…" names the ticked scans (a name as for presets: a-z, 0-9, `_`, `-`);
+"Delete" removes the chosen set. Scans a set names that no longer exist are skipped with a
+note.
+
+**Presets.** `$scans` stands for the current set as an SQL list, `('a', 'b')`; built-in
+presets use `scan IN $scans`. `$scan` keeps meaning one scan's name: a preset using it needs a
+set of exactly one. "Save as preset" offers to turn the set's literal list into `$scans` (as
+it does for one scan's name today). `ca_gold_pan sql --preset NAME --scan A --scan B`:
+`--scan` becomes repeatable.
+
+**Not in this milestone**: folding a trajectory that several scans share into one row (the
+`scan` column tells them apart); comparing metrics across scans of other state counts or
+sizes (group ranks, as `features.py` does).
+
+**Tests**: presets with `$scans` and `$scan` (one, several, none); the scan-set API (save,
+list, delete, bad names, unknown scans); the CLI's repeatable `--scan`; every built-in preset
+over two tiny scans.
+
+### Milestone 1 as implemented (2026-12-25)
+
+As planned, except:
+
+- The scans page's button reads "Query ticked (N)", with "Clear" beside it. Ticking does not
+  change the current set; querying does (a click on a row makes a set of one).
+- A set of one keeps the familiar query `scan = 'x'`; several give `scan IN ('a', 'b')`.
+  "Save as preset" turns the former into `$scan`, the latter into `$scans`.
+- The built-in "tagged" preset orders by `scan, run_index`.
+- The web UI's named sets are edited only on the scans page; there is no command for them
+  (the YAML file is short to edit by hand).
+- Tests: substitution, `ScanSets`, the API, `sql --scan A --scan B`, every built-in preset over
+  two scans (154 in all). Checked in headless Chrome with three scans: tick two, save a set,
+  query them (16 rows), the "all" preset over both, ticks kept on return, a row click opens
+  one scan, choosing a set ticks its scans, "Save as preset" writes `scan IN $scans`, delete.

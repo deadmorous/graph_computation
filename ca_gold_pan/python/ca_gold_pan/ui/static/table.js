@@ -2,7 +2,8 @@
 // Sorting by a column orders the whole result on the server (ORDER BY), then one page is
 // fetched; the order of the result is the order of j / k in the run view.
 
-import { api, el, formatValue, keyHint, setPageKeys, sqlString, toast } from "/static/util.js";
+import { api, el, formatValue, keyHint, scanSet, scanSetQuery, setPageKeys, sqlList, sqlString,
+         substituteScans, toast } from "/static/util.js";
 import { TabulatorFull as Tabulator } from "/static/vendor/tabulator/tabulator_esm.min.mjs";
 
 const DEFAULT_HIDDEN = ["rule_canonical", "rule_flipped", "rule_family", "rule_index",
@@ -85,10 +86,8 @@ const OPEN_COLUMNS = "scan and run_index, run (SCAN:INDEX), trajectory or target
 // The page stays alive while runs are viewed (app.js hides it): coming back shows the same
 // table at once, with the last viewed run highlighted. Returns {show, hide, destroy, shows}.
 export async function renderRuns(root, params) {
-  const lastScan = () => localStorage.getItem("lastScan") ?? "";
   const fromUrl = params.has("sql");
-  const initial = params.get("sql") ?? localStorage.getItem("lastSql") ??
-    (lastScan() ? `SELECT * FROM runs_marked WHERE scan = ${sqlString(lastScan())}` : "SELECT * FROM runs_marked");
+  const initial = params.get("sql") ?? localStorage.getItem("lastSql") ?? scanSetQuery(scanSet());
   let filters = fromUrl ? params.getAll("f") : JSON.parse(localStorage.getItem("lastFilters") ?? "[]");
   const box = el("textarea", { spellcheck: "false", title: "SQL over the catalog's views (Ctrl+Enter queries)" }, initial);
   const status = el("div", { class: "status-line dim" });
@@ -289,8 +288,8 @@ export async function renderRuns(root, params) {
   function applyPreset(name) {
     const p = presetList.find(x => x.name === name);
     if (!p) return;
-    if (p.uses_scan && !lastScan()) return toast("Open a scan first (the preset uses $scan)", true);
-    box.value = p.sql.replace(/\$scan\b/g, sqlString(lastScan())).trim();
+    try { box.value = substituteScans(p.sql, scanSet()).trim(); }
+    catch (e) { return toast(e.message, true); }
     filters = [...p.filters];
     renderChips();
     run({ sort: p.sort, hidden: p.hidden ?? undefined });
@@ -317,7 +316,10 @@ export async function renderRuns(root, params) {
     if (closePopup() === "save") return;
     if (!table) return toast("Run a query first", true);
     const sql = box.value.trim().replace(/;\s*$/, "");
-    const scanLiteral = lastScan() ? sqlString(lastScan()) : null;
+    // the scan set's literal: one scan's name becomes $scan, a list of scans $scans
+    const scans = scanSet();
+    const scanLiteral = scans.length === 1 ? sqlString(scans[0]) : scans.length ? sqlList(scans) : null;
+    const placeholder = scans.length === 1 ? "$scan" : "$scans";
     const name = el("input", { type: "text", placeholder: "name: a-z 0-9 _ -", pattern: "[a-z0-9][a-z0-9_-]*" });
     const title = el("input", { type: "text", placeholder: "title (shown in the list)" });
     const useScan = el("input", { type: "checkbox", checked: true });
@@ -328,7 +330,7 @@ export async function renderRuns(root, params) {
       const hidden = hiddenColumns();
       const body = {
         name: name.value.trim(), title: title.value.trim(), overwrite,
-        sql: hasScan && useScan.checked ? sql.replaceAll(scanLiteral, "$scan") : sql,
+        sql: hasScan && useScan.checked ? sql.replaceAll(scanLiteral, placeholder) : sql,
         filters, sort: table.getSorters().map(s => ({ field: names[+s.field.slice(1)], dir: s.dir })),
         hidden: withColumns.checked ? names.filter(n => hidden.has(n)) : null,
       };
@@ -343,8 +345,8 @@ export async function renderRuns(root, params) {
     };
     popup = el("div", { class: "save-popup", "data-kind": "save" },
       el("label", {}, "Name ", name), el("label", {}, "Title ", title),
-      hasScan ? el("label", { title: "The preset then works for any scan: the one opened last" },
-                   useScan, ` ${scanLiteral} → $scan`) : null,
+      hasScan ? el("label", { title: "The preset then works for any scans: those chosen last" },
+                   useScan, ` ${scanLiteral} → ${placeholder}`) : null,
       el("label", { title: "Without: the global choice of shown columns applies" },
          withColumns, " with the shown columns"),
       el("div", { class: "dim" }, `${filters.length} filter(s), ${table.getSorters().length} sort key(s)`),

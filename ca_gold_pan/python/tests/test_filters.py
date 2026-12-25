@@ -7,7 +7,7 @@ import pytest
 from ca_gold_pan.catalog import Catalog, query
 from ca_gold_pan.cli import main
 from ca_gold_pan.filters import FilterError, apply, parse_filter
-from ca_gold_pan.presets import BUILTIN, Preset, PresetError, Presets
+from ca_gold_pan.presets import BUILTIN, Preset, PresetError, Presets, ScanSets, substitute_scans
 
 from test_catalog import data_dir, rows, tiny_scan  # noqa: F401  (fixtures)
 
@@ -91,7 +91,7 @@ def test_presets(data_dir, tmp_path):
     assert (back.title, back.sql, back.filters, back.sort, back.hidden, back.builtin) == (
         p.title, p.sql, p.filters, p.sort, p.hidden, False)
     assert back.sql_for("it's") == "SELECT * FROM runs WHERE scan = 'it''s'\n"
-    with pytest.raises(PresetError, match="needs a scan"):
+    with pytest.raises(PresetError, match="needs exactly one scan"):
         back.sql_for(None)
     assert [x.name for x in store.all()] == [b.name for b in BUILTIN] + ["gliders"]
     for bad in (Preset("Bad Name", "t", "SELECT 1"),
@@ -118,10 +118,66 @@ def test_sql_preset_command(data_dir, tmp_path, capsys):
                  "--csv"]) == 0
     assert capsys.readouterr().out.splitlines()[1] == "8"
     assert main(["sql", "--preset", "threes"]) != 0
-    assert "needs a scan" in capsys.readouterr().err
+    assert "needs exactly one scan" in capsys.readouterr().err
     # The stratified review preset: every stratum's first run before any second one.
     assert main(["sql", "--preset", "review", "--scan", "tiny", "--json", "--page-size", "0"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["total"] == 8
     assert main(["presets"]) == 0
     assert "threes" in capsys.readouterr().out
+
+
+def test_scan_set_substitution():
+    """`$scans`: the scan set as an SQL list; `$scan`: the one scan of a set of one."""
+    many = "SELECT * FROM runs WHERE scan IN $scans"
+    assert substitute_scans(many, ["a", "it's", "a"]) == \
+        "SELECT * FROM runs WHERE scan IN ('a', 'it''s')"
+    assert substitute_scans(many, "a") == "SELECT * FROM runs WHERE scan IN ('a')"
+    with pytest.raises(PresetError, match="needs scans"):
+        substitute_scans(many, [])
+    one = "SELECT * FROM runs WHERE scan = $scan"
+    assert substitute_scans(one, ["a"]) == "SELECT * FROM runs WHERE scan = 'a'"
+    with pytest.raises(PresetError, match="exactly one scan.*not 2"):
+        substitute_scans(one, ["a", "b"])
+    assert substitute_scans("SELECT 1", []) == "SELECT 1"
+    assert substitute_scans("SELECT '$scansx'", []) == "SELECT '$scansx'"
+    p = Preset("x", "t", many)
+    assert p.uses_scan and not p.uses_one_scan and p.to_json()["uses_one_scan"] is False
+
+
+def test_scan_sets(data_dir):
+    sets = ScanSets()
+    assert sets.all() == {}
+    sets.save("pair", ["b", "a", "b", " "])
+    sets.save("one", ["c"])
+    assert sets.all() == {"one": ["c"], "pair": ["b", "a"]}
+    assert (data_dir / "scan_sets.yaml").read_text().startswith("# Named sets")
+    for name, scans in (("Bad Name", ["a"]), ("ok", []), ("ok", [" "])):
+        with pytest.raises(PresetError):
+            sets.save(name, scans)
+    sets.delete("one")
+    assert list(sets.all()) == ["pair"]
+    with pytest.raises(PresetError, match="No scan set"):
+        sets.delete("one")
+    # not a preset: queries/ stays the presets' own
+    assert Presets().own() == []
+
+
+def test_sql_over_several_scans(data_dir, tmp_path, capsys):
+    tiny_scan(tmp_path)
+    tiny_scan(tmp_path, name="tiny2")
+    assert main(["sql", "SELECT count(*) FROM runs WHERE scan IN $scans", "--scan", "tiny",
+                 "--scan", "tiny2", "--csv"]) == 0
+    assert capsys.readouterr().out.splitlines()[1] == "16"
+    assert main(["sql", "--preset", "tagged", "--scan", "tiny", "--scan", "tiny2", "--csv"]) == 0
+    capsys.readouterr()
+    assert main(["sql", "SELECT * FROM runs WHERE scan = $scan", "--scan", "tiny",
+                 "--scan", "tiny2"]) != 0
+    assert "exactly one scan" in capsys.readouterr().err
+    # every built-in preset over both scans
+    con = Catalog().connect()
+    for preset in BUILTIN:
+        if not preset.uses_one_scan:
+            query(con, preset.sql_for(["tiny", "tiny2"]), limit=None)
+    page = query(con, Presets().get("all").sql_for(["tiny", "tiny2"]), limit=None)
+    assert page.total == 16

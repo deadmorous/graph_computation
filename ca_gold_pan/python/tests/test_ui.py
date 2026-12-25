@@ -325,6 +325,16 @@ def test_builtin_presets_run(client, scan):
             assert keys == sorted(keys) and len(keys) == 2
 
 
+def test_scan_sets_api(client, scan):
+    assert ok(client.get("/api/scan_sets")) == []
+    sets = ok(client.post("/api/scan_sets", json={"name": "mine", "scans": ["tiny", "gone"]}))
+    assert sets == [{"name": "mine", "scans": ["tiny", "gone"], "missing": ["gone"]}]
+    assert client.post("/api/scan_sets", json={"name": "Bad", "scans": ["tiny"]}).status_code == 400
+    assert client.post("/api/scan_sets", json={"name": "x", "scans": []}).status_code == 400
+    assert ok(client.post("/api/scan_sets", json={"name": "mine"})) == []
+    assert client.post("/api/scan_sets", json={"name": "mine"}).status_code == 400
+
+
 def test_filters_and_presets(client, scan):
     sql = "SELECT * FROM runs ORDER BY run_index"
     page = ok(client.post("/api/query", json={"sql": sql, "filters": ["rule ~ ^3n", "seed = 1"],

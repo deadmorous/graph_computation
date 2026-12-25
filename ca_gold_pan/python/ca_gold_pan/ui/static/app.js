@@ -7,7 +7,7 @@
 //   #/play                             the playground: a trajectory from a rule code
 //   #/edit                             the initial-state editor
 
-import { api, el, installKeys, setPageKeys, toast } from "/static/util.js";
+import { api, el, installKeys, scanSet, scanSetQuery, setPageKeys, setScanSet, toast } from "/static/util.js";
 import { renderRuns } from "/static/table.js";
 import { renderRun } from "/static/run.js";
 import { renderEditor } from "/static/editor.js";
@@ -69,19 +69,43 @@ async function routeNow() {
 
 async function renderScans(root) {
   root.append(el("h1", {}, "Scans"),
-              el("p", { class: "dim" }, "Click a scan to query its runs."));
+              el("p", { class: "dim" }, "Click a scan to query its runs, or tick scans and query them " +
+                 "together: the scans then also stand for $scans in presets."));
   const holder = el("div");
-  root.append(holder);
   const scans = await api("/api/scans");
   if (!scans.length) {
-    holder.append(el("p", {}, "No scans yet: ", el("code", {}, "ca_gold_pan scan start DESC.yaml")));
+    root.append(el("p", {}, "No scans yet: ", el("code", {}, "ca_gold_pan scan start DESC.yaml")));
     return null;
+  }
+  const names = new Set(scans.map(s => s.name));
+  const ticked = new Set(scanSet().filter(n => names.has(n)));
+  let sets = [];
+  const queryButton = el("button", { onclick: () => openScans([...ticked]) });
+  const setSelect = el("select", { title: "Named scan sets ($CA_GOLD_PAN_DATA/scan_sets.yaml): " +
+                                          "choosing one ticks its scans" });
+  const deleteButton = el("button", { title: "Delete the chosen named set" }, "Delete set");
+  const toolbar = el("div", { class: "controls" }, queryButton,
+    el("button", { onclick: () => setTicks([]), title: "Untick all" }, "Clear"),
+    el("span", { class: "sep" }), setSelect,
+    el("button", { onclick: saveSet, title: "Name the ticked scans as a set" }, "Save set…"),
+    deleteButton);
+  root.append(toolbar, holder);
+
+  function openScans(list) {
+    if (!list.length) return toast("Tick scans first", true);
+    setScanSet(list);
+    location.hash = "#/runs?sql=" + encodeURIComponent(scanSetQuery(list));
   }
   const table = new Tabulator(holder, {
     data: scans.map(s => ({ ...s, units_text: `${s.units_done} / ${s.units}`,
                             created: s.created?.slice(0, 19).replace("T", " ") })),
     layout: "fitDataStretch",
+    index: "name",
     columns: [
+      { title: "", field: "_tick", headerSort: false, hozAlign: "center", width: 36,
+        formatter: cell => el("input", { type: "checkbox", checked: ticked.has(cell.getRow().getData().name),
+                                         tabindex: -1 }),
+        cellClick: (e, cell) => { e.stopPropagation(); toggle(cell.getRow().getData().name); } },
       { title: "name", field: "name" },
       { title: "status", field: "status" },
       { title: "runs", field: "runs", hozAlign: "right" },
@@ -94,10 +118,57 @@ async function renderScans(root) {
     ],
   });
   table.on("rowClick", (e, row) => {
-    const sql = `SELECT * FROM runs_marked WHERE scan = '${row.getData().name.replaceAll("'", "''")}'`;
-    localStorage.setItem("lastScan", row.getData().name);
-    location.hash = "#/runs?sql=" + encodeURIComponent(sql);
+    if (e.target.closest?.(".tabulator-cell")?.getAttribute("tabulator-field") === "_tick") return;
+    openScans([row.getData().name]);
   });
+  function refreshTicks() {
+    for (const row of table.getRows()) row.getCell("_tick").getElement()
+      .querySelector("input").checked = ticked.has(row.getData().name);
+    queryButton.textContent = `Query ticked (${ticked.size})`;
+    queryButton.disabled = !ticked.size;
+  }
+  function toggle(name) { ticked.has(name) ? ticked.delete(name) : ticked.add(name); refreshTicks(); }
+  function setTicks(list) { ticked.clear(); for (const n of list) ticked.add(n); refreshTicks(); }
+  table.on("tableBuilt", refreshTicks);
+  queryButton.textContent = `Query ticked (${ticked.size})`;
+
+  function showSets(list, choose = "") {
+    sets = list;
+    setSelect.replaceChildren(el("option", { value: "" }, sets.length ? "Scan sets…" : "No scan sets"),
+      ...sets.map(s => el("option", { value: s.name, title: s.scans.join(", ") },
+                          `${s.name} (${s.scans.length})`)));
+    setSelect.value = choose;
+    deleteButton.disabled = !choose;
+  }
+  setSelect.addEventListener("change", () => {
+    const set = sets.find(s => s.name === setSelect.value);
+    deleteButton.disabled = !set;
+    if (!set) return;
+    setTicks(set.scans.filter(n => names.has(n)));
+    if (set.missing.length) toast(`Set '${set.name}': no scan ${set.missing.join(", ")} (skipped)`, true);
+  });
+  async function postSet(body) {
+    const res = await fetch("/api/scan_sets", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                body: JSON.stringify(body) });
+    const out = await res.json();
+    if (!res.ok) throw new Error(out.error ?? res.statusText);
+    return out;
+  }
+  async function saveSet() {
+    if (!ticked.size) return toast("Tick scans first", true);
+    const name = prompt(`Name the ${ticked.size} ticked scan(s) (a-z, 0-9, _ and -):`, setSelect.value)?.trim();
+    if (!name) return;
+    if (sets.some(s => s.name === name) && !confirm(`Scan set '${name}' exists. Replace it?`)) return;
+    try { showSets(await postSet({ name, scans: [...ticked] }), name); toast(`Scan set '${name}' saved`); }
+    catch (e) { toast(e.message, true); }
+  }
+  deleteButton.addEventListener("click", async () => {
+    const name = setSelect.value;
+    if (!name || !confirm(`Delete the scan set '${name}'? (the scans stay)`)) return;
+    try { showSets(await postSet({ name })); toast(`Scan set '${name}' deleted`); }
+    catch (e) { toast(e.message, true); }
+  });
+  try { showSets(await api("/api/scan_sets")); } catch (e) { toast("Scan sets: " + e.message, true); }
   return () => table.destroy();
 }
 

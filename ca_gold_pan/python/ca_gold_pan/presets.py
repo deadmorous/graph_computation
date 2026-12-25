@@ -5,13 +5,15 @@ Built-in presets are below; the user's own are files `$CA_GOLD_PAN_DATA/queries/
 
     title: Gliders, by texture
     sql: |
-      SELECT * FROM runs_marked WHERE scan = $scan
+      SELECT * FROM runs_marked WHERE scan IN $scans
     filters: [moving_structures ~ glider, mean(activity) > 0.05]
     sort: [{field: texture, dir: asc}]
     hidden: [rule_canonical, init_hash]     # without it, the global choice of the UI
 
-`$scan` in the SQL stands for a scan's name (as an SQL string): the scan opened last in the
-web UI, `--scan` of `ca_gold_pan sql --preset`. See vibes/000003_scanner-plan.md, "M5.1".
+`$scans` in the SQL stands for the current scan set as an SQL list, e.g. `('a', 'b')`: the
+scans chosen last in the web UI, the `--scan` options of `ca_gold_pan sql --preset`
+(vibes/000010). `$scan` stands for one scan's name (an SQL string) and needs a set of exactly
+one. See vibes/000003_scanner-plan.md, "M5.1".
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from ca_gold_pan.store import data_dir
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 KEYS = ("title", "sql", "filters", "sort", "hidden")
 SCAN_RE = re.compile(r"\$scan\b")
+SCANS_RE = re.compile(r"\$scans\b")
 
 
 class PresetError(ValueError):
@@ -38,6 +41,28 @@ class PresetError(ValueError):
 
 def sql_string(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
+
+
+def sql_list(names: list[str]) -> str:
+    """Scan names as an SQL list, `('a', 'b')`."""
+    return "(" + ", ".join(sql_string(n) for n in names) + ")"
+
+
+def substitute_scans(sql: str, scans: list[str] | str | None, what: str = "The query") -> str:
+    """`$scans` and `$scan` of `sql` replaced by the scan set (see the module's doc)."""
+    if isinstance(scans, str):
+        scans = [scans]
+    scans = list(dict.fromkeys(scans or []))
+    if SCANS_RE.search(sql):
+        if not scans:
+            raise PresetError(f"{what} needs scans (it uses $scans)")
+        sql = SCANS_RE.sub(lambda m: sql_list(scans), sql)
+    if SCAN_RE.search(sql):
+        if len(scans) != 1:
+            raise PresetError(f"{what} needs exactly one scan (it uses $scan), "
+                              f"not {len(scans)}")
+        sql = SCAN_RE.sub(lambda m: sql_string(scans[0]), sql)
+    return sql
 
 
 @dataclass
@@ -52,20 +77,22 @@ class Preset:
 
     @property
     def uses_scan(self) -> bool:
+        """Whether the SQL uses `$scans` or `$scan`."""
+        return bool(SCANS_RE.search(self.sql) or SCAN_RE.search(self.sql))
+
+    @property
+    def uses_one_scan(self) -> bool:
         return bool(SCAN_RE.search(self.sql))
 
-    def sql_for(self, scan: str | None) -> str:
-        """The SQL with `$scan` replaced."""
-        if not self.uses_scan:
-            return self.sql
-        if not scan:
-            raise PresetError(f"Preset '{self.name}' needs a scan (it uses $scan)")
-        return SCAN_RE.sub(lambda m: sql_string(scan), self.sql)
+    def sql_for(self, scans: list[str] | str | None) -> str:
+        """The SQL with `$scans` and `$scan` replaced (a list of scan names, or one name)."""
+        return substitute_scans(self.sql, scans, f"Preset '{self.name}'")
 
     def to_json(self) -> dict:
         return {"name": self.name, "title": self.title, "sql": self.sql,
                 "filters": self.filters, "sort": self.sort, "hidden": self.hidden,
-                "builtin": self.builtin, "uses_scan": self.uses_scan}
+                "builtin": self.builtin, "uses_scan": self.uses_scan,
+                "uses_one_scan": self.uses_one_scan}
 
     def to_yaml(self) -> str:
         data = {"title": self.title, "sql": self.sql.rstrip() + "\n"}
@@ -87,9 +114,9 @@ _Dumper.add_representer(str, lambda d, s: d.represent_scalar(
 
 
 BUILTIN = [
-    Preset("all", "All runs of the scan", "SELECT * FROM runs_marked WHERE scan = $scan"),
+    Preset("all", "All runs of the scans", "SELECT * FROM runs_marked WHERE scan IN $scans"),
     Preset("unmarked", "Unmarked runs, random order (stable)",
-           "SELECT * FROM runs_marked WHERE scan = $scan AND mark_count IS NULL\n"
+           "SELECT * FROM runs_marked WHERE scan IN $scans AND mark_count IS NULL\n"
            "ORDER BY hash(run_index, 'review')"),
     Preset("review", "Review: stratified (unmarked)",
            "-- A few unmarked runs of every stratum: rank 1 of each stratum first, then rank 2, ...\n"
@@ -98,27 +125,27 @@ BUILTIN = [
            "      PARTITION BY state_count, count_self, init_recipe, floor(nochange_share * 5),\n"
            "                   activity_band(tail_mean(activity, 0.25))\n"
            "      ORDER BY hash(run_index, 'review')) AS stratum_rank\n"
-           "  FROM runs_marked WHERE scan = $scan AND mark_count IS NULL)\n"
+           "  FROM runs_marked WHERE scan IN $scans AND mark_count IS NULL)\n"
            "ORDER BY stratum_rank, hash(run_index, 'review')"),
     Preset("tagged", "Tagged runs",
-           "SELECT * FROM runs_marked WHERE scan = $scan AND mark_count IS NOT NULL\n"
-           "ORDER BY run_index"),
+           "SELECT * FROM runs_marked WHERE scan IN $scans AND mark_count IS NOT NULL\n"
+           "ORDER BY scan, run_index"),
     Preset("commented", "Runs with comments",
-           "SELECT * FROM runs_marked WHERE scan = $scan AND comment IS NOT NULL"),
+           "SELECT * FROM runs_marked WHERE scan IN $scans AND comment IS NOT NULL"),
     Preset("unscanned", "Marked trajectories without a scan run (e.g. after Show at size)",
            "SELECT * FROM runs_marked WHERE scan IS NULL ORDER BY trajectory"),
     Preset("observed", "Runs with related observations (other sizes, steps)",
-           "SELECT * FROM runs_marked WHERE scan = $scan AND observations IS NOT NULL"),
+           "SELECT * FROM runs_marked WHERE scan IN $scans AND observations IS NOT NULL"),
     Preset("not-frozen-not-noise", "Not frozen, not noise",
-           "SELECT * FROM runs_marked WHERE scan = $scan\n"
+           "SELECT * FROM runs_marked WHERE scan IN $scans\n"
            "  AND NOT is_frozen(activity) AND NOT is_noise(state_entropy, spatial_corr_d1)"),
     Preset("most-active", "Most active",
-           "SELECT * FROM runs_marked WHERE scan = $scan\nORDER BY activity_mean DESC"),
+           "SELECT * FROM runs_marked WHERE scan IN $scans\nORDER BY activity_mean DESC"),
     Preset("rules", "One row per rule (summary)",
            "SELECT rule, any_value(rule_origin) AS origin, count(*) AS runs,\n"
            "       max(activity_mean) AS max_activity,\n"
            "       list_sort(list_distinct(flatten(list(tags)))) AS tags\n"
-           "FROM runs_marked WHERE scan = $scan GROUP BY rule"),
+           "FROM runs_marked WHERE scan IN $scans GROUP BY rule"),
     Preset("scans", "Scans", "SELECT * FROM scans"),
     Preset("marks", "Marks (current, one row per aspect, author and step)",
            "SELECT * FROM marks ORDER BY time DESC"),
@@ -209,3 +236,52 @@ class Presets:
             out.write(preset.to_yaml())
         os.replace(tmp, path)
         return path
+
+
+class ScanSets:
+    """Named sets of scans for the web UI (vibes/000010): `<data dir>/scan_sets.yaml`, a
+    mapping `name: [scan, ...]`."""
+
+    def __init__(self, root: Path | None = None):
+        self.root = Path(root) if root is not None else data_dir()
+
+    @property
+    def path(self) -> Path:
+        return self.root / "scan_sets.yaml"
+
+    def all(self) -> dict[str, list[str]]:
+        if not self.path.exists():
+            return {}
+        data = yaml.safe_load(self.path.read_text()) or {}
+        if not isinstance(data, dict) or not all(
+                isinstance(v, list) and all(isinstance(x, str) for x in v) for v in data.values()):
+            raise PresetError(f"{self.path}: expected a mapping of names to lists of scans")
+        return {str(k): list(v) for k, v in data.items()}
+
+    def _write(self, sets: dict[str, list[str]]) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=self.root, prefix=".scan_sets.", suffix=".tmp")
+        with os.fdopen(fd, "w") as out:
+            out.write("# Named sets of scans for the web UI (ca_gold_pan ui, the scans page)\n")
+            if sets:
+                out.write(yaml.safe_dump(dict(sorted(sets.items())), sort_keys=False,
+                                         default_flow_style=None, width=100))
+        os.replace(tmp, self.path)
+
+    def save(self, name: str, scans: list[str]) -> None:
+        if not NAME_RE.match(name):
+            raise PresetError(f"Invalid set name '{name}': a-z, 0-9, '_' and '-', "
+                              "starting with a letter or digit")
+        scans = list(dict.fromkeys(s.strip() for s in scans if s.strip()))
+        if not scans:
+            raise PresetError("A scan set needs at least one scan")
+        sets = self.all()
+        sets[name] = scans
+        self._write(sets)
+
+    def delete(self, name: str) -> None:
+        sets = self.all()
+        if name not in sets:
+            raise PresetError(f"No scan set '{name}'")
+        del sets[name]
+        self._write(sets)

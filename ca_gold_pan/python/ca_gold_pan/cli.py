@@ -616,7 +616,7 @@ def cmd_sql(args: argparse.Namespace) -> int:
     else:
         sql = args.query if args.query is not None else Path(args.file).read_text()
         if args.scan:
-            sql = presets_mod.SCAN_RE.sub(lambda m: presets_mod.sql_string(args.scan), sql)
+            sql = presets_mod.substitute_scans(sql, args.scan)
     return _print_query(args, sql, con=con, order_by=order_by, filters=filters)
 
 
@@ -934,7 +934,9 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--preset", metavar="NAME",
                    help="run a preset (built-in or $CA_GOLD_PAN_DATA/queries/NAME.yaml) with "
                         "its filters and sort; see `presets`")
-    p.add_argument("--scan", metavar="NAME", help="the scan $scan in the query stands for")
+    p.add_argument("--scan", metavar="NAME", action="append",
+                   help="a scan of the set $scans in the query stands for (repeatable; $scan: "
+                        "the one scan)")
     p.add_argument("--filter", action="append", metavar="FILTER",
                    help="keep rows passing a filter, e.g. 'activity_mean > 0.1', "
                         "'tags ~ glider', 'vn(activity) > 3' (repeatable; "
