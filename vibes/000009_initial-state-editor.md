@@ -1,7 +1,7 @@
 # An editor for initial states in the web UI
 
 Created 2026-12-25. Design proposal; milestone 1 detailed, the others are milestones only
-(each is detailed just before it is implemented). Milestones 1–3 implemented 2026-12-25 (see the end). The atlas of moving objects (vibe 000011) builds on it.
+(each is detailed just before it is implemented). Milestones 1–3 implemented 2026-12-25 (see the end). The atlas of moving objects (vibe 000012) builds on it.
 
 ## Wanted (user, 2026-12-25)
 

@@ -1,0 +1,250 @@
+# Staged scans: early stop, judging rules inside a scan, dull runs apart
+
+Created 2026-12-25 as "better experiments: staged sieves, bigger fields, more initial states,
+an atlas of features"; **re-planned 2026-12-25** after a discussion (below, "Decisions"): it
+now also takes over the dull-runs part of vibe 000010, and the atlas moved to vibe 000012.
+Design proposal (milestones only). Related backlog issues: 000004 (lifetime depends on the
+field size), 000005 (deterministic initial states), 000006 (per-rule search protocols),
+000010 (connected-component metrics). Experiment `2026-12-25_trivial-runs` in the data
+repository (`flags.py`: the tests `vanished`, `chaotic`).
+
+## Wanted (user, 2026-12-25)
+
+- **Skip dull runs early**: sieves of different sizes, coarse then fine. Start with 64² runs
+  as today; a blank state means no reason to continue the run; if the first runs of a rule
+  show nothing promising, no more are scheduled and the rule counts as dull; otherwise go on
+  with bigger sizes, more initial states, and so on.
+- **Bigger fields when a rule is promising**: worms are dull on 64² but among the most
+  exciting examples; they need 256² at least, 512² is enough; other things may need more.
+  The trick is to detect automatically whether a bigger run is needed.
+- **More initial states.** The four regular ones (pixel-1, pixel-0-on-1 and their flips) don't
+  fit every state count: two states need no flips; more states have more cases of a pixel of
+  state A on background B. Small X- or XY-symmetric islands up to L×L, with some distribution
+  of states, could be interesting, but there are too many: pick randomly, constrain the choice,
+  or let the rule suggest it.
+- **Dull runs apart** (from vibe 000010): what is clearly not interesting is kept out of
+  exploration by default, in a separate storage, so the interesting data stays small and the
+  database fast.
+
+## Decisions (user, 2026-12-25)
+
+- **Experiments stay independent** at the scan stage: no lookups across scans, no global
+  "already known dull" ledger. A scan knows what it ran from its own indices.
+- **What is dull is decided per experiment**, in the scan's description, frozen with the
+  scan. No flags as data, no flag versions: changing the rule means a new scan.
+- **Clean revisions**: no scanning from a dirty graph_computation tree; the Python side checks
+  that the tree is clean and matches the built module's version; the revision is stored
+  with the scan.
+- **Dull runs stored apart, opt-out**: kept by default in a separate place, not read by the
+  default views; a scan can choose not to store them.
+- **Fused staging**: a stage is not a separate scan. Per rule, the scan makes a few initial
+  runs (each may stop early), judges, and only then schedules more runs of that rule (more
+  initial states, seeds, bigger fields), keeping interesting outcomes and dropping dull ones.
+  Runs are still identified by indices. On a GPU, runs scheduled by earlier outcomes could be
+  gathered into batches: an implementation detail (no GPU scanner yet).
+- **Promotion**: the judge can also promote a rule early when a score is promising, not only
+  drop it when all runs are dull.
+- **Existing corpora are rescanned** (not split in place): labels stay attached (they target
+  trajectories).
+
+## Facts (2026-12-25)
+
+- `ca::run` always makes `spec.steps` steps (`ca/src/run.cpp`); a run that is blank or in a
+  cycle at step 20 still makes the other 980. `global_cycle` detects the cycle, so the end is
+  known; stopping there and filling the remaining time bins from the cycle is exact for the
+  metrics of a periodic field.
+- A scan is a fixed product rules × recipes × sizes × seeds with index arithmetic
+  (`spec.run_at(index)`). Rules may come from codes, `.rul` files or directories, so a
+  follow-up scan over an explicit list of rules fits the current design.
+- corpus1-5s: 86 % of runs are flagged dull (experiment 2); a quick death is common only from
+  a single pixel (about 24 %).
+- A scan's indices run over slots, 0 .. `total_slots` − 1; a slot is a gap (no run) for a
+  non-canonical table or a recipe that doesn't apply to the rule's state count. Slots and
+  runs follow from the spec alone; nothing is looked up, within or across scans (a run is
+  defined by its index). Resume is per unit (a unit's Parquet file exists or not).
+- The code version is `git describe --always --dirty` baked into the module at build time
+  (`ca_gold_pan/cmake/version.cmake`), logged at each start and resume and stored in every
+  row (`code_version`). Holes: a dirty build is accepted (example-rules ran on
+  `a29621234c1c-dirty`), and the Python package runs from the source tree, so Python edited
+  after the build runs under the build's version.
+- Disk and time: about 1.1 KB per stored run (corpus1-5s: 358 MB, 270 k runs); about 370
+  runs/s on the CPU (a unit of 65 536 runs in 178 s). Queries take up to about 1 s on 2.85 M
+  runs (vibe 000010): storing dull runs apart is wanted already, for responsiveness.
+- Labels (tags, comments, marks) target the trajectory key `rule|recipe|WxH|seed`; their
+  `run` column (`scan:index`) is only a link. A rescan of the same trajectories under a new
+  scan name keeps every label attached.
+
+## Decisions on the protocol (user, 2026-12-25, second discussion)
+
+- **Configured in the scan description**: stage budgets, dull stops, drop tests and
+  promotion are parameters, so that corpus1 is reproduced verbatim by a one-stage protocol.
+- **Two stages for now** (stage 1, and stage 2 entered on promotion); revisit if two are not
+  enough (unlikely).
+- **Fixed named tests** for dull stops (and, proposed and accepted with the rest, for drop
+  tests and promotion): a name plus parameters, implemented once; no general expressions.
+- **Thresholds independent of state count and field size**, by choice of normalized metrics
+  (below); worked out on tagged runs before the drop tests' thresholds are fixed.
+- **No database in the scan loop**: the judge works on the batch's columns in memory.
+
+## The protocol in the description
+
+A sketch (names not final):
+
+```yaml
+protocol:
+  stage1:
+    recipes: [pixel-1, pixel-0-on-1]       # with sizes and seeds: stage 1's run slots
+    sizes: [64]
+    seeds: [1]
+    steps: 1000
+    dull_stop:                             # ends a run early and marks it dull
+      - {test: blank, from_step: 20}
+      - {test: uniform-noise, bins: 3}
+  stage2:                                  # optional
+    when: [{test: active-tail, value: 0.05, at_least: 2}]   # any entry promotes the rule
+    recipes: [islands-8-d4]
+    sizes: [64, 256, 512]
+    seeds: [1, 2, 3, 4]
+drop_runs: [vanished, chaotic]             # named tests after a run: dull runs go to dull/
+keep_dull: true
+```
+
+Two kinds of stopping, kept apart:
+
+- **Exact stop**: at a confirmed cycle the run stops and the remaining time bins are filled
+  from the cycle. The record is the same as if the run had gone on: not a judgement, always
+  allowed (milestone 2).
+- **Dull stop**: a named test over the streaming metrics of the current time bin, checked in
+  the C++ run loop from a given step; the run ends, is marked dull with the test's name and the
+  step, and its metrics past that point are abandoned.
+
+**Stage 1's budget** is its slot list (recipes × sizes × seeds) and `steps`. **Promotion** may
+end stage 1 early: once `at_least` runs pass a `when` test, stage 2 is entered and stage 1's
+remaining runs needn't run (decided: whether they still run, for a complete stage 1; open).
+A drop needs every run dull, so it can't end stage 1 early. A rule that doesn't enter stage 2
+keeps its non-dull stage-1 runs; only dull runs go to `dull/`.
+
+## Run indices in a staged scan
+
+- `index = r * S + s`, S = slots of stage 1 + slots of stage 2. Stage 1's slots come first in
+  today's order, `s = (j * K + k) * L + l` (recipe, size, seed), so a one-stage protocol gives
+  exactly today's indices: **corpus1 is reproduced verbatim**; a test rescans a corpus1 scan
+  and compares the rows (only `code_version` and newer columns may differ). Today's
+  descriptions stay valid: they mean one stage, no dull stops, no drop tests.
+- A slot's run is fully defined by the spec: `run_at(index)` and replay work as today. A
+  stage-2 slot of a rule that wasn't promoted, or a stage-1 slot skipped after promotion, is
+  a gap with the reason ("stage 2 not entered", "skipped after promotion").
+- The result depends only on the spec and the code revision. Resume stays per unit.
+- The `scans` view gets slots, expected runs (without the judge), runs made, runs kept.
+
+## Judging in memory, per unit and stage
+
+`core.run_batch` returns a batch's metrics as numpy columns; nothing goes through the database
+until browsing. A unit (a range of rules) runs **stage 1 of all its rules as one batch**,
+judges all of them at once (vectorized: runs of a rule are contiguous; microseconds per rule,
+against about 178 s to run a unit of 65 536 runs), then runs the promoted rules' stage 2 as one
+batch. Batches stay large for the CPU's threads, and this is the batch shape a GPU scanner
+wants.
+
+Named tests are implemented once, in C++ (dull stops run inside the run loop; drop and
+promotion tests over finished records), and also exported as SQL macros of the catalog, so a
+query shows which runs a test passes, with the scan's parameters.
+
+A per-rule table per unit records the outcome: rule, stage reached, runs made, runs dull,
+verdict and the test that decided. A few bytes per rule; it says what happened to a rule even
+when its runs were not stored.
+
+**Side fix**: `run_unit` turns the batch's columns into one Python dict per run and back into
+an Arrow table (`pa.Table.from_pylist`); building the table from the columns directly saves
+that round trip (milestone 3).
+
+## Thresholds independent of state count and size
+
+- Entropy over log N (1: uniform over all states, for every N).
+- Neighbour correlation against its expectation for independent cells with the same state
+  frequencies, not against 0.
+- Blank: a count of non-dominant cells, or a share with a tolerance scaled by 1/area, not a
+  fixed 0.9999 (one stray cell in 10 000 depends on the area).
+- Time: from-steps relative to the side, steps ≈ c · L (signals cross the torus in time ∝ L;
+  backlog 000004: lifetimes depend on size).
+- Activity is already a share of cells per step; its typical scale may still depend on N.
+
+Each candidate checked across corpus1's state counts and at two sizes, on tagged runs, before
+the drop tests' thresholds are fixed (milestone 3).
+
+## Dull runs apart
+
+- Kept runs: `units/u*.parquet` (read by `runs`, `runs_marked` and the UI as today).
+- Dull runs: `dull/u*.parquet`, the same schema plus `dull_reason`; a view `runs_dull` (and
+  `runs_all`, both together). Default views read about 7 times less on corpus1-5s (86 % dull
+  there).
+- `keep_dull: false` in the description: dull runs are only counted (in the per-rule table and
+  the log).
+- A tagged run that a scan drops stays reachable: under `runs_dull`, or as an unscanned
+  trajectory when dull runs aren't stored. The scan reports how many tagged trajectories it
+  dropped, and which, at its end (as `flags.py` printed it).
+
+## Early stop
+
+Within a run: stop at a cycle (blank or still: immediately; periodic: after the cycle is
+confirmed), and fill the remaining bins from the cycle. Saves most of the cost of the 5 %
+vanished runs and more in sparse state spaces. On the GPU each run is a block, so a block
+may finish early.
+
+## Bigger fields
+
+Signs that a run is limited by the field (to be checked on tagged runs, worms first):
+
+- late death relative to the field size (backlog 000004: fat_worms die at 64² and 128², live
+  at 512²);
+- structures that grow to the field's scale: the largest component or the correlation length
+  reaching a fair share of L (needs backlog 000010);
+- moving objects that meet their own traces across the torus (translation cycles, collisions);
+- activity still trending at the end (not steady).
+
+As a stage of the protocol: rerun at 2L, 4L, ... with the early stop, until the run lives
+through the step budget or the budget is spent; the lifetime against L (lifetime ~ L^a) is a property of the
+rule worth a column.
+
+## More initial states
+
+- **Pixel A on background B** for every ordered pair: N(N−1) recipes (2 for two states, 20 for
+  five; today's four are a subset). The flip (s → N−1−s) maps pair (A, B) to the pair
+  (N−1−A, N−1−B), which is in the set already, so the set is closed under the flip and needs
+  no `~flip` variants: all pairs on canonical rules cover both twins. Deterministic: seed 1
+  only (backlog 000005).
+- **Symmetric islands** up to L×L: with D4 symmetry an L×L island has about L²/8 free cells,
+  N^(L²/8) islands (L = 8, N = 5: 5^10, about 10^7): too many to enumerate. Random draws with a
+  seed (the recipe takes one), constrained: symmetry group (mirror X, mirror XY, D4),
+  density, which states (only those the rule doesn't turn into background at once).
+- **Rule-informed choice**: states and small patterns that survive a few steps of the rule
+  alone (a quick pre-run per candidate) as the alphabet for islands.
+
+## Milestones
+
+1. **Clean revisions**: `scan start` and `scan resume` refuse a dirty graph_computation tree or
+   one whose revision differs from the built module's (`--allow-dirty` to try things out,
+   recorded in the spec); the revision goes into `spec.json`; the `scans` view shows slots
+   and runs.
+2. **Exact early stop** in `ca::run`: stop at a confirmed cycle, fill the remaining time bins
+   from it; golden records unchanged. (`ca_cuda` when a GPU scanner exists.)
+3. **Dull runs apart**: normalized metrics and thresholds checked on tagged runs; named tests
+   (C++ and SQL macros); dull stops; `drop_runs`, `dull/` files, `keep_dull`, the views; the
+   report of dropped tagged trajectories; units written from columns. Rescan corpus1 with it
+   (labels stay attached) and compare query times.
+4. **Two-stage protocol**: stage 2 slots, promotion tests, judging per unit, the per-rule
+   table; the verbatim test (a one-stage rescan equals corpus1); a two-stage experiment on one
+   corpus: time saved, tagged runs stage 1 drops.
+5. **Initial states**: pixel A on B for all pairs; symmetric random islands; seed-independent
+   recipes run once (stage 2 material).
+6. **Bigger fields** as stage 2 material: the signs above checked on tagged runs (worms
+   first).
+
+## Open questions
+
+- After promotion, do stage 1's remaining runs still run (a complete stage 1 for every
+  promoted rule), or are they skipped?
+- Which named tests: dull stops `blank`, `uniform-noise`; drop tests `vanished`, `chaotic`,
+  `frozen`; promotion `active-tail`, ... (from experiment 2 and the tag-metrics of vibe 000006).
+- Thresholds per state count are not needed while thresholds are normalized (above); a scan
+  mixing state counts (like example-rules) is where it would show.

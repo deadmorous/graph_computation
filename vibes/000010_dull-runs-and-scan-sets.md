@@ -1,10 +1,10 @@
 # Data management: dull runs apart, queries over sets of scans
 
-Created 2026-12-25. Design proposal; milestone 1 detailed below (each milestone is
-detailed just before it is implemented). Related: vibe 000002 (tiers,
-coverage without storing every record), experiment `2026-12-25_trivial-runs` in the data
-repository (the flags `vanished` and `chaotic`), vibe 000011 (sieves that skip dull runs
-early).
+Created 2026-12-25. Design proposal. **Status (2026-12-25): milestone 1, scan sets,
+implemented; the rest (dull runs) superseded by vibe 000011 (staged scans)**, after a
+discussion that dropped flags as data, versions and the rule ledger: what is dull is decided
+per experiment, inside the scan (see 000011, "Decisions"). Related: vibe 000002 (tiers),
+experiment `2026-12-25_trivial-runs` in the data repository.
 
 ## Wanted (user, 2026-12-25)
 
@@ -28,28 +28,10 @@ early).
 
 ## Dull runs
 
-What "dull" is will keep changing, so the decision should be recomputable, and a run once
-dropped should be cheap to get back.
-
-- **Flags as data, versioned.** A flag set (rules over columns, like `flags.py`) with a
-  version; computed into a per-scan side table (`scans/<name>/flags/v<k>.parquet`: run index,
-  flag names), not into the units, so a new version doesn't rewrite scans. A catalog view
-  `runs_kept` = runs without a flag of the current version; the UI uses it by default, with a
-  switch to show everything.
-- **Records of dull runs are replayable.** A run is restored exactly from (scan, index)
-  (vibe 000002), so dropping the records of dull runs loses only the time to recompute them.
-  A finished scan could be split: kept runs stay in `units/`, dull ones move to `dull/` (same
-  layout, not in the default catalog) or are deleted, keeping only the flag table as proof
-  that the run was tried and why it was dull. Not needed at today's size: worth it once
-  queries slow down or disk matters.
-- **A rule ledger** for "is this worth trying?": per rule (and recipe, size), the verdict of
-  the runs tried, which scan holds the evidence, and the flag version. Later scans and the
-  sieves of vibe 000011 consult it to skip rules already found dull. A rule counts as dull
-  only when all its runs tried are dull.
-- **Caution**: flags hide some tagged runs (experiment 2: 34 vanished, 3 chaotic, among them
-  balloons and fir proliferators). The flag set's check against tagged runs (as `flags.py`
-  prints it) should run whenever the set changes, and hidden tagged runs stay visible under
-  "show everything".
+Superseded by vibe 000011. The first proposal here (flags as data in versioned side tables,
+a `runs_kept` view, a rule ledger consulted by later scans) is dropped: experiments stay
+independent, so each scan's description says what it drops, frozen with the scan; there is
+nothing global to version. Dull runs are stored apart (`dull/`), and optionally not at all.
 
 ## Sets of scans
 
@@ -64,19 +46,10 @@ dropped should be cheap to get back.
 
 ## Milestones
 
-1. **Scan sets in the UI**: selection of several scans, named sets. Small, since SQL already
-   spans all scans.
-2. **Flags as data**: a versioned flag set, its side tables, the `runs_kept` view and the
-   UI's default; the check against tagged runs as a command.
-3. **Rule ledger**: per rule, tried and dull or not; used by later scans (with vibe 000011).
-4. **Dull records apart** (only when size calls for it): split or delete dull records of
-   finished scans; replay restores them on demand.
+1. **Scan sets in the UI**: selection of several scans, named sets. Implemented.
 
-## Open questions
-
-- Is a flag set one per data directory (the current definition), or per scan family
-  (corpora of other state counts may need other thresholds)?
-- Should hiding dull runs apply to the tag reports and tag-metrics too, or only to browsing?
+Milestones 2–4 of the first proposal (flags as data, rule ledger, dull records apart) moved,
+changed, to vibe 000011.
 
 ## Milestone 1 in detail: scan sets in the UI (2026-12-25)
 
