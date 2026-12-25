@@ -1,14 +1,16 @@
-// The explorer: a hash router over the pages (scans, runs, run view, playground).
+// The explorer: a hash router over the pages (scans, runs, run view, playground, editor).
 //   #/scans
 //   #/runs?sql=...                     a query (the table)
 //   #/run/<scan>/<index>[?pos=N]       a scan's run (pos: its place in the last query result)
 //   #/view?key=<trajectory>[&pos=N][&step=S]  any trajectory (another size, or typed by
 //                                      hand), optionally at step S
 //   #/play                             the playground: a trajectory from a rule code
+//   #/edit                             the initial-state editor
 
 import { api, el, installKeys, setPageKeys, toast } from "/static/util.js";
 import { renderRuns } from "/static/table.js";
 import { renderRun } from "/static/run.js";
+import { renderEditor } from "/static/editor.js";
 import { TabulatorFull as Tabulator } from "/static/vendor/tabulator/tabulator_esm.min.mjs";
 
 const main = document.getElementById("main");
@@ -56,6 +58,7 @@ async function routeNow() {
       cleanup = await renderRun(page, { key: params.get("key"), pos: params.get("pos"),
                                         step: params.get("step") });
     else if (parts[0] === "play") cleanup = renderPlayground(page);
+    else if (parts[0] === "edit") cleanup = await renderEditor(page);
     else page.append(el("p", {}, "Unknown page. ", el("a", { href: "#/scans" }, "Scans")));
   } catch (e) {
     page.append(el("p", { class: "bad" }, e.message));

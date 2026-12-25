@@ -27,7 +27,7 @@ from ca_gold_pan.labels import Labels, default_author, parse_target
 from ca_gold_pan.presets import BUILTIN, Preset, Presets
 from ca_gold_pan.scan import ScanDir
 from ca_gold_pan.spec import Trajectory
-from ca_gold_pan.store import RecipeStore
+from ca_gold_pan.store import REPO_ROOT, RecipeStore
 
 MAX_PAGE = 10_000
 JS_MAX_SAFE_INTEGER = 2**53 - 1
@@ -374,3 +374,68 @@ def selftest_report(report: dict, request: Request) -> dict:
         raise ValueError("Self-test is not enabled")
     request.app.state.selftest_reports.append(report)
     return {"ok": True}
+
+
+# Example images for the editor's self-test: the page decodes each PNG and compares the
+# states with the field image_loader (C++) makes of it through a recipe.
+SELFTEST_IMAGES = ["life/acorn.png", "simple/special/frog.png", "life/explode.png",
+                   "life/birdpoop.png", "drawings/skull_face_128.png"]
+
+SELFTEST_IMAGE_RECIPE = """\
+graph:
+  nodes:
+    - {name: pattern, type: image_loader}
+    - {name: fit, type: fit_image}
+    - {name: initial_state, type: clamp_states}
+  edges:
+    - [pattern.image, fit.input_image]
+    - [fit.image, initial_state.input_image]
+  inputs:
+    - {name: pattern_file, type: String, value: "PATH", destinations: [pattern.file]}
+    - {name: background, type: I8, value: 0, destinations: [fit.background]}
+    - {name: seed, type: U64, value: 0, destinations: []}
+    - {name: size, type: UintSize, value: {width: 1, height: 1}, destinations: [fit.size]}
+    - {name: state_count, type: U8, value: 2, destinations: [initial_state.state_count]}
+"""
+
+
+@router.get("/selftest/images")
+def selftest_images(request: Request) -> list[dict]:
+    if not request.app.state.selftest:
+        raise ValueError("Self-test is not enabled")
+    images = REPO_ROOT / "examples" / "cell_aut" / "images"
+    out = []
+    for name in SELFTEST_IMAGES:
+        path = images / name
+        png = path.read_bytes()
+        width, height = int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")
+        text = SELFTEST_IMAGE_RECIPE.replace("PATH", str(path))
+        field = core.initial_state(text, width, height, 0, 254)
+        b64 = lambda f: base64.b64encode(np.ascontiguousarray(f, np.uint8).tobytes()).decode()
+        # fit_image centred on a smaller (cropped) and a larger (padded) field
+        fits = [{"width": w, "height": h, "field": b64(core.initial_state(text, w, h, 0, 254))}
+                for w, h in ((width // 2 + 1, height // 3 + 2), (width + 31, height + 10))]
+        out.append({"name": name, "width": width, "height": height,
+                    "png": base64.b64encode(png).decode(), "field": b64(field), "fits": fits})
+    return out
+
+
+class SelftestPng(BaseModel):
+    png: str        # base64
+
+
+@router.post("/selftest/decode")
+def selftest_decode(body: SelftestPng, request: Request) -> dict:
+    """The states image_loader (C++) reads from a PNG the page wrote."""
+    if not request.app.state.selftest:
+        raise ValueError("Self-test is not enabled")
+    import tempfile
+    png = base64.b64decode(body.png)
+    width, height = int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "page.png"
+        path.write_bytes(png)
+        field = core.initial_state(SELFTEST_IMAGE_RECIPE.replace("PATH", str(path)),
+                                   width, height, 0, 254)
+    return {"width": width, "height": height,
+            "field": base64.b64encode(np.ascontiguousarray(field, np.uint8).tobytes()).decode()}

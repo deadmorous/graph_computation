@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ca_gold_pan editor self-test</title>
+</head>
+<body>
+<pre id="log"></pre>
+<script type="module">
+// Checks field_edit.js: PNG decoding against image_loader (C++, /api/selftest/images),
+// PNG files written here read by image_loader (/api/selftest/decode),
+// resizing against fit_image, PNG round trips, brushes, strokes, wrapping, shifts; posts a
+// report (server started with selftest; tests/test_ui.py).
+import * as F from "/static/field_edit.js";
+
+const log = text => { document.getElementById("log").textContent += text + "\n"; };
+const report = { checks: [] };
+function check(name, ok, detail = "") {
+  report.checks.push({ name, ok: !!ok, detail: String(detail) });
+  log(`${ok ? "OK  " : "FAIL"} ${name} ${detail}`);
+}
+const b64 = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
+const equal = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+const firstDiff = (a, b) => a.findIndex((v, i) => v !== b[i]);
+const fieldOf = (w, h, n, rows) => ({ width: w, height: h, n, data: Uint8Array.from(rows.flat()) });
+
+try {
+  // ---- PNG decoding equals image_loader; resizing equals fit_image
+  const r = await fetch("/api/selftest/images");
+  if (!r.ok) throw new Error(await r.text());
+  for (const img of await r.json()) {
+    const d = await F.decodePng(b64(img.png));
+    const want = b64(img.field);
+    check(`decode ${img.name}`, d.width === img.width && d.height === img.height && equal(d.data, want),
+          `${d.width}x${d.height}, first difference at ${firstDiff(d.data, want)}`);
+    const f = F.fieldFromImage(d);
+    for (const fit of img.fits) {
+      const g = F.resized(f, fit.width, fit.height, 0), wantFit = b64(fit.field);
+      check(`resize ${img.name} to ${fit.width}x${fit.height}`, equal(g.data, wantFit),
+            `first difference at ${firstDiff(g.data, wantFit)}`);
+    }
+    // our encoding of the decoded image decodes to the same states and palette
+    const again = await F.decodePng(await F.encodePng(f, d.rgb));
+    check(`re-encode ${img.name}`, equal(again.data, f.data) &&
+          equal(again.rgb, d.rgb.subarray(0, f.n * 3)));
+  }
+
+  // ---- round trips at every bit depth, odd widths
+  for (const n of [2, 3, 4, 5, 16, 17, 254]) {
+    const f = F.makeField(37, 11, n);
+    f.data.forEach((_, i) => { f.data[i] = (i * 7 + 3) % n; });
+    const rgb = new Uint8Array(n * 3).map((_, i) => (i * 5) & 255);
+    const png = await F.encodePng(f, rgb);
+    const d = await F.decodePng(png);
+    check(`round trip ${n} states (bit depth ${F.bitDepthFor(n)})`,
+          png[24] === F.bitDepthFor(n) && equal(d.data, f.data) && equal(d.rgb, rgb));
+    let s = "";
+    for (const v of png) s += String.fromCharCode(v);
+    const rr = await fetch("/api/selftest/decode", { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ png: btoa(s) }) });
+    const cpp = await rr.json();
+    const cppField = rr.ok ? b64(cpp.field) : new Uint8Array(0);
+    check(`image_loader reads our ${n}-state PNG`, rr.ok && equal(cppField, f.data),
+          rr.ok ? `first difference at ${firstDiff(cppField, f.data)}` : JSON.stringify(cpp));
+  }
+
+  // ---- refused files
+  const rgbPng = b64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC");
+  for (const [name, bytes, want] of [["RGB PNG", rgbPng, /paletted/], ["not a PNG", new Uint8Array(20), /Not a PNG/]]) {
+    let message = "";
+    try { await F.decodePng(bytes); } catch (e) { message = e.message; }
+    check(`refuses ${name}`, want.test(message), message);
+  }
+
+  // ---- brushes
+  const spans = b => b.rows.map(r => `${r.dy}:${r.x0}..${r.x1}`).join(" ");
+  check("square brush 3", spans(F.makeBrush("square", 3)) === "-1:-1..1 0:-1..1 1:-1..1");
+  check("square brush 2", spans(F.makeBrush("square", 2)) === "-1:-1..0 0:-1..0");
+  check("round brush 5", spans(F.makeBrush("round", 5)) === "-2:-1..1 -1:-2..2 0:-2..2 1:-2..2 2:-1..1");
+  check("round brush 4", spans(F.makeBrush("round", 4)) === "-2:-1..0 -1:-2..1 0:-2..1 1:-1..0");
+  const big = F.makeBrush("round", 500);
+  const cells = big.rows.reduce((s, r) => s + r.x1 - r.x0 + 1, 0);
+  check("round brush 500: area near pi r^2", Math.abs(cells / (Math.PI * 250 * 250) - 1) < 0.01, cells);
+
+  // ---- stamp and stroke wrap on the torus
+  let f = F.makeField(5, 4, 2);
+  F.stamp(f, 0, 0, F.makeBrush("square", 3), 1);
+  check("stamp wraps", equal(f.data, fieldOf(5, 4, 2, [[1, 1, 0, 0, 1], [1, 1, 0, 0, 1],
+                                                       [0, 0, 0, 0, 0], [1, 1, 0, 0, 1]]).data));
+  f = F.makeField(8, 3, 3);
+  const pen = F.makeBrush("square", 1);
+  F.stamp(f, 6, 1, pen, 2);
+  F.strokeTo(f, 6, 1, 10, 1, pen, 2);     // 7, 8 = 0, 9 = 1, 10 = 2 (wrapped)
+  check("stroke wraps", equal(f.data, fieldOf(8, 3, 3, [[0, 0, 0, 0, 0, 0, 0, 0],
+                                                        [2, 2, 2, 0, 0, 0, 2, 2],
+                                                        [0, 0, 0, 0, 0, 0, 0, 0]]).data));
+  f = F.makeField(9, 9, 2);
+  F.stamp(f, 0, 0, pen, 1);
+  F.strokeTo(f, 0, 0, 8, 8, pen, 1);
+  check("diagonal stroke has no gaps", f.data.reduce((s, v) => s + v, 0) === 9);
+
+  // ---- copy, paste, fill, shift
+  f = F.makeField(4, 4, 5);
+  F.pasteBlock(f, fieldOf(2, 2, 5, [[1, 2], [3, 4]]), 3, 3);
+  check("paste wraps", f.data[15] === 1 && f.data[12] === 2 && f.data[3] === 3 && f.data[0] === 4);
+  check("copy wraps", equal(F.copyRect(f, 3, 3, 2, 2).data, [1, 2, 3, 4]));
+  let refused = false;
+  try { F.pasteBlock(F.makeField(2, 2, 2), fieldOf(1, 1, 5, [[4]]), 0, 0); } catch { refused = true; }
+  check("paste refuses states not below n", refused);
+  F.fillRect(f, 3, 3, 2, 2, 0);
+  check("fill wraps", F.maxState(f) === 0);
+  const g = fieldOf(3, 2, 6, [[0, 1, 2], [3, 4, 5]]);
+  check("shift (1, 1)", equal(F.shifted(g, 1, 1).data, [5, 3, 4, 2, 0, 1]));
+  check("shift (-1, 0)", equal(F.shifted(g, -1, 0).data, [1, 2, 0, 4, 5, 3]));
+  check("shift by the size is identity", equal(F.shifted(g, 3, -4).data, g.data));
+  check("rect from corners", JSON.stringify(F.rectFromCorners(g, 2, 5, -1, 1)) ===
+        JSON.stringify({ x: 0, y: 1, w: 3, h: 1 }));
+} catch (e) {
+  report.error = String(e.stack || e);
+  log("ERROR " + report.error);
+}
+await fetch("/api/selftest/report", { method: "POST", headers: { "Content-Type": "application/json" },
+                                      body: JSON.stringify({ page: "editor", ...report }) });
+log("reported");
+</script>
+</body>
+</html>

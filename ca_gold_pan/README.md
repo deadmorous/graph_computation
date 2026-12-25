@@ -358,7 +358,15 @@ ca_gold_pan ui --port 8800 --no-browser
   comma) in the wrong row, flies to its own row; a comment box; changed aspects are tinted, Save
   writes them; a "seen" button; links to related observations, opening that size at that
   step, `#/view?key=...&step=N`), "Open in gc_visual", "Check against C++"; *Playground*: any
-  rule code from any stored recipe.
+  rule code from any stored recipe; *Editor* (`#/edit`, vibe 000009): an initial state of N
+  states on a torus, painted with a square or round pencil (1–500 cells; left button the
+  primary state, right button the secondary, chosen on the palette), zoomed with the wheel
+  about the cursor, panned with the middle button or Space + drag, shifted cyclically with
+  Shift + drag or the arrow keys; rectangle selection, copy, cut, paste (a floating block a
+  click places, wrapping across the edges), undo; new, resize (centred, as the `fit_image`
+  node) and the number of states; paletted PNG files loaded (palette index = state, the
+  image's colours kept) and saved (the smallest bit depth for the states). The field of the
+  last visit is kept in the browser (fields up to 2^20 cells).
 - **Keys:** `?` lists them (they are also in the buttons' tooltips). In the run view: `j` /
   `k` next / previous run of the query result, `Space` play, `0` toggles `seen` in overall, `s` save, `,` / `.` slower / faster; in the table `f` adds a filter. Unsaved marks are saved
   when you leave a run. `j` / `k` walk the filtered result. Back in the table ("back to the
@@ -374,4 +382,7 @@ ca_gold_pan ui --port 8800 --no-browser
 - **Code:** `python/ca_gold_pan/ui/` (`server.py`, `api.py`, `static/`); no build step:
   plain ES modules with the vendored libraries Tabulator and uPlot
   (`static/vendor/VERSIONS.md`). `tests/test_ui.py` checks the viewer against `ca::step` in
-  headless Chrome (software WebGL) when Chrome or Chromium is installed.
+  headless Chrome (software WebGL) when Chrome or Chromium is installed, and the editor's
+  field functions (`static/field_edit.js`, page `static/editor_selftest.html`): PNG decoding
+  against `image_loader`, PNG files it writes read by `image_loader`, resizing against
+  `fit_image`, brushes and wrapping.

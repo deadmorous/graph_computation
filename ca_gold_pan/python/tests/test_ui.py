@@ -247,9 +247,9 @@ def _chrome() -> str | None:
     return None
 
 
-@pytest.mark.skipif(_chrome() is None, reason="no Chrome or Chromium installed")
-def test_viewer_in_headless_chrome(data_dir, tmp_path):
-    """The page's WebGL stepping equals ca::step (software WebGL, so no GPU is needed)."""
+def _page_report(page: str, chrome_dir) -> dict:
+    """Serves the UI with the self-test API, opens `page` in headless Chrome (software WebGL,
+    so no GPU is needed) and returns the report the page posts."""
     import uvicorn
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -266,10 +266,10 @@ def test_viewer_in_headless_chrome(data_dir, tmp_path):
                 break
             time.sleep(0.05)
         chrome = subprocess.Popen(
-            [_chrome(), "--headless=new", f"--user-data-dir={tmp_path / 'chrome'}",
+            [_chrome(), "--headless=new", f"--user-data-dir={chrome_dir}",
              "--no-first-run", "--use-gl=angle", "--use-angle=swiftshader",
              "--enable-unsafe-swiftshader",
-             f"http://127.0.0.1:{port}/selftest.html?token={TOKEN}"],
+             f"http://127.0.0.1:{port}/{page}?token={TOKEN}"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(600):
             if app.state.selftest_reports:
@@ -278,16 +278,34 @@ def test_viewer_in_headless_chrome(data_dir, tmp_path):
         assert app.state.selftest_reports, "no report from the page within 60 s"
         report = app.state.selftest_reports[0]
         print(json.dumps(report))
-        assert "error" not in report, report
-        assert len(report["checks"]) == 4
-        for check in report["checks"]:
-            assert check["equal"], json.dumps(check)
+        return report
     finally:
         if chrome is not None:
             chrome.terminate()
             chrome.wait(10)
         server.should_exit = True
         thread.join(10)
+
+
+@pytest.mark.skipif(_chrome() is None, reason="no Chrome or Chromium installed")
+def test_viewer_in_headless_chrome(data_dir, tmp_path):
+    """The page's WebGL stepping equals ca::step."""
+    report = _page_report("selftest.html", tmp_path / "chrome")
+    assert "error" not in report, report
+    assert len(report["checks"]) == 4
+    for check in report["checks"]:
+        assert check["equal"], json.dumps(check)
+
+
+@pytest.mark.skipif(_chrome() is None, reason="no Chrome or Chromium installed")
+def test_editor_functions_in_headless_chrome(data_dir, tmp_path):
+    """field_edit.js: PNG decoding equals image_loader, resizing equals fit_image, round
+    trips, brushes, wrapping."""
+    report = _page_report("static/editor_selftest.html", tmp_path / "chrome")
+    assert "error" not in report, report
+    failed = [c for c in report["checks"] if not c["ok"]]
+    assert not failed, json.dumps(failed)
+    assert len(report["checks"]) >= 40
 
 
 def test_filters_and_presets(client, scan):
