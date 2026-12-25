@@ -44,8 +44,9 @@ deterministic: randomness only from `seed`.
 Presets are in `recipes/` (`fill-uniform`, `fill-sparse`, `pixel-1`, `pixel-0-on-1`,
 `patch-5`, `disk-16`).
 
-Recipes are frozen in a **store**, `$CA_GOLD_PAN_DATA/store` (default
-`~/ca_gold_pan_local/store`): each recipe is kept under the SHA-256 of its text, files it
+Recipes are frozen in a **store**, `$CA_GOLD_PAN_DATA/store` (the data directory
+`$CA_GOLD_PAN_DATA` defaults to `ca_gold_pan_data` next to this repository, e.g.
+`~/my/ca_gold_pan_data` for `~/my/graph_computation`; it can be a git repository of its own): each recipe is kept under the SHA-256 of its text, files it
 refers to are copied under the hash of their contents, and names map to ids. The store only
 grows, so a recipe id in a record always means the same recipe. Records also hold `init_hash`,
 the hash of the initial field, which `gc` / `show` check.

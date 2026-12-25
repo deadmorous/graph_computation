@@ -1,6 +1,6 @@
 """The recipe store: initial-state recipes frozen by content.
 
-Layout of the store directory (`$CA_GOLD_PAN_DATA/store`, default `~/ca_gold_pan_local/store`):
+Layout of the store directory (`$CA_GOLD_PAN_DATA/store`, see `data_dir`):
 
     recipes/<id>.gc     a recipe; <id> is the SHA-256 (hex) of the file's bytes
     files/<sha256><ext> files recipes refer to (e.g. images for image_loader)
@@ -28,12 +28,29 @@ import _ca_gold_pan as core
 
 STORE_PREFIX = "store:"
 PRESETS_DIR = Path(__file__).resolve().parents[2] / "recipes"
+# The graph_computation repository; the data directory defaults to a sibling of it.
+REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_DATA_NAME = "ca_gold_pan_data"
+OLD_DEFAULT_DATA = Path.home() / "ca_gold_pan_local"  # the default until 2026-12-25
 _ID_RE = re.compile(r"^[0-9a-f]{8,64}$")
 
 
 def data_dir() -> Path:
-    """The local data directory: $CA_GOLD_PAN_DATA, default ~/ca_gold_pan_local."""
-    return Path(os.environ.get("CA_GOLD_PAN_DATA", Path.home() / "ca_gold_pan_local"))
+    """The data directory: $CA_GOLD_PAN_DATA, default `ca_gold_pan_data` next to the
+    graph_computation repository (e.g. ~/my/ca_gold_pan_data for ~/my/graph_computation).
+
+    Raises FileNotFoundError if the default is missing while the old default
+    ~/ca_gold_pan_local exists, so data is not silently written to a new, empty place."""
+    env = os.environ.get("CA_GOLD_PAN_DATA")
+    if env:
+        return Path(env)
+    path = REPO_ROOT.parent / DEFAULT_DATA_NAME
+    if not path.exists() and OLD_DEFAULT_DATA.is_dir():
+        raise FileNotFoundError(
+            f"the data directory is now {path} by default, but the data is still in "
+            f"{OLD_DEFAULT_DATA}: move it (mv {OLD_DEFAULT_DATA} {path}) or set "
+            f"CA_GOLD_PAN_DATA={OLD_DEFAULT_DATA}")
+    return path
 
 
 def sha256(data: bytes) -> str:

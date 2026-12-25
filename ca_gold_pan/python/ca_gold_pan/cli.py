@@ -659,7 +659,8 @@ def make_parser() -> argparse.ArgumentParser:
     p = sub.add_parser(
         "recipe", help="manage initial-state recipes in the store",
         description="Initial-state recipes are gc graphs frozen in the store "
-                    "($CA_GOLD_PAN_DATA/store, default ~/ca_gold_pan_local/store).")
+                    "($CA_GOLD_PAN_DATA/store; the data directory defaults to ca_gold_pan_data "
+                    "next to the graph_computation repository).")
     rsub = p.add_subparsers(dest="recipe_command", required=True, metavar="<recipe command>")
     q = rsub.add_parser("add", help="add a recipe file (and files it refers to)")
     q.add_argument("file", help="the recipe, a .gc file")
