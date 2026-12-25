@@ -41,7 +41,8 @@ class Data:
 
     @property
     def store(self) -> RecipeStore:
-        return RecipeStore(self.root / "store")
+        """The store, falling back to the scratch store (recipes of trial runs)."""
+        return RecipeStore.with_scratch(self.root)
 
     @property
     def labels(self) -> Labels:
@@ -233,7 +234,8 @@ def trajectory(request: Request, key: str, size: str | None = None,
               "init_name": d.store.name_of(t.init_recipe), "width": t.width,
               "height": t.height, "seed": t.seed, "state_count": int(n),
               "count_self": bool(count_self), "table": [int(v) for v in table],
-              "no_change": NO_CHANGE, "init_hash_ok": None}
+              "no_change": NO_CHANGE, "init_hash_ok": None,
+              "scratch": d.store.is_scratch(t.init_recipe)}
     if run is not None:
         name, _, index = run.rpartition(":")
         scan = d.scan(name)
@@ -272,6 +274,35 @@ def trajectory_check(body: CheckRequest, request: Request) -> dict:
 @router.get("/recipes")
 def recipes(request: Request) -> list[dict]:
     return [{"id": r.id, "name": r.name} for r in data(request).store.list()]
+
+
+class ImageRecipeRequest(BaseModel):
+    png: str                          # base64 of a paletted PNG
+    padding: int = Field(0, ge=0, le=253)
+    name: str | None = None
+    scratch: bool = True
+
+
+@router.post("/recipes/image")
+def image_recipe(body: ImageRecipeRequest, request: Request) -> dict:
+    """The recipe of an image centred on the field, padded with a state (vibes/000009):
+    in the scratch store for a trial run (`scratch`), else in the store, optionally named.
+    A recipe already in the store is used as it is."""
+    store = data(request).store
+    try:
+        png = base64.b64decode(body.png, validate=True)
+    except ValueError:
+        raise ValueError("The image is not valid base64")
+    if body.scratch:
+        if body.name:
+            raise ValueError("A recipe of a trial run has no name: save it to name it")
+        stored = store.scratch.add_image(png, body.padding)
+        if store.has(stored.id):
+            stored = store.get(stored.id)
+    else:
+        stored = store.add_image(png, body.padding, body.name or None)
+    return {"id": stored.id, "name": store.name_of(stored.id),
+            "scratch": store.is_scratch(stored.id)}
 
 
 @router.get("/aspects")
@@ -315,13 +346,17 @@ def tags(request: Request) -> list[dict]:
 def set_marks(body: MarksRequest, request: Request) -> dict:
     """Sets the tags of aspects (an empty list or `remove` removes a mark) and the comment;
     returns the target's labels as GET /marks does."""
-    labels = data(request).labels
-    parse_target(body.target)
+    d = data(request)
+    labels = d.labels
+    t = parse_target(body.target)
     if set(body.tags) & set(body.remove):
         raise ValueError("An aspect can't be set and removed at once")
     if not body.tags and not body.remove and body.comment is None:
         raise ValueError("Nothing to save")
     changes = {**body.tags, **{a: [] for a in body.remove}}
+    # a mark means the recipe is in use: a recipe of a trial run moves into the store
+    if d.store.is_scratch(t.init_recipe):
+        d.store.promote(t.init_recipe)
     if changes:
         labels.set_marks(body.target, changes, run=body.run, step=body.step)
     if body.comment is not None:

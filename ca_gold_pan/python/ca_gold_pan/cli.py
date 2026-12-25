@@ -55,6 +55,51 @@ def cmd_recipe_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def recipe_references(data: Path) -> set[str]:
+    """Recipe ids referred to by the scans (spec.json) and by every line of the labels files
+    (marks, comments, old formats), current or not."""
+    import csv
+    from ca_gold_pan.labels import parse_target
+    ids = set()
+    for spec in (data / "scans").glob("*/spec.json"):
+        ids |= {r["id"] for r in json.loads(spec.read_text()).get("recipes", [])}
+    labels = Labels(data / "labels")
+    for path in (labels.marks_path, labels.comments_path, labels.legacy_marks_path,
+                 labels.archived_marks_path):
+        if path.exists():
+            with open(path, newline="") as f:
+                for row in csv.DictReader(f):
+                    try:
+                        ids.add(parse_target(row["target"]).init_recipe)
+                    except (KeyError, LabelsError):
+                        pass
+    return ids
+
+
+def cmd_recipe_prune(args: argparse.Namespace) -> int:
+    data = data_dir()
+    store = RecipeStore.with_scratch(data)
+    recipes, files = store.prune(recipe_references(data), apply=args.apply, named=args.named)
+    verb = "removed" if args.apply else "would remove"
+    for rid, names in recipes:
+        print(f"{verb} recipe {rid}" + (f" (named {', '.join(names)})" if names else ""))
+    for f in files:
+        print(f"{verb} {f}")
+    scratch = store.scratch.root
+    scratch_count = len(list(store.scratch.recipes_dir.glob("*.gc"))) \
+        if store.scratch.recipes_dir.exists() else 0
+    if args.scratch:
+        if args.apply and scratch.exists():
+            shutil.rmtree(scratch)
+        print(f"{verb} the scratch store {scratch} ({scratch_count} recipes)")
+    elif scratch_count:
+        print(f"the scratch store {scratch} holds {scratch_count} recipes of trial runs "
+              "(--scratch empties it)", file=sys.stderr)
+    print(f"{len(recipes)} recipes, {len(files)} files {verb} from {store.root}"
+          + ("" if args.apply else " (a dry run: --apply removes them)"), file=sys.stderr)
+    return 0
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     rules = run_mod.rules_from(args.rule, args.rule_file, args.rule_dir)
     canonical = args.flip_sym != "off"
@@ -668,6 +713,21 @@ def make_parser() -> argparse.ArgumentParser:
     q.set_defaults(func=cmd_recipe_add)
     q = rsub.add_parser("list", help="list stored recipes")
     q.set_defaults(func=cmd_recipe_list)
+    q = rsub.add_parser(
+        "prune", help="remove unnamed recipes nothing refers to (a dry run unless --apply)",
+        description="Lists, and with --apply removes, the recipes of the store that have no "
+                    "name and are referred to by no scan (spec.json), line of the marks or "
+                    "comments files, or flipped variant, then the files no remaining recipe "
+                    "refers to. With --named, named recipes count too (presets and their ~flip "
+                    "twins are always kept); their names are removed with them. Recipes of "
+                    "trial runs (the "
+                    "web UI's editor) are in the scratch store $CA_GOLD_PAN_DATA/tmp/store "
+                    "until saved or marked; --scratch empties it.")
+    q.add_argument("--apply", action="store_true", help="remove (default: only list)")
+    q.add_argument("--scratch", action="store_true", help="also empty the scratch store")
+    q.add_argument("--named", action="store_true",
+                   help="named recipes too, if nothing else refers to them (not presets)")
+    q.set_defaults(func=cmd_recipe_prune)
 
     p = sub.add_parser(
         "run", help="run rules x initial states x sizes x seeds, write JSON lines",

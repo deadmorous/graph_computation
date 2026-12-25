@@ -6,9 +6,15 @@ Layout of the store directory (`$CA_GOLD_PAN_DATA/store`, see `data_dir`):
     files/<sha256><ext> files recipes refer to (e.g. images for image_loader)
     names.yaml          human names -> recipe ids (names may move, ids never change)
 
-The store only grows: nothing in it is rewritten, so runs referring to a recipe id always
-mean the same recipe. A recipe referring to files is stored with those references rewritten
-to `store:files/<sha256><ext>`; `resolved_text()` turns them into absolute paths for running.
+Nothing in the store is rewritten, so runs referring to a recipe id always mean the same
+recipe; only recipes nothing refers to may be removed (`prune`). A recipe referring to files
+is stored with those references rewritten to `store:files/<sha256><ext>`; `resolved_text()`
+turns them into absolute paths for running.
+
+A scratch store (`$CA_GOLD_PAN_DATA/tmp/store`, same layout, not under version control)
+holds recipes of trial runs, e.g. an image from the web UI's editor that may never be kept.
+A store given a scratch store falls back to it for recipes it doesn't hold (the web UI's
+does); `promote()` moves a recipe into the store, keeping its id (vibes/000009).
 
 See vibes/000003_scanner-plan.md, M1.
 """
@@ -64,9 +70,86 @@ class StoredRecipe:
     path: Path
 
 
+# A recipe of a paletted PNG image (palette index = state) centred on the field, padded with
+# a state (vibes/000009). fit_image is the recipe's initial_state: no clamping, so a field
+# with a state not below the rule's state count is refused when run.
+IMAGE_RECIPE = """\
+# Initial-state recipe: a {width}x{height} paletted image (palette index = state) centred on
+# the field, padded with state {padding}. Made by the ca_gold_pan editor.
+graph:
+  nodes:
+    - name: image
+      type: image_loader
+    - name: initial_state
+      type: fit_image
+  edges:
+    - [image.image, initial_state.input_image]
+  inputs:
+    - name: image_file
+      type: String
+      value: "{file}"
+      destinations: [image.file]
+    - name: padding
+      type: I8
+      value: {padding_i8}
+      destinations: [initial_state.background]
+    - name: seed
+      type: U64
+      value: 0
+      destinations: []
+    - name: size
+      type: UintSize
+      value: {{width: {width}, height: {height}}}
+      destinations: [initial_state.size]
+    - name: state_count
+      type: U8
+      value: 2
+      destinations: []
+"""
+
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+_FILE_REF_RE = re.compile(re.escape(STORE_PREFIX) + r"(files/[0-9a-f]{64}[^\s\"']*)")
+MAX_IMAGE_SIDE = 8192
+
+
+def png_info(png: bytes) -> tuple[int, int]:
+    """(width, height) of a paletted PNG; ValueError for anything else."""
+    if png[:8] != b"\x89PNG\r\n\x1a\n" or png[12:16] != b"IHDR":
+        raise ValueError("Not a PNG file")
+    width, height = int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")
+    depth, color_type, interlace = png[24], png[25], png[28]
+    if color_type != 3:
+        raise ValueError("Only paletted PNG images can make a recipe (palette index = state)")
+    if depth not in (1, 2, 4, 8) or interlace != 0:
+        raise ValueError(f"Unsupported PNG: bit depth {depth}, interlace {interlace}")
+    if not (1 <= width <= MAX_IMAGE_SIDE and 1 <= height <= MAX_IMAGE_SIDE):
+        raise ValueError(f"Image sides: 1 to {MAX_IMAGE_SIDE}, not {width}x{height}")
+    return width, height
+
+
 class RecipeStore:
-    def __init__(self, root: Path | None = None):
+    def __init__(self, root: Path | None = None, scratch: RecipeStore | None = None):
         self.root = Path(root) if root is not None else data_dir() / "store"
+        self.scratch = scratch
+
+    @classmethod
+    def with_scratch(cls, data: Path | None = None) -> RecipeStore:
+        """The store of a data directory falling back to its scratch store."""
+        data = Path(data) if data is not None else data_dir()
+        return cls(data / "store", scratch=cls(data / "tmp" / "store"))
+
+    def has(self, recipe_id: str) -> bool:
+        """Whether this store itself (not its scratch store) holds the recipe."""
+        return _ID_RE.match(recipe_id) is not None and \
+            (self.recipes_dir / f"{recipe_id}.gc").exists()
+
+    def is_scratch(self, recipe_id: str) -> bool:
+        """Whether the recipe is only in the scratch store."""
+        return self.scratch is not None and not self.has(recipe_id) and \
+            self.scratch.has(recipe_id)
+
+    def _owner(self, recipe_id: str) -> RecipeStore:
+        return self.scratch if self.is_scratch(recipe_id) else self
 
     # ---- paths
 
@@ -167,6 +250,8 @@ class RecipeStore:
     # ---- looking up
 
     def get(self, recipe_id: str) -> StoredRecipe:
+        if self.is_scratch(recipe_id):
+            return self.scratch.get(recipe_id)
         path = self.recipes_dir / f"{recipe_id}.gc"
         if not path.exists():
             raise KeyError(f"No recipe {recipe_id} in the store {self.root}")
@@ -183,8 +268,11 @@ class RecipeStore:
         names = self.names()
         if ref in names:
             return StoredRecipe(names[ref], ref, self.recipes_dir / f"{names[ref]}.gc")
-        if _ID_RE.match(ref) and self.recipes_dir.exists():
-            matches = [p.stem for p in self.recipes_dir.glob(f"{ref}*.gc")]
+        if _ID_RE.match(ref):
+            matches = ([p.stem for p in self.recipes_dir.glob(f"{ref}*.gc")]
+                       if self.recipes_dir.exists() else [])
+            if not matches and self.scratch is not None and self.scratch.recipes_dir.exists():
+                matches = [p.stem for p in self.scratch.recipes_dir.glob(f"{ref}*.gc")]
             if len(matches) == 1:
                 return self.get(matches[0])
             if len(matches) > 1:
@@ -201,7 +289,8 @@ class RecipeStore:
 
     def resolved_text(self, recipe_id: str) -> str:
         """The recipe's text with store references replaced by absolute paths."""
-        return self._resolve_file_refs(self.text(recipe_id), check=True)
+        owner = self._owner(recipe_id)
+        return owner._resolve_file_refs(owner.text(recipe_id), check=True)
 
     def _resolve_file_refs(self, text: str, check: bool) -> str:
         def replace(m: re.Match) -> str:
@@ -209,7 +298,106 @@ class RecipeStore:
             if check and not path.exists():
                 raise FileNotFoundError(f"File {path} referred to by a recipe is missing")
             return str(path)
-        return re.sub(re.escape(STORE_PREFIX) + r"(files/[0-9a-f]{64}[^\s\"']*)", replace, text)
+        return _FILE_REF_RE.sub(replace, text)
+
+    # ---- images, the scratch store, pruning (vibes/000009)
+
+    def check_new_name(self, name: str, recipe_id: str | None = None) -> None:
+        """Refuses a name for a new recipe: not a valid name, a preset's, or the name of
+        another recipe."""
+        if not NAME_RE.match(name):
+            raise ValueError(f"Invalid recipe name '{name}': letters, digits, '.', '_', '-'")
+        if (PRESETS_DIR / f"{name}.gc").exists():
+            raise ValueError(f"'{name}' is the name of a preset recipe")
+        current = self.names().get(name)
+        if current is not None and current != recipe_id:
+            raise ValueError(f"The name '{name}' is taken by recipe {current}")
+
+    def add_image(self, png: bytes, padding: int, name: str | None = None) -> StoredRecipe:
+        """Adds the recipe of a paletted PNG image centred on the field and padded with
+        state `padding` (`IMAGE_RECIPE`); the image goes into the store's files."""
+        width, height = png_info(png)
+        if not (isinstance(padding, int) and 0 <= padding <= 253):
+            raise ValueError(f"Padding state: 0 to 253, not {padding}")
+        stored = f"files/{sha256(png)}.png"
+        target = self.root / stored
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(".tmp")
+            tmp.write_bytes(png)
+            tmp.replace(target)
+        text = IMAGE_RECIPE.format(width=width, height=height, padding=padding,
+                                   padding_i8=padding - 256 if padding > 127 else padding,
+                                   file=STORE_PREFIX + stored)
+        recipe_id = sha256(text.encode())
+        if name is not None:
+            self.check_new_name(name, recipe_id)
+        return self.add_text(text, name)
+
+    def promote(self, recipe_id: str) -> StoredRecipe:
+        """Moves a recipe of the scratch store, and the files it refers to, into this store
+        (the id stays); a recipe already here is returned as it is."""
+        if self.has(recipe_id):
+            return self.get(recipe_id)
+        if not self.is_scratch(recipe_id):
+            raise KeyError(f"No recipe {recipe_id} in the store or its scratch store")
+        text = self.scratch.text(recipe_id)
+        for ref in _FILE_REF_RE.findall(text):
+            source, target = self.scratch.root / ref, self.root / ref
+            if not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target.with_suffix(".tmp"))
+                target.with_suffix(".tmp").replace(target)
+        self.recipes_dir.mkdir(parents=True, exist_ok=True)
+        target = self.recipes_dir / f"{recipe_id}.gc"
+        shutil.copyfile(self.scratch.recipes_dir / f"{recipe_id}.gc", target.with_suffix(".tmp"))
+        target.with_suffix(".tmp").replace(target)
+        return self.get(recipe_id)
+
+    def prune(self, keep: set[str], apply: bool = False, named: bool = False
+              ) -> tuple[list[tuple[str, list[str]]], list[str]]:
+        """Recipes not in `keep` (ids referred to elsewhere: scans, labels) and not the source
+        of a remaining flipped variant, without a name unless `named` (presets and their
+        `~flip` twins are always kept); then files no remaining recipe refers to.
+        Returns ([(recipe id, its names)], [file paths relative to the store]); with `apply`
+        they are removed, and so are the names of removed recipes."""
+        recipes = self.list()
+        names_of: dict[str, list[str]] = {}
+        for name, rid in self.names().items():
+            names_of.setdefault(rid, []).append(name)
+        presets = set(preset_names())
+
+        def removable(r: StoredRecipe) -> bool:
+            names = names_of.get(r.id, [])
+            if any(n in presets or n.removesuffix("~flip") in presets for n in names):
+                return False
+            return r.id not in keep and (named or not names)
+
+        gone_ids = {r.id for r in recipes if removable(r)}
+        while True:     # a source stays as long as one of its flipped variants does
+            sources = {recipe_meta(r.path.read_text()).get("flipped_from")
+                       for r in recipes if r.id not in gone_ids}
+            if not gone_ids & sources:
+                break
+            gone_ids -= sources
+        gone = [r for r in recipes if r.id in gone_ids]
+        referred = {ref for r in recipes if r.id not in gone_ids
+                    for ref in _FILE_REF_RE.findall(r.path.read_text())}
+        files = sorted(f"files/{p.name}" for p in self.files_dir.glob("*")
+                       if p.is_file() and f"files/{p.name}" not in referred) \
+            if self.files_dir.exists() else []
+        if apply:
+            for r in gone:
+                r.path.unlink()
+            for f in files:
+                (self.root / f).unlink()
+            names = self.names()
+            if any(rid in gone_ids for rid in names.values()):
+                left = {n: rid for n, rid in names.items() if rid not in gone_ids}
+                tmp = self.names_file.with_suffix(".tmp")
+                tmp.write_text(yaml.safe_dump(dict(sorted(left.items())), sort_keys=False))
+                tmp.replace(self.names_file)
+        return [(r.id, sorted(names_of.get(r.id, []))) for r in gone], files
 
     # ---- flip symmetry
 

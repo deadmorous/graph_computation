@@ -114,6 +114,7 @@ ca_gold_pan gc --spec '{"rule": "2n:00-100000", "init_recipe": "fill-uniform",
     "seed": 1, "width": 64, "height": 64}' -o life.gc
 ca_gold_pan recipe add my_pattern.gc              # freeze a recipe; or pass it to --init
 ca_gold_pan recipe list
+ca_gold_pan recipe prune [--apply] [--named] [--scratch]   # recipes nothing refers to
 ca_gold_pan columns --doc                         # the column registry
 ca_gold_pan metrics
 ca_gold_pan version
@@ -123,7 +124,16 @@ ca_gold_pan version
 `rule_flipped`, `rule_family`, `rule_index`, `rule_origin`), the initial state (`init_recipe`,
 `init_name`), `seed`, `width`, `height`, `steps`, `time_bins`, `code_version`, then
 `init_hash` and the metric columns. The **trajectory** (rule, init_recipe, size, seed) is all
-a replay needs; `gc --spec` takes exactly these keys (and optionally `init_hash`). Runs are grouped into batches by state count and size; results don't
+a replay needs; `gc --spec` takes exactly these keys (and optionally `init_hash`).
+Recipes live in the store (`$CA_GOLD_PAN_DATA/store`, content-addressed: the id is the
+SHA-256 of the recipe, files it refers to are frozen under `files/`). Recipes of trial runs
+(the web UI's editor) go to the scratch store `$CA_GOLD_PAN_DATA/tmp/store` instead, which
+only the web UI reads; saving (editor) or marking (run view) moves such a recipe into the
+store under the same id. `recipe prune` lists (removes with `--apply`) recipes without a name
+that no scan (`spec.json`), line of the marks or comments files, or flipped variant refers
+to, and then the files (images) no remaining recipe refers to; `--named` lists named recipes
+nothing refers to as well (not the presets and their `~flip` twins) and removes their names
+with them; `--scratch` empties the scratch store. Runs are grouped into batches by state count and size; results don't
 depend on the number of threads. `show` uses `$CA_GOLD_PAN_GC_VISUAL`, set by the launcher to
 the build's `gc_visual` when it is built.
 
@@ -366,7 +376,11 @@ ca_gold_pan ui --port 8800 --no-browser
   click places, wrapping across the edges), undo; new, resize (centred, as the `fit_image`
   node) and the number of states; paletted PNG files loaded (palette index = state, the
   image's colours kept) and saved (the smallest bit depth for the states). The field of the
-  last visit is kept in the browser (fields up to 2^20 cells).
+  last visit is kept in the browser (fields up to 2^20 cells). The run panel: a rule code,
+  the run's size (default: the field's) and a padding state (default 0) for a field larger
+  than the image (the image is centred, cropped if larger); "Run ▶" opens the run in a new
+  tab with a trial recipe (scratch store; the run view says "unsaved recipe"), "Save recipe"
+  puts the recipe (image and padding) into the store, with an optional name.
 - **Keys:** `?` lists them (they are also in the buttons' tooltips). In the run view: `j` /
   `k` next / previous run of the query result, `Space` play, `0` toggles `seen` in overall, `s` save, `,` / `.` slower / faster; in the table `f` adds a filter. Unsaved marks are saved
   when you leave a run. `j` / `k` walk the filtered result. Back in the table ("back to the

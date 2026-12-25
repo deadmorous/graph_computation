@@ -409,6 +409,11 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
       const navNow = JSON.parse(sessionStorage.getItem("nav") ?? "null");
       if (navNow) sessionStorage.setItem("nav", JSON.stringify({ ...navNow, marksChanged: true }));
       if (!quiet) toast("Saved");
+      if (scratchNote && meta.scratch) {
+        meta.scratch = false;
+        scratchNote.textContent = "recipe saved to the store";
+        scratchNote.className = "good";
+      }
       return true;
     } catch (e) { toast("Not saved: " + e.message, true); return false; }
   }
@@ -499,6 +504,11 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
   }
   const posText = pos !== null && total !== null ? `${pos + 1} / ${total}` : "";
   const title = runId ? `Run ${runId}` : "Trajectory";
+  // a recipe of a trial run (the editor) lives in the scratch store until marked or saved
+  const scratchNote = meta.scratch ? el("span", {
+    class: "dirty", title: "The initial state is a trial recipe of the editor (scratch store, " +
+      "not under version control). Saving a mark or comment moves it into the store; so " +
+      "does \"Save recipe\" in the editor." }, "unsaved recipe") : null;
   root.append(
     el("div", { class: "run-head" },
        el("h1", {}, title),
@@ -506,7 +516,8 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
        el("span", { class: "dim" }, posText),
        el("button", { onclick: () => go(1), title: "Next run of the result" + keyHint({ key: "j" }), disabled: pos === null }, "next ▶"),
        nav ? el("a", { href: runsHash(nav.sql, nav.filters ?? []) }, "back to the table") : null,
-       el("span", { class: "dim mono" }, `${meta.rule}  ${meta.init_name ?? ""}  ${meta.width}×${meta.height}  seed ${meta.seed}`)),
+       el("span", { class: "dim mono" }, `${meta.rule}  ${meta.init_name ?? ""}  ${meta.width}×${meta.height}  seed ${meta.seed}`),
+       scratchNote),
     el("div", { class: "run-layout" },
        viewerColumn = el("div", { class: "viewer-column" },
           el("div", { class: "controls" },

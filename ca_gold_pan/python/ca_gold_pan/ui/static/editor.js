@@ -2,7 +2,7 @@
 // torus, select, copy and paste, shift it cyclically, load and save paletted PNG files.
 // The field operations are in field_edit.js.
 
-import { el, setPageKeys, toast } from "/static/util.js";
+import { api, el, setPageKeys, toast } from "/static/util.js";
 import { paletteRgba } from "/static/viewer.js";
 import * as F from "/static/field_edit.js";
 
@@ -75,6 +75,14 @@ export async function renderEditor(root) {
   const nameIn = el("input", { type: "text", value: settings.name ?? "initial-state.png",
                                size: 22 });
   const fileIn = el("input", { type: "file", accept: ".png,image/png", hidden: true });
+  // the run panel (milestone 2): rule (shared with the playground), size, padding state
+  const ruleIn = el("input", { type: "text", size: 30, placeholder: "rule code, e.g. 5s:...",
+                               value: localStorage.getItem("playRule") ?? "2n:00-100000" });
+  const runSizeIn = el("input", { type: "text", size: 9, value: settings.runSize ?? "",
+                                  placeholder: "field size" });
+  const padIn = num(settings.padding ?? 0, { min: 0, max: F.MAX_STATES - 1 });
+  const recipeNameIn = el("input", { type: "text", size: 16, placeholder: "name (optional)" });
+  const savedNote = el("span", { class: "dim mono" });
   const undoBtn = el("button", { onclick: () => undo(), title: "Ctrl+Z" }, "Undo");
   const redoBtn = el("button", { onclick: () => redo(), title: "Ctrl+Shift+Z, Ctrl+Y" }, "Redo");
 
@@ -292,7 +300,64 @@ export async function renderEditor(root) {
 
   function saveSettings() {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(
-      { primary, secondary, tool, shape, size, name: nameIn.value.trim() }));
+      { primary, secondary, tool, shape, size, name: nameIn.value.trim(),
+        runSize: runSizeIn.value.trim(), padding: +padIn.value || 0 }));
+  }
+
+  // ---- recipes and runs (milestone 2)
+
+  // The rule's state count, checked against the field and the padding.
+  function checkRule() {
+    const rule = ruleIn.value.trim();
+    const m = /^(\d+)[ns]:/.exec(rule);
+    if (!m) throw new Error("A rule code such as 5s:0-300-11-... (the playground's format)");
+    const n = +m[1], top = F.maxState(field), padding = +padIn.value;
+    if (top >= n) throw new Error(`The field has state ${top}; the rule has ${n} states`);
+    if (!(Number.isInteger(padding) && padding >= 0 && padding < n))
+      throw new Error(`The padding state must be below the rule's ${n} states`);
+    localStorage.setItem("playRule", rule);
+    return { rule, padding };
+  }
+
+  // A recipe of the field: in the scratch store (a trial run) or the store (saved).
+  async function makeRecipe({ scratch, name = null, padding }) {
+    const png = toBase64(await F.encodePng(field, rgb));
+    return api("/api/recipes/image", { png, padding, name, scratch });
+  }
+
+  function runSize() {
+    const text = runSizeIn.value.trim();
+    if (!text) return [field.width, field.height];
+    const m = /^(\d+)(?:x(\d+))?$/.exec(text);
+    if (!m) throw new Error("Size: N or WxH, e.g. 256 or 300x200");
+    const w = +m[1], h = +(m[2] ?? m[1]);
+    if (!(w >= 1 && h >= 1 && w * h <= 8192 * 8192)) throw new Error(`Size ${w}x${h} is out of range`);
+    return [w, h];
+  }
+
+  async function runField() {
+    try {
+      const { rule, padding } = checkRule();
+      const [w, h] = runSize();
+      saveSettings();
+      const r = await makeRecipe({ scratch: true, padding });
+      const url = "#/view?key=" + encodeURIComponent(`${rule}|${r.id}|${w}x${h}|1`);
+      if (!window.open(url, "_blank")) {      // a blocked popup: here, the field is kept
+        await persist();
+        location.hash = url;
+      }
+    } catch (e) { toast(e.message, true); }
+  }
+
+  async function saveRecipe() {
+    try {
+      const { padding } = checkRule();
+      const name = recipeNameIn.value.trim() || null;
+      const r = await makeRecipe({ scratch: false, name, padding });
+      savedNote.textContent = `saved ${r.name ? r.name + " " : ""}${r.id.slice(0, 12)}`;
+      savedNote.title = r.id;
+      toast(`Saved recipe ${r.name ?? r.id.slice(0, 12)} (padding ${padding})`);
+    } catch (e) { toast(e.message, true); }
   }
 
   // ---- operations
@@ -602,6 +667,8 @@ export async function renderEditor(root) {
   sizeRange.oninput = () => setSize(+sizeRange.value);
   sizeNum.onchange = () => setSize(+sizeNum.value);
   nameIn.onchange = saveSettings;
+  runSizeIn.onchange = saveSettings;
+  padIn.onchange = saveSettings;
   fileIn.onchange = () => { if (fileIn.files[0]) loadFile(fileIn.files[0]); fileIn.value = ""; };
   const sep = () => el("span", { class: "sep" });
 
@@ -625,6 +692,19 @@ export async function renderEditor(root) {
        el("button", { onclick: () => fileIn.click(), title: "Or drop a PNG file on the field" }, "Open PNG…"),
        fileIn, nameIn,
        el("button", { onclick: saveFile }, "Save PNG")),
+    el("div", { class: "controls" },
+       el("label", {}, "Rule"), ruleIn,
+       el("label", { title: "The run's field; the image is centred on it (cropped if larger)" }, "Size"),
+       runSizeIn,
+       el("label", { title: "The state around the image when the field is larger" }, "Padding"), padIn,
+       el("button", { onclick: runField,
+                      title: "Opens the run in a new tab (a trial recipe: kept only when " +
+                             "you save it or mark the run)" }, "Run ▶"),
+       sep(), recipeNameIn,
+       el("button", { onclick: saveRecipe,
+                      title: "Saves the field (with the padding) as a recipe in the store" },
+          "Save recipe"),
+       savedNote),
     el("div", { class: "controls" }, el("span", { class: "dim" }, "States:"), palette,
        el("button", { onclick: defaultColours, title: "The viewer's colours instead of the image's" },
           "Default colours")),
