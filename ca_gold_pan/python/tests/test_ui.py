@@ -308,6 +308,23 @@ def test_editor_functions_in_headless_chrome(data_dir, tmp_path):
     assert len(report["checks"]) >= 40
 
 
+def test_builtin_presets_run(client, scan):
+    """Every built-in preset is valid SQL over the catalog (a broken ORDER BY went unnoticed)."""
+    from ca_gold_pan.presets import BUILTIN
+    # a marked trajectory without a scan run, so that `unscanned` has rows
+    rule, recipe = "2n:00-100000", RecipeStore().resolve("pixel-1").id
+    for size in ("40x40", "24x24"):
+        ok(client.post("/api/marks", json={"target": f"{rule}|{recipe}|{size}|1",
+                                           "tags": {"overall": ["seen"]}}))
+    for preset in BUILTIN:
+        page = ok(client.post("/api/query", json={"sql": preset.sql_for("tiny")}))
+        if preset.name == "unscanned":
+            names = [c["name"] if isinstance(c, dict) else c for c in page["columns"]]
+            keys = [row[names.index("trajectory")] if isinstance(row, list)
+                    else row["trajectory"] for row in page["rows"]]
+            assert keys == sorted(keys) and len(keys) == 2
+
+
 def test_filters_and_presets(client, scan):
     sql = "SELECT * FROM runs ORDER BY run_index"
     page = ok(client.post("/api/query", json={"sql": sql, "filters": ["rule ~ ^3n", "seed = 1"],
