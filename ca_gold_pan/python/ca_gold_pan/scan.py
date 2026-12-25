@@ -29,9 +29,9 @@ from typing import Callable, Iterator
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-import _ca_gold_pan as core
 
 from ca_gold_pan import columns as columns_mod
+from ca_gold_pan import revision as revision_mod
 from ca_gold_pan import run as run_mod
 from ca_gold_pan.scan_spec import ScanSpec, read_description, resolve
 from ca_gold_pan.store import RecipeStore, data_dir
@@ -196,8 +196,11 @@ def run_unit(scan: ScanDir, unit: int, store: RecipeStore, schema: pa.Schema, th
 
 
 def execute(scan: ScanDir, store: RecipeStore, threads: int, event: str,
-            max_units: int | None = None, show_progress: bool = True) -> bool:
-    """Runs the missing units (at most max_units); returns True if the scan is complete."""
+            max_units: int | None = None, show_progress: bool = True,
+            allow_dirty: bool = False) -> bool:
+    """Runs the missing units (at most max_units); returns True if the scan is complete.
+    Refuses an unclean revision, or one other than the scan's first session's, unless
+    allow_dirty (see revision.py)."""
     spec = scan.spec
     with scan.lock():
         events = scan.events()
@@ -205,15 +208,22 @@ def execute(scan: ScanDir, store: RecipeStore, threads: int, event: str,
         if starts and starts[0].get("spec_hash") != spec.hash():
             raise ValueError(f"{scan.spec_path} was changed after the scan started (its hash "
                              f"differs from the one logged at the start)")
-        version = core.code_version()
-        earlier = [e["code_version"] for e in events if e["event"] in ("start", "resume")]
-        if earlier and earlier[-1] != version:
-            print(f"warning: the code version changed since the last session of scan "
-                  f"{spec.name} ({earlier[-1]} -> {version}); rows record theirs in "
-                  f"code_version", file=sys.stderr)
+        rev = revision_mod.require_clean(f"scan {spec.name}", allow_dirty)
+        version = rev.code_version
+        if starts and starts[0].get("code_version") != version:
+            message = (f"scan {spec.name} started at {starts[0].get('code_version')}, the code "
+                       f"is at {version}")
+            if not allow_dirty:
+                raise ValueError(f"Not resuming: {message}. A scan runs one revision: check out "
+                                 f"and build that one, or pass --allow-dirty")
+            print(f"warning: {message}; rows record theirs in code_version", file=sys.stderr)
+            rev.problems.append(message)
         missing = scan.missing_units()
-        scan.log(event, code_version=version, host=socket.gethostname(),
-                 spec_hash=spec.hash(), units_missing=len(missing))
+        extra = {}
+        if event == "start":
+            extra["expected_runs"], extra["expected_exact"] = spec.expected_runs()
+        scan.log(event, **rev.log_fields(), host=socket.gethostname(),
+                 spec_hash=spec.hash(), units_missing=len(missing), **extra)
         registry = columns_mod.load()
         schema = arrow_schema(spec, registry)
         todo = missing if max_units is None else missing[:max_units]
@@ -250,7 +260,7 @@ def execute(scan: ScanDir, store: RecipeStore, threads: int, event: str,
 def start(description: Path, store: RecipeStore, threads: int, dry_run: bool = False,
           unit_slots: int | None = None, max_units: int | None = None,
           show_progress: bool = True, warn: Callable[[str], None] = lambda m: None,
-          root: Path | None = None) -> ScanDir:
+          root: Path | None = None, allow_dirty: bool = False) -> ScanDir:
     desc = read_description(description)
     scan = ScanDir(desc.name, root)
     if scan.exists() and not dry_run:
@@ -258,6 +268,8 @@ def start(description: Path, store: RecipeStore, threads: int, dry_run: bool = F
                          f"`ca_gold_pan scan resume {desc.name}`, or rename the scan")
     kwargs = {"unit_slots": unit_slots} if unit_slots else {}
     spec = resolve(desc, store, warn=warn, **kwargs)
+    if not dry_run:     # before writing the scan's directory
+        revision_mod.require_clean(f"scan {desc.name}", allow_dirty)
     if dry_run:
         print_summary(spec, sys.stdout)
         estimate_time(spec, store, threads, sys.stdout)
@@ -266,19 +278,20 @@ def start(description: Path, store: RecipeStore, threads: int, dry_run: bool = F
     (scan.path / "description.yaml").write_text(desc.source)
     scan.spec_path.write_text(json.dumps(spec.to_json(), indent=1) + "\n")
     scan._spec = spec
-    execute(scan, store, threads, "start", max_units, show_progress)
+    execute(scan, store, threads, "start", max_units, show_progress, allow_dirty)
     return scan
 
 
 def resume(name: str, store: RecipeStore, threads: int, max_units: int | None = None,
-           show_progress: bool = True, root: Path | None = None) -> ScanDir:
+           show_progress: bool = True, root: Path | None = None,
+           allow_dirty: bool = False) -> ScanDir:
     scan = ScanDir(name, root)
     if not scan.exists():
         raise KeyError(f"No scan {name} in {scan.path.parent}")
     if not scan.missing_units():
         print(f"Scan {name} is complete", file=sys.stderr)
         return scan
-    execute(scan, store, threads, "resume", max_units, show_progress)
+    execute(scan, store, threads, "resume", max_units, show_progress, allow_dirty)
     return scan
 
 

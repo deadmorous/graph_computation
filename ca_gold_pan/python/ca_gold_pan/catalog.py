@@ -41,7 +41,8 @@ SPEC_COLUMNS = {
     "unit_slots": "BIGINT",
 }
 LOG_COLUMNS = {"time": "TIMESTAMPTZ", "event": "VARCHAR", "code_version": "VARCHAR",
-               "unit": "BIGINT", "runs": "BIGINT"}
+               "unit": "BIGINT", "runs": "BIGINT", "clean": "BOOLEAN",
+               "expected_runs": "BIGINT", "expected_exact": "BOOLEAN"}
 # As read from the CSV files; the views split `tags` into a list.
 MARK_SQL_COLUMNS = {"target": "VARCHAR", "aspect": "VARCHAR", "tags": "VARCHAR",
                     "author": "VARCHAR", "time": "TIMESTAMPTZ", "run": "VARCHAR",

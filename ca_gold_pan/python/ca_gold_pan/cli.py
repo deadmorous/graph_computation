@@ -145,12 +145,14 @@ def cmd_columns(args: argparse.Namespace) -> int:
 
 def cmd_scan_start(args: argparse.Namespace) -> int:
     scan_mod.start(Path(args.description), RecipeStore(), args.threads, dry_run=args.dry_run,
-                   unit_slots=args.unit_slots, max_units=args.max_units, warn=warn)
+                   unit_slots=args.unit_slots, max_units=args.max_units, warn=warn,
+                   allow_dirty=args.allow_dirty)
     return 0
 
 
 def cmd_scan_resume(args: argparse.Namespace) -> int:
-    scan_mod.resume(args.name, RecipeStore(), args.threads, max_units=args.max_units)
+    scan_mod.resume(args.name, RecipeStore(), args.threads, max_units=args.max_units,
+                    allow_dirty=args.allow_dirty)
     return 0
 
 
@@ -782,12 +784,18 @@ def make_parser() -> argparse.ArgumentParser:
                    help="threads (default: all hardware threads)")
     q.add_argument("--unit-slots", type=int, help=argparse.SUPPRESS)
     q.add_argument("--max-units", type=int, help=argparse.SUPPRESS)
+    q.add_argument("--allow-dirty", action="store_true",
+                   help="run even if graph_computation's tree has changes or differs from the "
+                        "build (or, on resume, from the scan's revision); logged as unclean")
     q.set_defaults(func=cmd_scan_start)
     q = ssub.add_parser("resume", help="run the missing units of a scan")
     q.add_argument("name", help="the scan's name")
     q.add_argument("-j", "--threads", type=int, default=0,
                    help="threads (default: all hardware threads)")
     q.add_argument("--max-units", type=int, help=argparse.SUPPRESS)
+    q.add_argument("--allow-dirty", action="store_true",
+                   help="run even if graph_computation's tree has changes or differs from the "
+                        "build (or, on resume, from the scan's revision); logged as unclean")
     q.set_defaults(func=cmd_scan_resume)
     q = ssub.add_parser("list", help="list scans")
     q.set_defaults(func=cmd_scan_list)

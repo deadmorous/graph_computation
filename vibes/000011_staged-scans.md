@@ -248,3 +248,40 @@ rule worth a column.
   `frozen`; promotion `active-tail`, ... (from experiment 2 and the tag-metrics of vibe 000006).
 - Thresholds per state count are not needed while thresholds are normalized (above); a scan
   mixing state counts (like example-rules) is where it would show.
+
+## Milestone 1 in detail: clean revisions (2026-12-25)
+
+- **The check** (`ca_gold_pan/revision.py`), at `scan start` and `scan resume` (not
+  `--dry-run`): the built module's version (`core.code_version()`, `git describe --always
+  --dirty --abbrev=12` at build time) must not be `-dirty` or `unknown`; graph_computation's
+  tree must have no changes (`git status --porcelain`: modified, staged or untracked files not
+  ignored); the tree's `git describe` must equal the module's version (else: rebuild).
+  Python runs from the tree, so a clean tree equal to the build means the code that runs is
+  the commit.
+- **Resume** must also run the version the scan started with (today: a warning); a scan is
+  its spec plus one revision.
+- **`--allow-dirty`** on both commands skips the refusals; the session is logged as unclean.
+- **Recorded** in the scan's `log.jsonl` (start and resume events): `code_version` (as
+  today), `tree` (the tree's describe), `clean` (true or false), and at the start
+  `expected_runs` (from the spec: slots minus gaps, exact or estimated). `spec.json` stays the
+  spec alone (its hash identifies the scan).
+- **`scans` view**: `expected_runs`, `clean` (false if any session was unclean; NULL for scans
+  from before).
+- **Tests**: the check against a temporary git repository (clean, modified, untracked,
+  built dirty, built at another commit, no git); start and resume refused and allowed; the
+  log fields; the view. Other tests run scans with the check replaced by a clean result.
+
+### Milestone 1 as implemented (2026-12-25)
+
+As planned. Details:
+
+- `start` checks before writing the scan's directory, so a refused start leaves nothing
+  behind; `execute` checks again (start and resume) and logs `code_version`, `tree`,
+  `clean`, and at the start `expected_runs`, `expected_exact`.
+- A resume with `--allow-dirty` at another version warns and logs the session unclean.
+- The `scans` view: `expected_runs`, `expected_exact`, `clean`. For scans from before, `clean`
+  is false if a logged version ends in `-dirty` (example-rules), else NULL (corpus1).
+- Any commit after the build makes the tree differ from the module (a commit touching only
+  `vibes/` too): rebuild before scanning (`cmake --build`: version.cpp and a relink).
+- Tests: `test_revision.py` (the check against a temporary repository; refusals, the log, the
+  view); `conftest.py` reports a clean revision to every other test. 157 tests.

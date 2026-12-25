@@ -168,10 +168,16 @@ ca_gold_pan show --run my-scan:1234               # replay run 1234 of the scan
   gives no run (a gap) for a non-canonical `enum` table (unless `flip_sym: off`) and for a
   recipe that doesn't apply to the rule's state count.
 - **Directory** `$CA_GOLD_PAN_DATA/scans/<name>/`: `description.yaml` (as given), `spec.json`,
-  `log.jsonl` (start, resume, unit, interrupted, finished; code version and host), and
+  `log.jsonl` (start, resume, unit, interrupted, finished; code version, revision state and
+  host; at the start the expected number of runs), and
   `units/u<8 digits>.parquet`: unit u holds the runs of indices `[u*65536, (u+1)*65536)`,
   written whole (zero rows if it has no runs). A crash or Ctrl+C loses at most the unit in
-  progress. Resuming with another code version is allowed, with a warning.
+  progress.
+- **Clean revisions:** `scan start` and `scan resume` refuse to run unless the module was built
+  from a clean tree, graph_computation's tree is still clean (no modified, staged or untracked
+  files that git doesn't ignore: the Python package runs from it) and at the commit the module
+  was built at (else: rebuild), and, on resume, that commit is the scan's. `--allow-dirty`
+  runs anyway and logs the session as unclean; the `scans` view's `clean` is false then.
 - **Rows** are `run` records plus `scan` and `run_index`, typed from the column registry
   (array columns are Parquet lists, NaN is null), zstd level 3. Read them with e.g.
   `duckdb -c "select * from read_parquet('$CA_GOLD_PAN_DATA/scans/<name>/units/*.parquet')"`.

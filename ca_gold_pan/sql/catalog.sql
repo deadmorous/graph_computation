@@ -82,7 +82,13 @@ log_summary AS (
            arg_max(event, (time, event_rank)) AS last_event,
            coalesce(sum(runs) FILTER (event = 'unit'), 0) AS runs,
            list(DISTINCT code_version ORDER BY code_version)
-               FILTER (code_version IS NOT NULL) AS code_versions
+               FILTER (code_version IS NOT NULL) AS code_versions,
+           -- false if any session ran from an unclean revision (before that was logged:
+           -- a -dirty build); NULL if unknown
+           coalesce(bool_and(clean) FILTER (event IN ('start', 'resume')),
+                    CASE WHEN bool_or(code_version LIKE '%-dirty') THEN false END) AS clean,
+           any_value(expected_runs) FILTER (event = 'start') AS expected_runs,
+           any_value(expected_exact) FILTER (event = 'start') AS expected_exact
     FROM log GROUP BY dir
 ),
 unit_files AS (
@@ -103,13 +109,14 @@ SELECT s.name, s.description, s.flip_sym, s.protocol.steps AS steps,
        s.index_slots, s.unit_slots,
        ((s.index_slots + s.unit_slots - 1) // s.unit_slots)::BIGINT AS units,
        coalesce(u.units_done, 0) AS units_done,
+       l.expected_runs, l.expected_exact,
        coalesce(l.runs, 0) AS runs,
        CASE WHEN coalesce(u.units_done, 0) >= (s.index_slots + s.unit_slots - 1) // s.unit_slots
                 THEN 'finished'
             WHEN l.last_event = 'interrupted' THEN 'interrupted'
             WHEN l.last_event IN ('start', 'resume', 'unit') THEN 'running or crashed'
             ELSE 'incomplete' END AS status,
-       l.created, l.last_event_time, l.code_versions, s.dir AS path
+       l.created, l.last_event_time, l.code_versions, l.clean, s.dir AS path
 FROM sized s
 LEFT JOIN log_summary l USING (dir)
 LEFT JOIN unit_files u USING (dir);
