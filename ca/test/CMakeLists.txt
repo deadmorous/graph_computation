@@ -9,6 +9,7 @@ add_executable(
     test_cell_metrics.cpp
     test_context_entropy.cpp
     test_damage_growth.cpp
+    test_dull.cpp
     test_initial_state.cpp
     test_periods.cpp
     test_record.cpp

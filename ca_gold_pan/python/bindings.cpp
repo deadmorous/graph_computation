@@ -14,6 +14,7 @@
 #include "gc_app/nodes/cell_aut/rule_reader.hpp"
 #include "gc_app/types/cell2d_rules.hpp"
 
+#include "ca/dull.hpp"
 #include "ca/metrics/basic.hpp"
 #include "ca/metrics/metric.hpp"
 #include "ca/rule_code.hpp"
@@ -32,6 +33,7 @@
 #include <Python.h>
 
 #include <format>
+#include <limits>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -76,7 +78,8 @@ auto run_batch(
     InArray<uint32_t, 1> recipe_index,
     InArray<uint64_t, 1> seeds,
     unsigned threads,
-    nb::object progress) -> nb::dict
+    nb::object progress,
+    std::vector<std::string> drop_tests) -> nb::dict
 {
     auto spec = ca_gold_pan::BatchSpec{
         .state_count = state_count,
@@ -85,7 +88,8 @@ auto run_batch(
         .steps = steps,
         .time_bins = time_bins,
         .metrics = std::move(metrics),
-        .recipes = std::move(recipes)
+        .recipes = std::move(recipes),
+        .drop_tests = std::move(drop_tests)
     };
     auto map_size = ca::required_map_size(state_count, count_self, 9);
     if (rules.shape(1) != map_size)
@@ -132,6 +136,38 @@ auto run_batch(
             column.data);
     }
     return result;
+}
+
+// A record from a dict of column values: int, float, None (a null number) and lists of
+// float or None; other values (strings, booleans, integers beyond int64) are left out.
+auto record_from(const nb::dict& values) -> ca::Record
+{
+    constexpr auto NaN = std::numeric_limits<double>::quiet_NaN();
+    auto record = ca::Record{};
+    for (auto [key, value] : values)
+    {
+        auto name = nb::cast<std::string>(key);
+        if (value.is_none())
+            record.set(name, NaN);
+        else if (nb::isinstance<nb::bool_>(value) || nb::isinstance<nb::str>(value))
+            continue;
+        else if (nb::isinstance<nb::int_>(value))
+        {
+            auto i = int64_t{};
+            if (nb::try_cast(value, i))     // not for uint64 above int64 (init_hash)
+                record.set(name, i);
+        }
+        else if (nb::isinstance<nb::float_>(value))
+            record.set(name, nb::cast<double>(value));
+        else if (nb::isinstance<nb::list>(value))
+        {
+            auto series = std::vector<double>{};
+            for (auto v : nb::cast<nb::list>(value))
+                series.push_back(v.is_none() ? NaN : nb::cast<double>(v));
+            record.set(name, std::move(series));
+        }
+    }
+    return record;
 }
 
 auto initial_state(
@@ -244,6 +280,30 @@ NB_MODULE(_ca_gold_pan, m)
     m.def("metric_names", &metric_names,
           "Names of all metrics the batch runner knows.");
 
+    m.def("dull_test_names",
+          [] {
+              auto names = ca::dull::test_names();
+              return std::vector<std::string>{names.begin(), names.end()};
+          },
+          "Names of the dull tests (ca::dull), usable as drop tests.");
+
+    m.def("dull_test_metrics",
+          [](std::string_view name) {
+              auto names = ca::dull::required_metrics(name);
+              return std::vector<std::string>{names.begin(), names.end()};
+          },
+          "name"_a, "The metrics whose columns a dull test reads.");
+
+    m.def("dull_test",
+          [](std::string_view name, const nb::dict& record, uint32_t width, uint32_t height)
+          {
+              auto info = ca::metrics::RunInfo{.size = {width, height}};
+              return ca::dull::is_dull(name, record_from(record), info);
+          },
+          "name"_a, "record"_a, "width"_a, "height"_a,
+          "Whether dull test `name` calls the run of `record` (a dict of column values, "
+          "as in a scan row; null numbers as None) on a width x height field dull.");
+
     m.def("required_map_size",
           [](uint8_t state_count, bool count_self)
           { return ca::required_map_size(state_count, count_self, 9); },
@@ -256,6 +316,7 @@ NB_MODULE(_ca_gold_pan, m)
           "steps"_a, "time_bins"_a, "metrics"_a, "recipes"_a,
           "rules"_a, "recipe_index"_a, "seeds"_a,
           "threads"_a = 0, "progress"_a = nb::none(),
+          "drop_tests"_a = std::vector<std::string>{},
 R"(Runs a batch of B runs sharing state count, count_self, size and protocol.
 
 rules: uint8 array (B, M), M = required_map_size(state_count, count_self);
@@ -263,9 +324,13 @@ rules: uint8 array (B, M), M = required_map_size(state_count, count_self);
 recipe_index: uint32 array (B,), indices into `recipes` (recipe texts).
 seeds: uint64 array (B,).
 progress: called as progress(done, total) between chunks of runs.
+drop_tests: names of dull tests (dull_test_names()), evaluated in order on each
+    finished run.
 
 Returns a dict of numpy arrays, column name -> (B,) or (B, length): first
-init_hash (uint64), then the metric columns. The GIL is released while
+init_hash (uint64), then the metric columns, then, if there are drop tests,
+dull_test (int64): the index into drop_tests of the first test that called the
+run dull, or -1. The GIL is released while
 running; Ctrl+C stops the batch.)");
 
     m.def("check_recipe",

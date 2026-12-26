@@ -318,3 +318,71 @@ the bottleneck. Bigger levers noted: metrics per stage (stage 1 without `damage`
 - Measured on the first 4096 slots of a scan, all threads: corpus1-2n 3.8 s → 2.9 s (−24 %),
   corpus1-5s 9.4 s → 9.0 s (−4.5 %): more than the stepping alone, since `damage`'s twin stops
   too.
+
+## Milestone 3 in detail: dull runs apart (2026-12-26)
+
+Split in three (user, 2026-12-26):
+
+- **3a. Analysis**: the tests of experiment 2 in normalized form, checked on all corpus1
+  scans, on tagged runs and on example-rules' pairs of 64² and 128² runs (data repo,
+  `experiments/2026-12-26_normalized-dull-tests/`).
+- **3b. Tests after the run, dull runs apart**: named tests in C++ evaluated on each finished
+  record, giving `dull_reason`; `drop_runs`, `keep_dull`, `dull/` units, the views
+  `runs_dull` and `runs_all`; units written straight from the columns; the tagged
+  trajectories a scan drops, reported at its end; rescan corpus1, compare query times.
+- **3c. Dull stops**: a probe in the run loop, every 10 or 100 steps if that is cheaper,
+  that stops a run failing a named test from a given step; time saved on corpus1-5s.
+
+Decisions (user, 2026-12-26): a dull-stopped run is stored with its spec, `dull_reason` and
+`dull_step`, metric columns null (partial bins would mislead); runs dropped after a full run
+keep their whole record in `dull/`. No SQL macros of the tests: `dull_reason` says why, and a
+second implementation would drift.
+
+### 3a result
+
+The new tests (details and numbers in the experiment's README):
+
+- **vanished**: as before with cell counts instead of shares: uniform = 0 cells off the
+  dominant state; blank = at most 4. The 20 steps stay steps (a collapse is local). Equal to
+  the old test on 64².
+- **chaotic**: no cycle, and over the last third of the bins: activity / (1 − Σp²) > 0.55
+  (mean); |neighbour correlation| < 0.2 and MI / H < 0.1 in every bin; standard deviation
+  of activity over the bins < 0.03 · activity · √(4096 / area).
+- Effect: no tagged run changes verdict; vanished unchanged on 64²; chaotic drops about 4 %
+  of the runs fewer at N ≥ 3 (low-entropy chaos with MI/H just above 0.1; 0.12 would hide
+  the tagged 8230); verdicts change with size as often as before (10 of 1947 pairs for
+  chaotic), 17–19 with a steadiness threshold not scaled by area.
+- Σp² is not in the records; the experiment estimated it from the final dominant share.
+  3b needs it per bin: a series column `state_sumsq` (Σp² of the bin's pooled histogram)
+  from the `state_entropy` metric, so the test is a function of the record alone.
+
+### 3b as implemented (2026-12-26)
+
+User approved the 3a thresholds and a `state_sumsq` column.
+
+- **`state_sumsq`** (id 61, series, pooled, metric `state_entropy`): Σᵢ pᵢ² of each bin's
+  histogram. Golden records: only this column added.
+- **`ca::dull`** (`ca/include/ca/dull.hpp`): `test_names()`, `required_metrics(name)`,
+  `is_dull(name, record, info)`; `vanished` and `chaotic` as in 3a, with the exact
+  `state_sumsq` (means over the tail) instead of the estimate. Definitions in
+  `ca_gold_pan/doc/metrics.md`, "Dull tests".
+- **`run_batch`**: `BatchSpec::drop_tests`, evaluated per run on its record; the column
+  `dull_test` (first test that matched, or -1) comes last. Refused before running: unknown
+  tests, unmeasured metrics. Bindings: `run_batch(drop_tests=...)`, `dull_test_names()`,
+  `dull_test_metrics(name)`, `dull_test(name, row, width, height)` (for checks from Python).
+- **Description**: optional top-level `drop_runs` (test names, in order) and `keep_dull`
+  (default true; needs `drop_runs`). `spec.json` has them only if `drop_runs` is given, so
+  every existing spec keeps its hash (corpus1 checked).
+- **Units from columns**: `run.run_batches` yields the batches' numpy columns; `scan.unit_table`
+  builds the Arrow table from them (non-finite floats null, as before). Equal to the old
+  table; 0.59 s → 0.03 s per 4096 corpus1-5s runs (about 7 % of the run time).
+- **dull/**: `dull/u<unit>.parquet`, the unit's dropped rows plus `dull_reason`, written
+  before the unit's file (which marks the unit done). Views `runs_dull`, `runs_all`; the
+  `scans` view gets `runs_dull`. Unit log events: `dull`, `dull_tests` (per test),
+  `dropped_tagged` ([run index, test] of runs of trajectories with current marks); printed at
+  the end of each session and by `scan info`.
+- Not done: dropped tagged runs show in `runs_marked` as unscanned trajectories (reading
+  `dull/` there would cost what the split saves).
+- Check: the first 8192 slots of corpus1-5s with `drop_runs: [vanished, chaotic]`: vanished
+  5.6 %, chaotic 76.3 %, every verdict equal to the experiment's (estimated Σp²).
+- Pending: rescan corpus1 with `drop_runs`, compare query times, check the tests on all runs.

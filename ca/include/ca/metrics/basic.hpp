@@ -74,7 +74,11 @@ struct StateEntropyCounters final
 ///   the frames of each time bin;
 /// - `state_entropy_final`: entropy of the final frame;
 /// - `dominant_state_frac_final`: the largest share of one state in the
-///   final frame.
+///   final frame;
+/// - `state_sumsq`: time series; the sum over states of the squared shares,
+///   sum_i p_i^2, of the histogram summed over the frames of each time bin
+///   (the chance that two cells drawn at random share a state; 1 - sum_i p_i^2
+///   is the activity of noise with these shares).
 auto finalize(const StateEntropyCounters& c, const RunInfo& info, Record& record)
     -> void;
 

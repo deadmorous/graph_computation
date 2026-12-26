@@ -12,6 +12,7 @@
 #include "ca_gold_pan/parallel.hpp"
 #include "ca_gold_pan/recipe.hpp"
 
+#include "ca/dull.hpp"
 #include "ca/metrics/basic.hpp"
 #include "ca/metrics/metric.hpp"
 #include "ca/record.hpp"
@@ -45,6 +46,12 @@ auto validate(const BatchSpec& spec, const BatchRuns& runs, size_t map_size)
         fail("time_bins must be in [1, steps]");
     for (const auto& name : spec.metrics)
         ca::metrics::make_metric(name);     // throws for an unknown name
+    for (const auto& test : spec.drop_tests)
+        for (auto metric : ca::dull::required_metrics(test))   // throws if unknown
+            if (std::ranges::find(spec.metrics, metric) == spec.metrics.end())
+                fail(std::format(
+                    "drop test '{}' needs metric '{}', which the batch doesn't measure",
+                    test, metric));
 
     auto count = runs.seeds.size();
     if (runs.recipe_index.size() != count)
@@ -238,6 +245,17 @@ auto run_batch(
         auto& record = records[i];
         for (const auto& m : metrics)
             m->finish(record);
+        if (!spec.drop_tests.empty())
+        {
+            auto info = ca::metrics::RunInfo{
+                .size = spec.size, .state_count = spec.state_count,
+                .step_count = spec.steps, .time_bins = spec.time_bins};
+            auto dull = int64_t{-1};
+            for (size_t k=0; k<spec.drop_tests.size() && dull<0; ++k)
+                if (ca::dull::is_dull(spec.drop_tests[k], record, info))
+                    dull = static_cast<int64_t>(k);
+            record.set(DullTestColumn, dull);
+        }
     };
 
     auto chunk_done = [&](size_t begin, size_t end)

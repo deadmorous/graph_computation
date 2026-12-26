@@ -33,10 +33,12 @@ def test_registry_matches_records(data_dir, tmp_path):
     desc = tmp_path / "scan.yaml"
     desc.write_text("name: cols\nrules: [{uniform: '2n:0..1'}]\nflip_sym: cover\n"
                     "inits: [fill-uniform]\nsizes: [20x12]\nseeds: 1\n"
-                    "protocol: {steps: 25, time_bins: 5, metrics: all}\n")
+                    "protocol: {steps: 25, time_bins: 5, metrics: all}\n"
+                    "drop_runs: [vanished, chaotic]\n")
     assert main(["scan", "start", str(desc)]) == 0
-    seen |= set(pq.read_schema(next((data_dir / "scans" / "cols" / "units").glob("*.parquet"))
-                               ).names)
+    for kind in ("units", "dull"):
+        seen |= set(pq.read_schema(next((data_dir / "scans" / "cols" / kind).glob("*.parquet"))
+                                   ).names)
     active = {c.name for c in registry.columns if c.status == "active"}
     assert active - seen == set(), "registered but not produced"
     assert seen - active == set()

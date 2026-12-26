@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 
 namespace ca::metrics {
@@ -33,6 +34,22 @@ auto normalized_entropy(std::span<const uint64_t> histogram) -> double
             h -= p * std::log2(p);
         }
     return h / std::log2(static_cast<double>(histogram.size()));
+}
+
+auto sum_of_squared_shares(std::span<const uint64_t> histogram) -> double
+{
+    auto total = uint64_t{};
+    for (auto c : histogram)
+        total += c;
+    if (total == 0)
+        return std::numeric_limits<double>::quiet_NaN();
+    auto sum = 0.;
+    for (auto c : histogram)
+    {
+        auto p = static_cast<double>(c) / static_cast<double>(total);
+        sum += p * p;
+    }
+    return sum;
 }
 
 auto add_histogram(std::span<uint64_t> histogram, std::span<const State> frame)
@@ -97,15 +114,20 @@ auto finalize(const StateEntropyCounters& c, const RunInfo& info, Record& record
 {
     auto k = size_t{info.state_count};
     auto series = std::vector<double>(info.time_bins);
+    auto sumsq = std::vector<double>(info.time_bins);
     for (size_t i=0; i<series.size(); ++i)
-        series[i] = normalized_entropy(
-            std::span{c.bin_histograms}.subspan(i * k, k));
+    {
+        auto histogram = std::span{c.bin_histograms}.subspan(i * k, k);
+        series[i] = normalized_entropy(histogram);
+        sumsq[i] = sum_of_squared_shares(histogram);
+    }
     record.set("state_entropy", std::move(series));
     record.set("state_entropy_final", normalized_entropy(c.final_histogram));
     record.set(
         "dominant_state_frac_final",
         static_cast<double>(std::ranges::max(c.final_histogram)) /
             static_cast<double>(info.size.cell_count()));
+    record.set("state_sumsq", std::move(sumsq));
 }
 
 auto StateEntropy::start(const RunInfo& info, std::span<const State>) -> void

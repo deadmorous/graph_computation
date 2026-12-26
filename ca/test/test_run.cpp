@@ -145,6 +145,8 @@ TEST(Ca_Run, FrozenAndOscillating)
     EXPECT_EQ(get<double>(r, "activity_last"), 0);
     EXPECT_EQ(get<double>(r, "state_entropy_final"), 0);
     EXPECT_EQ(get<double>(r, "dominant_state_frac_final"), 1);
+    for (auto v : get<std::vector<double>>(r, "state_sumsq"))
+        EXPECT_EQ(v, 1);
     auto activity = get<std::vector<double>>(r, "activity");
     ASSERT_EQ(activity.size(), 4);
     EXPECT_GT(activity[0], 0);
@@ -214,6 +216,18 @@ TEST(Ca_Metrics, FrameHash)
     EXPECT_NE(ca::metrics::frame_hash(a), ca::metrics::frame_hash(b));
 }
 
+TEST(Ca_Metrics, StateSumsq)
+{
+    // Two bins: shares (3/4, 1/4), then (1/2, 1/2); the final frame alone.
+    auto info = ca::metrics::RunInfo{
+        .size = {2, 2}, .state_count = 2, .step_count = 2, .time_bins = 2};
+    auto c = ca::metrics::StateEntropyCounters{
+        .bin_histograms = {3, 1, 2, 2}, .final_histogram = {2, 2}};
+    auto r = ca::Record{};
+    ca::metrics::finalize(c, info, r);
+    EXPECT_EQ(get<std::vector<double>>(r, "state_sumsq"),
+              (std::vector<double>{0.625, 0.5}));
+}
 
 // ---- replaying cycles (vibes/000011, milestone 2)
 

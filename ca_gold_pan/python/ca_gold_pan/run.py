@@ -13,7 +13,7 @@ import sys
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable, TextIO
+from typing import Callable, Iterable, Iterator, Sequence, TextIO
 
 import numpy as np
 
@@ -220,18 +220,25 @@ def recipe_problem(store: RecipeStore, recipe_id: str, n: int) -> str | None:
         return str(e)
 
 
-def run_all(runs: list[RunSpec], protocol: Protocol, store: RecipeStore, threads: int,
-            progress: Callable[[int, int], None] | None = None) -> list[dict]:
-    """Records of all runs, in the order of `runs`."""
+@dataclass
+class BatchResult:
+    """The columns of one batch: runs[positions[k]] has row k of every column."""
+    positions: list[int]
+    state_count: int
+    columns: dict[str, np.ndarray]
+
+
+def run_batches(runs: list[RunSpec], protocol: Protocol, store: RecipeStore, threads: int,
+                progress: Callable[[int, int], None] | None = None,
+                drop_tests: Sequence[str] = ()) -> Iterator[BatchResult]:
+    """The runs in batches of one state count, count_self and size, as columns of
+    `core.run_batch` (with `dull_test` if there are drop tests)."""
     groups: dict[tuple, list[int]] = defaultdict(list)
     for i, run in enumerate(runs):
         n, count_self, _ = core.parse_rule_code(run.rule.code)
         groups[(n, count_self, run.width, run.height)].append(i)
 
-    version = core.code_version()
-    registry = columns_mod.load()
     texts: dict[str, str] = {}
-    records: list[dict | None] = [None] * len(runs)
     done = 0
     for (n, count_self, width, height), indices in groups.items():
         for start in range(0, len(indices), BATCH_LIMIT):
@@ -254,13 +261,23 @@ def run_all(runs: list[RunSpec], protocol: Protocol, store: RecipeStore, threads
                 recipe_index=np.array([recipe_pos[runs[i].recipe_id] for i in chunk],
                                       dtype=np.uint32),
                 seeds=np.array([runs[i].seed for i in chunk], dtype=np.uint64),
-                threads=threads, progress=chunk_progress)
-            for k, i in enumerate(chunk):
-                record = make_record(runs[i], protocol, version,
-                                     {name: col[k] for name, col in columns.items()})
-                registry.check_record(record, protocol.time_bins, n)
-                records[i] = record
+                threads=threads, progress=chunk_progress, drop_tests=list(drop_tests))
+            yield BatchResult(chunk, n, columns)
             done += len(chunk)
+
+
+def run_all(runs: list[RunSpec], protocol: Protocol, store: RecipeStore, threads: int,
+            progress: Callable[[int, int], None] | None = None) -> list[dict]:
+    """Records of all runs, in the order of `runs`."""
+    version = core.code_version()
+    registry = columns_mod.load()
+    records: list[dict | None] = [None] * len(runs)
+    for batch in run_batches(runs, protocol, store, threads, progress):
+        for k, i in enumerate(batch.positions):
+            record = make_record(runs[i], protocol, version,
+                                 {name: col[k] for name, col in batch.columns.items()})
+            registry.check_record(record, protocol.time_bins, batch.state_count)
+            records[i] = record
     return records  # type: ignore[return-value]
 
 

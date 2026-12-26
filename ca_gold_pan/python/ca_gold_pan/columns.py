@@ -12,6 +12,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import yaml
 
 REGISTRY_PATH = Path(__file__).resolve().parents[2] / "columns.yaml"
@@ -76,6 +77,34 @@ class Registry:
         if problems:
             raise ValueError(f"Record columns don't match the column registry {self.source} "
                              f"(register new columns there): " + "; ".join(problems))
+
+    def check_columns(self, columns: dict, time_bins: int, state_count: int) -> None:
+        """As check_record, for the numpy columns of a batch (core.run_batch): one row per
+        run, of the registered dtype; arrays (B, length) for columns that aren't scalar."""
+        problems = []
+        for name, values in columns.items():
+            column = self.by_name.get(name)
+            if column is None:
+                problems.append(f"{name}: not registered")
+                continue
+            if column.status != "active":
+                problems.append(f"{name}: {column.status}")
+                continue
+            if values.dtype != NUMPY_TYPES.get(column.type):
+                problems.append(f"{name}: {values.dtype} is not {column.type}")
+            length = column.length(time_bins, state_count)
+            if length is None and values.ndim != 1:
+                problems.append(f"{name}: expected one value per run")
+            elif length is not None and (values.ndim != 2 or values.shape[1] != length):
+                problems.append(f"{name}: expected {length} values per run ({column.shape})")
+        if problems:
+            raise ValueError(f"Batch columns don't match the column registry {self.source} "
+                             f"(register new columns there): " + "; ".join(problems))
+
+
+# numpy dtypes of the columns core.run_batch returns, by registered type.
+NUMPY_TYPES = {"i64": np.dtype(np.int64), "u64": np.dtype(np.uint64),
+               "f64": np.dtype(np.float64)}
 
 
 def _type_ok(value, typ: str) -> bool:

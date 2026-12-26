@@ -169,7 +169,7 @@ ca_gold_pan show --run my-scan:1234               # replay run 1234 of the scan
   recipe that doesn't apply to the rule's state count.
 - **Directory** `$CA_GOLD_PAN_DATA/scans/<name>/`: `description.yaml` (as given), `spec.json`,
   `log.jsonl` (start, resume, unit, interrupted, finished; code version, revision state and
-  host; at the start the expected number of runs), and
+  host; at the start the expected number of runs), `dull/` (below), and
   `units/u<8 digits>.parquet`: unit u holds the runs of indices `[u*65536, (u+1)*65536)`,
   written whole (zero rows if it has no runs). A crash or Ctrl+C loses at most the unit in
   progress.
@@ -181,6 +181,15 @@ ca_gold_pan show --run my-scan:1234               # replay run 1234 of the scan
 - **Rows** are `run` records plus `scan` and `run_index`, typed from the column registry
   (array columns are Parquet lists, NaN is null), zstd level 3. Read them with e.g.
   `duckdb -c "select * from read_parquet('$CA_GOLD_PAN_DATA/scans/<name>/units/*.parquet')"`.
+- **Dull runs apart:** `drop_runs: [vanished, chaotic]` in the description applies named
+  tests (definitions in [`doc/metrics.md`](doc/metrics.md), "Dull tests") to each finished
+  run, in order. A run one of them calls dull goes to `dull/u<8 digits>.parquet` (same
+  columns plus `dull_reason`, the test) instead of `units/`, so `runs` and the web UI read
+  only kept runs; `runs_dull` reads dropped ones, `runs_all` both. `keep_dull: false` stores
+  no dull rows, only counts. Unit events in the log count dropped runs per test and list
+  dropped runs of tagged trajectories, which the scan prints at the end of each session. A
+  dropped tagged run shows in `runs_marked` as an unscanned trajectory. Without `drop_runs`
+  a spec is unchanged (same hash), and every run is kept.
 
 ### Marks (tags), comments and SQL
 

@@ -63,3 +63,14 @@ protocol:
   # metrics: all, or a list of metric names. The metrics to measure (`ca_gold_pan metrics`
   # lists them).
   metrics: all
+
+# drop_runs: list of test names, optional. Named tests (ca::dull) applied in order to each
+# finished run; a run that one of them calls dull is dropped from units/ (the runs view) and
+# stored in dull/ (the runs_dull view) with the test's name in dull_reason. The tests' metrics
+# must be measured. Tests: vanished, chaotic (definitions in ca_gold_pan/doc/metrics.md, "Dull
+# tests"). Default: none, every run is kept.
+drop_runs: [vanished, chaotic]
+
+# keep_dull: boolean, optional. Whether dropped runs are stored in dull/ (true, the default)
+# or only counted in the log. Needs drop_runs.
+keep_dull: true

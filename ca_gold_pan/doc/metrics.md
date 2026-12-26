@@ -90,10 +90,17 @@ These describe what was run, not what happened.
     the bin. This is **not** the mean of the per-frame entropies: a field that alternates
     between all-0 and all-1 gives 1 pooled, 0 per frame.
   - `state_entropy_final`: the entropy of the last frame;
-  - `dominant_state_frac_final`: the largest share of one state in the last frame.
+  - `dominant_state_frac_final`: the largest share of one state in the last frame;
+  - `state_sumsq` (series, pooled): Σᵢ pᵢ², the sum over the states i of the squared share pᵢ
+    of state i, from the same histogram as `state_entropy` (pᵢ = cells in state i summed over
+    the bin's frames / (cells × frames)).
 - **Reading:**
   - 0 means one state everywhere;
   - 1 means all states equally common.
+  - `state_sumsq` is the chance that two cells drawn at random (independently) are in the
+    same state: 1 for one state everywhere, 1/N for N equally common states. 1 − Σᵢ pᵢ² is the
+    activity of noise with these shares (each cell drawing its next state independently of
+    its last): activity / (1 − Σᵢ pᵢ²) is about 1 for noise at any N.
   - It says nothing about structure: noise and a neat checkerboard both give 1. Pair it with
     `ctx_entropy` or `spatial_corr`.
 - **Typical (3n):** `state_entropy_final` 0.002 / 0.82 / 0.98.
@@ -303,6 +310,44 @@ Defined in `catalog.sql`; usable in `sql`, in presets, and (the reductions) in U
 | `activity_band(x)` | `'0'`, `'<0.01'`, `'<0.05'`, `'<0.2'`, `'>=0.2'`, used for stratified review. |
 | `is_frozen(activity)` | Nothing changes in the last quarter. |
 | `is_noise(state_entropy, spatial_corr_d1)` | Last quarter: states nearly equally frequent (entropy > 0.9) and neighbours uncorrelated (abs(corr) < 0.05). This is a first guess, to be tuned against marks. |
+
+## Dull tests
+
+Named tests that call a finished run dull from its record (`ca::dull`, `ca/src/dull.cpp`). A
+scan with `drop_runs: [vanished, chaotic]` in its description applies them in order to each run
+and stores the runs they call dull apart, in `dull/` (the `runs_dull` view), with the first
+test that matched in `dull_reason`. Their thresholds don't depend on the state count N or the
+field size; they were checked on corpus1 (N = 2..5), on example-rules (64² and 128²) and on
+tagged runs (data repo, `experiments/2026-12-26_normalized-dull-tests/`).
+
+The tail of a series is its last third of the time bins, at least one bin (as
+`series_tail(xs, 1/3)`). A null value fails the condition it is in; nulls are left out of
+means.
+
+**`vanished`**: the run reaches a cycle (`cycle_start` ≥ 0), and either
+- the final field is uniform: no cell off the dominant state (`dominant_state_frac_final` = 1),
+  at any period (all cells switching state together); or
+- the cycle is still or blinking (`cycle_period` ≤ 2), and either it starts within 20 steps
+  with ≥ 99 % of the cells in one state (a pixel that dies, a noise that collapses), or at most
+  4 cells are off the dominant state at the end (blank, or a tiny remnant such as a 2×2
+  square).
+
+Counts of cells, not shares, where a remnant has a size of its own; the 20 steps stay steps,
+since a collapse is local. Fireworks (few dots, but replicating with period 32 or 62) are kept
+by the period condition.
+
+**`chaotic`**: no cycle (`cycle_start` < 0), and over the tail:
+- normalized activity > 0.55: mean `activity` / (1 − mean `state_sumsq`). 1 − Σᵢ pᵢ² is the
+  activity of noise with the same state shares, so noise scores about 1 at any N; chaos scores
+  0.65–1.
+- |`spatial_corr_d1`| < 0.2 in every bin;
+- memory < 0.1 in every bin: `temporal_mi_lag1` / `state_entropy`, the share of a cell's
+  entropy its previous state predicts (1 if the entropy is 0). Both are normalized by log₂ N,
+  so the ratio doesn't depend on N, and unlike the MI alone it isn't small just because one
+  state dominates.
+- steady: the sample standard deviation of `activity` over the tail < 0.03 · mean activity ·
+  √(4096 / cells). Fluctuations from bin to bin shrink as 1/√area; on 64×64 the limit is 3 %
+  of the activity.
 
 ## Reading the metrics together
 

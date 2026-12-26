@@ -8,6 +8,7 @@
 
 #include "ca_gold_pan/batch.hpp"
 
+#include "ca/dull.hpp"
 #include "ca/metrics/basic.hpp"
 #include "ca/metrics/metric.hpp"
 #include "ca/run.hpp"
@@ -20,6 +21,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -111,6 +113,30 @@ auto column(const std::vector<Column>& columns, std::string_view name)
     if (it == columns.end())
         throw std::runtime_error(std::format("no column {}", name));
     return *it;
+}
+
+// The record of run i, rebuilt from the columns (all but init_hash and
+// dull_test).
+auto record_of(const std::vector<Column>& columns, size_t i) -> ca::Record
+{
+    auto record = ca::Record{};
+    for (const auto& c : columns)
+    {
+        if (c.name == "init_hash" || c.name == DullTestColumn)
+            continue;
+        if (const auto* ints = std::get_if<std::vector<int64_t>>(&c.data))
+            record.set(c.name, (*ints)[i]);
+        else if (const auto* reals = std::get_if<std::vector<double>>(&c.data))
+        {
+            if (c.length == 0)
+                record.set(c.name, (*reals)[i]);
+            else
+                record.set(c.name, std::vector<double>(
+                    reals->begin() + static_cast<ptrdiff_t>(i * c.length),
+                    reals->begin() + static_cast<ptrdiff_t>((i + 1) * c.length)));
+        }
+    }
+    return record;
 }
 
 } // anonymous namespace
@@ -322,4 +348,46 @@ TEST(CaGoldPan_Batch, Cancel)
     EXPECT_THROW(
         run_batch(spec(), runs.batch_runs(), {.stop = source.get_token()}),
         BatchCancelled);
+}
+
+TEST(CaGoldPan_Batch, DropTests)
+{
+    auto s = spec();
+    auto runs = make_runs();
+    auto plain = run_batch(s, runs.batch_runs());
+    s.drop_tests = {"vanished", "chaotic"};
+    auto columns = run_batch(s, runs.batch_runs(), {.thread_count = 2});
+
+    // The same columns, and dull_test last.
+    ASSERT_EQ(columns.size(), plain.size() + 1);
+    EXPECT_EQ(columns.back().name, DullTestColumn);
+    EXPECT_EQ(columns.back().length, 0);
+    for (size_t c=0; c<plain.size(); ++c)
+        EXPECT_EQ(columns[c].name, plain[c].name);
+
+    // The first test that calls the run dull, or -1.
+    const auto& dull = std::get<std::vector<int64_t>>(columns.back().data);
+    auto info = ca::metrics::RunInfo{
+        .size = s.size, .state_count = s.state_count, .step_count = s.steps,
+        .time_bins = s.time_bins};
+    auto seen = std::set<int64_t>{};
+    for (size_t i=0; i<runs.seeds.size(); ++i)
+    {
+        auto record = record_of(columns, i);
+        auto expected = ca::dull::is_dull("vanished", record, info) ? 0
+                      : ca::dull::is_dull("chaotic", record, info) ? 1
+                      : -1;
+        EXPECT_EQ(dull[i], expected) << "run " << i;
+        seen.insert(dull[i]);
+    }
+    // These runs are short and small: each is vanished or chaotic.
+    EXPECT_TRUE(seen.contains(0));
+    EXPECT_TRUE(seen.contains(1));
+
+    // Unknown tests and missing metrics are refused before running.
+    s.drop_tests = {"boring"};
+    EXPECT_THROW(run_batch(s, runs.batch_runs()), std::invalid_argument);
+    s.drop_tests = {"chaotic"};
+    s.metrics = {"activity", "state_entropy", "global_cycle"};
+    EXPECT_THROW(run_batch(s, runs.batch_runs()), std::invalid_argument);
 }

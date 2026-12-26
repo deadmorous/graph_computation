@@ -61,6 +61,20 @@ SELECT *,
        nochange_share(rule) AS nochange_share
 FROM {{runs_source}};
 
+-- Runs a scan's drop tests dropped (scans/<name>/dull/, description key drop_runs): the
+-- columns of `runs` plus dull_reason, the test that dropped the run. runs_all: both, with
+-- dull_reason NULL for kept runs. `runs` reads only kept runs, so it stays small.
+CREATE OR REPLACE VIEW runs_dull AS
+SELECT *,
+       rule || '|' || init_recipe || '|' || width || 'x' || height || '|' || seed AS trajectory,
+       CAST(regexp_extract(rule, '^(\d+)[ns]:', 1) AS INTEGER) AS state_count,
+       regexp_extract(rule, '^\d+([ns]):', 1) = 's' AS count_self,
+       nochange_share(rule) AS nochange_share
+FROM {{dull_source}};
+
+CREATE OR REPLACE VIEW runs_all AS
+SELECT * FROM runs UNION ALL BY NAME SELECT * FROM runs_dull;
+
 -- ---- scans: one row per scan, from spec.json, log.jsonl and the unit files
 
 CREATE OR REPLACE VIEW scans AS
@@ -81,6 +95,7 @@ log_summary AS (
            -- the last event; times have whole seconds, so ties go to the later kind
            arg_max(event, (time, event_rank)) AS last_event,
            coalesce(sum(runs) FILTER (event = 'unit'), 0) AS runs,
+           sum(dull) FILTER (event = 'unit') AS runs_dull,
            list(DISTINCT code_version ORDER BY code_version)
                FILTER (code_version IS NOT NULL) AS code_versions,
            -- false if any session ran from an unclean revision (before that was logged:
@@ -110,7 +125,7 @@ SELECT s.name, s.description, s.flip_sym, s.protocol.steps AS steps,
        ((s.index_slots + s.unit_slots - 1) // s.unit_slots)::BIGINT AS units,
        coalesce(u.units_done, 0) AS units_done,
        l.expected_runs, l.expected_exact,
-       coalesce(l.runs, 0) AS runs,
+       coalesce(l.runs, 0) AS runs, l.runs_dull,
        CASE WHEN coalesce(u.units_done, 0) >= (s.index_slots + s.unit_slots - 1) // s.unit_slots
                 THEN 'finished'
             WHEN l.last_event = 'interrupted' THEN 'interrupted'

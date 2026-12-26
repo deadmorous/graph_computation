@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -40,7 +41,17 @@ struct BatchSpec final
     /// Texts of initial-state recipes (see `Recipe`); runs refer to them by
     /// index.
     std::vector<std::string> recipes;
+
+    /// Names of drop tests (see `ca::dull::test_names()`), evaluated in order
+    /// on each finished record; the metrics they read must be measured. If
+    /// any, the last column is `DullTestColumn`.
+    std::vector<std::string> drop_tests;
 };
+
+/// The column, present if there are drop tests, with the index into
+/// `BatchSpec::drop_tests` of the first test that called the run dull, or -1
+/// (int64).
+inline constexpr auto DullTestColumn = std::string_view{"dull_test"};
 
 /// The runs of a batch, B of them.
 struct BatchRuns final
@@ -98,7 +109,8 @@ struct BatchCancelled final : std::runtime_error
 
 /// Makes the runs and returns their results as columns: first `init_hash`
 /// (`ca::metrics::frame_hash()` of the initial field, uint64), then the
-/// metric columns in the order of the records of `ca::run()`.
+/// metric columns in the order of the records of `ca::run()`, then
+/// `DullTestColumn` if there are drop tests.
 ///
 /// Validates everything before running (rule entries, recipe indices, sizes
 /// of the spans; each recipe is evaluated twice from scratch for its first

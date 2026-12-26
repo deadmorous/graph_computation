@@ -6,6 +6,8 @@ A scan directory (`$CA_GOLD_PAN_DATA/scans/<name>/`) holds:
     spec.json                 the frozen spec (scan_spec.ScanSpec)
     log.jsonl                 events: start, resume, unit, interrupted, finished
     units/u00000000.parquet   unit u: the runs of indices [u * U, (u + 1) * U), U = unit_slots
+    dull/u00000000.parquet    with drop_runs (and keep_dull): unit u's runs a drop test
+                              dropped, plus dull_reason; written before the unit's file
 
 A unit file is written whole (a temporary file, then renamed), so a crash or Ctrl+C loses at
 most the unit in progress; `resume` runs the missing units. A row is a `run` record plus the
@@ -22,17 +24,20 @@ import os
 import socket
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+import _ca_gold_pan as core
 
 from ca_gold_pan import columns as columns_mod
 from ca_gold_pan import revision as revision_mod
 from ca_gold_pan import run as run_mod
+from ca_gold_pan.labels import Labels
 from ca_gold_pan.scan_spec import ScanSpec, read_description, resolve
 from ca_gold_pan.store import RecipeStore, data_dir
 
@@ -100,6 +105,13 @@ class ScanDir:
 
     def unit_path(self, unit: int) -> Path:
         return self.units_dir / f"u{unit:08d}.parquet"
+
+    @property
+    def dull_dir(self) -> Path:
+        return self.path / "dull"
+
+    def dull_path(self, unit: int) -> Path:
+        return self.dull_dir / f"u{unit:08d}.parquet"
 
     def done_units(self) -> set[int]:
         if not self.units_dir.exists():
@@ -170,29 +182,128 @@ class Progress:
             print(file=sys.stderr)
 
 
+@dataclass
+class UnitResult:
+    runs: int                                   # runs made
+    dull: dict[str, int] = field(default_factory=dict)       # per drop test: runs dropped
+    dropped_tagged: list[list] = field(default_factory=list)  # [run index, test] of tagged ones
+
+
+def _arrow(values: np.ndarray, typ: pa.DataType) -> pa.Array:
+    """A batch column as an Arrow array; non-finite floats become null (as in records)."""
+    if values.ndim == 1:
+        mask = ~np.isfinite(values) if values.dtype.kind == "f" else None
+        return pa.array(values, type=typ, mask=mask)
+    flat = values.reshape(-1)
+    mask = ~np.isfinite(flat) if flat.dtype.kind == "f" else None
+    offsets = np.arange(0, flat.size + 1, values.shape[1], dtype=np.int32)
+    return pa.ListArray.from_arrays(pa.array(offsets),
+                                    pa.array(flat, type=typ.value_type, mask=mask))
+
+
+def unit_table(spec: ScanSpec, runs: list[tuple[int, run_mod.RunSpec]],
+               batches: list[run_mod.BatchResult], schema: pa.Schema,
+               registry: columns_mod.Registry) -> tuple[pa.Table, np.ndarray]:
+    """The rows of a unit's runs in index order, and per row the index into spec.drop_runs
+    of the test that dropped it, or -1. Built from the batches' columns directly."""
+    version = core.code_version()
+    spec_names = set(SCAN_COLUMNS) | set(RECORD_SPEC_COLUMNS) - {"init_hash"}
+    tables, dull = [], []
+    for batch in batches:
+        columns = dict(batch.columns)
+        codes = columns.pop("dull_test", None)
+        registry.check_columns(columns, spec.protocol.time_bins, batch.state_count)
+        names = set(columns) | spec_names
+        if names != set(schema.names):
+            raise ValueError(f"Columns of a batch differ from the scan's schema: "
+                             f"{sorted(names ^ set(schema.names))}")
+        chosen = [runs[i] for i in batch.positions]
+        protocol = spec.protocol
+        values = {
+            "scan": [spec.name] * len(chosen),
+            "run_index": [index for index, _ in chosen],
+            "rule": [r.rule.code for _, r in chosen],
+            "rule_canonical": [r.rule.canonical for _, r in chosen],
+            "rule_flipped": [r.rule.flipped for _, r in chosen],
+            "rule_family": [r.rule.family for _, r in chosen],
+            "rule_index": [r.rule.index for _, r in chosen],
+            "rule_origin": [r.rule.origin for _, r in chosen],
+            "init_recipe": [r.recipe_id for _, r in chosen],
+            "init_name": [r.recipe_name for _, r in chosen],
+            "seed": [r.seed for _, r in chosen],
+            "width": [r.width for _, r in chosen],
+            "height": [r.height for _, r in chosen],
+            "steps": [protocol.steps] * len(chosen),
+            "time_bins": [protocol.time_bins] * len(chosen),
+            "code_version": [version] * len(chosen),
+        }
+        arrays = [pa.array(values[f.name], type=f.type) if f.name in values
+                  else _arrow(columns[f.name], f.type) for f in schema]
+        tables.append(pa.Table.from_arrays(arrays, schema=schema))
+        dull.append(codes if codes is not None else np.full(len(chosen), -1, np.int64))
+    if not tables:
+        return schema.empty_table(), np.zeros(0, np.int64)
+    table = pa.concat_tables(tables)
+    codes = np.concatenate(dull)
+    order = np.argsort(table.column("run_index").to_numpy(), kind="stable")
+    return table.take(order), codes[order]
+
+
+def tagged_trajectories(root: Path) -> dict[str, str]:
+    """Trajectory key -> its current tags ("aspect:tag ..."), from the labels."""
+    labels = Labels(root / "labels")
+    if not labels.marks_path.exists():
+        return {}
+    result: dict[str, list[str]] = {}
+    for m in labels.current():
+        result.setdefault(m.target, []).extend(f"{m.aspect}:{t}" for t in m.tags)
+    return {k: " ".join(sorted(set(v))) for k, v in result.items()}
+
+
 def run_unit(scan: ScanDir, unit: int, store: RecipeStore, schema: pa.Schema, threads: int,
-             progress: Callable[[int], None] | None = None) -> int:
-    """Runs one unit and writes its file; returns the number of runs."""
+             progress: Callable[[int], None] | None = None,
+             tagged: dict[str, str] | None = None) -> UnitResult:
+    """Runs one unit and writes its file (and its dull/ file, if runs are dropped and kept);
+    returns what happened."""
     spec = scan.spec
     start, stop = spec.unit_range(unit)
     runs = spec.runs(start, stop)
-    records = run_mod.run_all([r for _, r in runs], spec.protocol, store, threads,
-                              progress=(lambda d, t: progress(d)) if progress else None)
-    names = schema.names
-    rows = []
-    for (index, _), record in zip(runs, records):
-        row = {"scan": spec.name, "run_index": index, **record}
-        if set(row) != set(names):
-            raise ValueError(f"Columns of run {index} differ from the scan's schema: "
-                             f"{sorted(set(row) ^ set(names))}")
-        rows.append(row)
-    table = pa.Table.from_pylist(rows, schema=schema)
-    scan.units_dir.mkdir(parents=True, exist_ok=True)
-    path = scan.unit_path(unit)
+    batches = list(run_mod.run_batches(
+        [r for _, r in runs], spec.protocol, store, threads,
+        progress=(lambda d, t: progress(d)) if progress else None,
+        drop_tests=spec.drop_runs))
+    table, codes = unit_table(spec, runs, batches, schema, columns_mod.load())
+    result = UnitResult(runs=len(runs))
+    if spec.drop_runs:
+        dropped = codes >= 0
+        result.dull = {t: int(np.count_nonzero(codes == k))
+                       for k, t in enumerate(spec.drop_runs)}
+        if tagged:
+            rows = np.flatnonzero(dropped)
+            cols = {c: table.column(c).take(pa.array(rows)).to_pylist()
+                    for c in ("run_index", "rule", "init_recipe", "width", "height", "seed")}
+            for k, row in enumerate(rows):
+                key = (f"{cols['rule'][k]}|{cols['init_recipe'][k]}|"
+                       f"{cols['width'][k]}x{cols['height'][k]}|{cols['seed'][k]}")
+                if key in tagged:
+                    result.dropped_tagged.append([cols["run_index"][k],
+                                                  spec.drop_runs[codes[row]]])
+        if spec.keep_dull:
+            reasons = pa.array([spec.drop_runs[c] for c in codes[dropped]], type=pa.string())
+            dull_table = table.filter(pa.array(dropped)).append_column(
+                pa.field("dull_reason", pa.string()), reasons)
+            _write(dull_table, scan.dull_path(unit))
+        table = table.filter(pa.array(~dropped))
+    _write(table, scan.unit_path(unit))
+    return result
+
+
+def _write(table: pa.Table, path: Path) -> None:
+    """Writes a Parquet file whole: a temporary file, then renamed."""
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     pq.write_table(table, tmp, compression=COMPRESSION, compression_level=COMPRESSION_LEVEL)
     os.replace(tmp, path)
-    return len(runs)
 
 
 def execute(scan: ScanDir, store: RecipeStore, threads: int, event: str,
@@ -230,14 +341,23 @@ def execute(scan: ScanDir, store: RecipeStore, threads: int, event: str,
         progress = Progress(spec, spec.units, units_done=spec.units - len(missing),
                             slots_left=sum(len(range(*spec.unit_range(u))) for u in missing),
                             started=time.monotonic(), enabled=show_progress)
+        # The data directory's labels: tagged trajectories a drop test drops are reported.
+        tagged = tagged_trajectories(scan.path.parent.parent) if spec.drop_runs else {}
         try:
             for unit in todo:
                 t0 = time.monotonic()
                 slots = len(range(*spec.unit_range(unit)))
 
-                n = run_unit(scan, unit, store, schema, threads,
-                             lambda done: progress.show(extra_runs=done))
-                scan.log("unit", unit=unit, runs=n,
+                result = run_unit(scan, unit, store, schema, threads,
+                                  lambda done: progress.show(extra_runs=done), tagged)
+                n = result.runs
+                fields = {}
+                if spec.drop_runs:
+                    fields["dull"] = sum(result.dull.values())
+                    fields["dull_tests"] = result.dull
+                if result.dropped_tagged:
+                    fields["dropped_tagged"] = result.dropped_tagged
+                scan.log("unit", unit=unit, runs=n, **fields,
                          seconds=round(time.monotonic() - t0, 3))
                 progress.units_done += 1
                 progress.runs += n
@@ -254,7 +374,28 @@ def execute(scan: ScanDir, store: RecipeStore, threads: int, event: str,
         complete = not scan.missing_units()
         if complete:
             scan.log("finished")
+        if spec.drop_runs:
+            print_dropped(scan, tagged, sys.stderr)
         return complete
+
+
+def print_dropped(scan: ScanDir, tagged: dict[str, str], out) -> None:
+    """Runs dropped per test so far, and the tagged trajectories among them."""
+    spec = scan.spec
+    units = [e for e in scan.events() if e["event"] == "unit"]
+    runs = sum(e["runs"] for e in units)
+    dull = {t: sum(e.get("dull_tests", {}).get(t, 0) for e in units) for t in spec.drop_runs}
+    shares = ", ".join(f"{t} {k} ({k / runs:.1%})" if runs else f"{t} {k}"
+                       for t, k in dull.items())
+    where = "dull/" if spec.keep_dull else "not stored"
+    print(f"Scan {spec.name}: {runs} runs, dropped {shares}; {where}", file=out)
+    dropped = [d for e in units for d in e.get("dropped_tagged", [])]
+    if dropped:
+        print(f"Dropped tagged trajectories ({len(dropped)}):", file=out)
+        for index, test in dropped:
+            r = spec.run_at(index)
+            key = f"{r.rule.code}|{r.recipe_id}|{r.width}x{r.height}|{r.seed}"
+            print(f"  {spec.name}:{index} ({test}): {tagged.get(key, '')}", file=out)
 
 
 def start(description: Path, store: RecipeStore, threads: int, dry_run: bool = False,
@@ -318,6 +459,9 @@ def print_summary(spec: ScanSpec, out) -> None:
     print(f"  index slots: {spec.total_slots}; units: {spec.units} of {spec.unit_slots} slots",
           file=out)
     print(f"  runs: {'' if exact else '~'}{runs}", file=out)
+    if spec.drop_runs:
+        print(f"  drop_runs: {', '.join(spec.drop_runs)}; dropped runs "
+              f"{'in dull/' if spec.keep_dull else 'counted, not stored'}", file=out)
 
 
 def estimate_time(spec: ScanSpec, store: RecipeStore, threads: int, out) -> None:
@@ -370,6 +514,8 @@ def print_info(scan: ScanDir, out) -> None:
     print(f"  status: {state}; units done {done}/{scan.spec.units}; runs written {runs}",
           file=out)
     print(f"  directory: {scan.path}", file=out)
+    if scan.spec.drop_runs:
+        print_dropped(scan, tagged_trajectories(scan.path.parent.parent), out)
     missing = scan.missing_units()
     if missing and len(missing) < scan.spec.units:
         shown = ", ".join(map(str, missing[:20])) + (" ..." if len(missing) > 20 else "")

@@ -13,7 +13,9 @@ from ca_gold_pan import gc_export
 from ca_gold_pan import run as run_mod
 from ca_gold_pan import scan as scan_mod
 from ca_gold_pan import scan_spec
+from ca_gold_pan.catalog import Catalog
 from ca_gold_pan.cli import main
+from ca_gold_pan.labels import Labels
 from ca_gold_pan.scan_spec import DescriptionError, Gap
 from ca_gold_pan.store import PRESETS_DIR, RecipeStore
 
@@ -113,6 +115,12 @@ def test_template_documents_every_key():
     (lambda t: t.replace("seeds: 1..2", "seeds: 1,1"), "seeds repeat"),
     (lambda t: t.replace("sizes: [24, 20x16]", "sizes: [24, 20y16]"), r"sizes\[1\]"),
     (lambda t: t.replace("name: small", "name: [small"), "Not valid YAML"),
+    (lambda t: t + "drop_runs: [boring]\n", "drop_runs: unknown tests boring; known: vanished"),
+    (lambda t: t + "drop_runs: [chaotic, chaotic]\n", "tests repeat"),
+    (lambda t: t.replace("metrics: all", "metrics: [activity, global_cycle]")
+     + "drop_runs: [vanished]\n", "test vanished needs metrics state_entropy"),
+    (lambda t: t + "keep_dull: false\n", "keep_dull: needs drop_runs"),
+    (lambda t: t + "drop_runs: [vanished]\nkeep_dull: 0\n", "keep_dull: expected true or false"),
 ])
 def test_description_errors(tmp_path, edit, message):
     text = edit(small_description(tmp_path).read_text())
@@ -206,6 +214,99 @@ def test_scan_rows_are_run_records(data_dir, tmp_path):
     assert count == len(rows)
 
 
+def dropping_description(tmp_path: Path, keep_dull: bool = True) -> Path:
+    path = small_description(tmp_path, name="dropping")
+    path.write_text(path.read_text() + "drop_runs: [vanished, chaotic]\n"
+                    + ("" if keep_dull else "keep_dull: false\n"))
+    return path
+
+
+def dull_rows(scan: scan_mod.ScanDir) -> list[dict]:
+    rows = []
+    for unit in range(scan.spec.units):
+        rows += pq.read_table(scan.dull_path(unit)).to_pylist()
+    return rows
+
+
+def test_spec_without_drop_runs_keeps_its_hash(data_dir, tmp_path):
+    store = RecipeStore()
+    plain = scan_spec.resolve(scan_spec.read_description(small_description(tmp_path)), store)
+    assert "drop_runs" not in plain.to_json() and "keep_dull" not in plain.to_json()
+    dropping = scan_spec.resolve(scan_spec.read_description(dropping_description(tmp_path)),
+                                 store)
+    data = dropping.to_json()
+    assert data["drop_runs"] == ["vanished", "chaotic"] and data["keep_dull"] is True
+    again = scan_spec.ScanSpec.from_json(json.loads(json.dumps(data)))
+    assert again.drop_runs == ("vanished", "chaotic") and again.hash() == dropping.hash()
+
+
+def test_drop_runs_split_rows(data_dir, tmp_path, capsys):
+    """Kept and dull rows together are the rows of the same scan without drop tests; the
+    dull ones carry the test that dropped them, the first in order that calls them dull."""
+    store = RecipeStore()
+    plain = scan_mod.start(small_description(tmp_path), store, threads=2, unit_slots=40,
+                           show_progress=False, root=tmp_path / "a")
+    # A mark on a run that will be dropped (the first run vanished: a cycle, blank).
+    rows = unit_rows(plain)
+    vanished = next(r for r in rows if r["cycle_start"] >= 0 and r["cycle_period"] <= 2
+                    and r["dominant_state_frac_final"] == 1)
+    target = plain.spec.run_at(vanished["run_index"]).trajectory.key
+    Labels(data_dir / "labels").set_marks(target, {"overall": "seen"})
+    root = data_dir / "scans"
+    scan = scan_mod.start(dropping_description(tmp_path), store, threads=2, unit_slots=40,
+                          show_progress=False, root=root)
+    kept, dull = unit_rows(scan), dull_rows(scan)
+    assert kept and dull
+    assert {r["dull_reason"] for r in dull} <= {"vanished", "chaotic"}
+    both = sorted(kept + without(dull, "dull_reason"), key=lambda r: r["run_index"])
+    assert without(both, "scan") == without(rows, "scan")
+
+    for r in dull:
+        first = next(t for t in scan.spec.drop_runs if core_dull(t, r))
+        assert r["dull_reason"] == first
+    for r in kept:
+        assert not any(core_dull(t, r) for t in scan.spec.drop_runs)
+
+    units = [e for e in scan.events() if e["event"] == "unit"]
+    assert sum(e["dull"] for e in units) == len(dull)
+    assert sum(e["dull_tests"]["vanished"] for e in units) == sum(
+        r["dull_reason"] == "vanished" for r in dull)
+    # Every run of the marked trajectory (a rule may come twice in the description).
+    same = [r["run_index"] for r in rows
+            if plain.spec.run_at(r["run_index"]).trajectory.key == target]
+    assert [d for e in units for d in e.get("dropped_tagged", [])] == [
+        [i, "vanished"] for i in same]
+    err = capsys.readouterr().err
+    assert f"dropping:{vanished['run_index']} (vanished): overall:seen" in err
+
+    # The views.
+    con = Catalog().connect()
+    (n_runs,), = con.sql("SELECT count(*) FROM runs WHERE scan = 'dropping'").fetchall()
+    (n_dull,), = con.sql("SELECT count(*) FROM runs_dull").fetchall()
+    (n_all,), = con.sql("SELECT count(*) FROM runs_all").fetchall()
+    assert (n_runs, n_dull, n_all) == (len(kept), len(dull), len(rows))
+    (runs, runs_dull), = con.sql("SELECT runs, runs_dull FROM scans WHERE name = 'dropping'"
+                                 ).fetchall()
+    assert (runs, runs_dull) == (len(rows), len(dull))
+
+
+def test_drop_runs_without_keeping_them(data_dir, tmp_path):
+    store = RecipeStore()
+    scan = scan_mod.start(dropping_description(tmp_path, keep_dull=False), store, threads=2,
+                          unit_slots=40, show_progress=False)
+    assert not scan.dull_dir.exists()
+    units = [e for e in scan.events() if e["event"] == "unit"]
+    assert len(unit_rows(scan)) + sum(e["dull"] for e in units) == sum(e["runs"] for e in units)
+    assert sum(e["dull"] for e in units) > 0
+    # Catalog views work without dull files.
+    (n,), = Catalog().connect().sql("SELECT count(*) FROM runs_dull").fetchall()
+    assert n == 0
+
+
+def core_dull(test: str, row: dict) -> bool:
+    return core.dull_test(test, row, row["width"], row["height"])
+
+
 def test_interrupted_and_resumed_equals_uninterrupted(data_dir, tmp_path, monkeypatch):
     store = RecipeStore()
     desc = small_description(tmp_path, "cover")
@@ -218,21 +319,21 @@ def test_interrupted_and_resumed_equals_uninterrupted(data_dir, tmp_path, monkey
     assert len(parts.missing_units()) == parts.spec.units - 2
     # Ctrl+C in the middle of the next unit.
     calls = {"n": 0}
-    real_run_all = run_mod.run_all
+    real_run_batches = run_mod.run_batches
 
     def interrupted(*args, **kwargs):
         calls["n"] += 1
         if calls["n"] == 2:
             raise KeyboardInterrupt
-        return real_run_all(*args, **kwargs)
+        return real_run_batches(*args, **kwargs)
 
-    monkeypatch.setattr(run_mod, "run_all", interrupted)
+    monkeypatch.setattr(run_mod, "run_batches", interrupted)
     with pytest.raises(KeyboardInterrupt):
         scan_mod.resume("small", store, threads=3, show_progress=False, root=tmp_path / "b")
     assert len(parts.done_units()) == 3
     assert scan_mod.status(parts)[0] == "interrupted"
     assert not list(parts.units_dir.glob("*.tmp"))
-    monkeypatch.setattr(run_mod, "run_all", real_run_all)
+    monkeypatch.setattr(run_mod, "run_batches", real_run_batches)
     scan_mod.resume("small", store, threads=2, show_progress=False, root=tmp_path / "b")
     assert scan_mod.status(parts)[0] == "finished"
     assert unit_rows(parts) == unit_rows(whole)

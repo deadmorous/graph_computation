@@ -41,7 +41,7 @@ SPEC_COLUMNS = {
     "unit_slots": "BIGINT",
 }
 LOG_COLUMNS = {"time": "TIMESTAMPTZ", "event": "VARCHAR", "code_version": "VARCHAR",
-               "unit": "BIGINT", "runs": "BIGINT", "clean": "BOOLEAN",
+               "unit": "BIGINT", "runs": "BIGINT", "dull": "BIGINT", "clean": "BOOLEAN",
                "expected_runs": "BIGINT", "expected_exact": "BOOLEAN"}
 # As read from the CSV files; the views split `tags` into a list.
 MARK_SQL_COLUMNS = {"target": "VARCHAR", "aspect": "VARCHAR", "tags": "VARCHAR",
@@ -105,6 +105,10 @@ class Catalog:
 
         runs = (f"read_parquet({units_glob}, union_by_name = true)" if has_units
                 else _empty(run_columns()))
+        dull_glob = sql_string(f"{scans}/*/dull/u*.parquet")
+        dull = (f"read_parquet({dull_glob}, union_by_name = true)"
+                if any(scans.glob("*/dull/u*.parquet"))
+                else _empty({**run_columns(), "dull_reason": "VARCHAR"}))
         spec = (f"read_json({sql_string(f'{scans}/*/spec.json')}, filename = true, "
                 f"columns = {_struct(SPEC_COLUMNS)})" if has_specs
                 else _empty({"filename": "VARCHAR", **SPEC_COLUMNS}))
@@ -148,7 +152,7 @@ class Catalog:
             f"(aspect = {sql_string(a)} AND step IS NULL)))) AS \"{a}\"," for a in active)
 
         text = TEMPLATE_PATH.read_text()
-        for key, value in {"runs_source": runs, "spec_source": spec, "log_source": log,
+        for key, value in {"runs_source": runs, "dull_source": dull, "spec_source": spec, "log_source": log,
                            "units_source": units, "aspects_source": aspects_source,
                            "glossary_source": glossary_source,
                            "recipe_names_source": recipe_names_source,
