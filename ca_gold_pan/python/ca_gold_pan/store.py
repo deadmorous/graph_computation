@@ -43,7 +43,7 @@ _ID_RE = re.compile(r"^[0-9a-f]{8,64}$")
 
 def data_dir() -> Path:
     """The data directory: $CA_GOLD_PAN_DATA, default `ca_gold_pan_data` next to the
-    graph_computation repository (e.g. ~/my/ca_gold_pan_data for ~/my/graph_computation).
+    graph_computation repository (`../ca_gold_pan_data` seen from the checkout).
 
     Raises FileNotFoundError if the default is missing while the old default
     ~/ca_gold_pan_local exists, so data is not silently written to a new, empty place."""

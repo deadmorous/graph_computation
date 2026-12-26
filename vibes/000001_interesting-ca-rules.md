@@ -641,7 +641,7 @@ Findings:
   time bin.
 - With all 11 metrics the CPU makes about 240 runs/s on the example scan (64² and 128², 1000
   steps, 32 threads); damage spreading alone doubles the cost. Records are about 4 KB per run.
-- The data repository `ca_gold_pan_data` lives next to this one (`~/my/ca_gold_pan_data`), with
+- The data repository `ca_gold_pan_data` lives next to this one (`../ca_gold_pan_data`), with
   the first trial scan of the example rules.
 - Which metrics we really need is a research question for the big iterations; the set above is
   a starting point, not a decision.
