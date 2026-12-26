@@ -7,9 +7,10 @@ A scan directory (`$CA_GOLD_PAN_DATA/scans/<name>/`) holds:
     log.jsonl                 events: start, resume, unit, interrupted, finished
     units/u00000000.parquet   unit u: the runs of indices [u * U, (u + 1) * U), U = unit_slots
     dull/u00000000.parquet    with drop_runs (and keep_dull): unit u's runs a drop test
-                              dropped, plus dull_reason; written before the unit's file;
-                              columns of metrics no drop test reads are null (lookahead
-                              doesn't measure them)
+                              dropped, plus dull_reason and dull_step; written before the
+                              unit's file; columns of metrics no drop test reads are null
+                              (lookahead doesn't measure them), and all metric columns of
+                              runs a dull stop ended (dull_step: their last step)
 
 A unit file is written whole (a temporary file, then renamed), so a crash or Ctrl+C loses at
 most the unit in progress; `resume` runs the missing units. A row is a `run` record plus the
@@ -188,6 +189,7 @@ class Progress:
 class UnitResult:
     runs: int                                   # runs made
     dull: dict[str, int] = field(default_factory=dict)       # per drop test: runs dropped
+    stopped: dict[str, int] = field(default_factory=dict)    # per stop: runs it ended
     dropped_tagged: list[list] = field(default_factory=list)  # [run index, test] of tagged ones
 
 
@@ -209,22 +211,27 @@ def _arrow(values: np.ndarray, typ: pa.DataType,
 
 
 def judged_metrics(drop_runs) -> set[str]:
-    """The metrics the drop tests read: in dull/, the other metrics' columns are null."""
+    """The metrics the drop tests read (names): in dull/, the other metrics' columns are
+    null."""
     return {m for test in drop_runs for m in core.dull_test_metrics(test)}
 
 
 def unit_table(spec: ScanSpec, runs: list[tuple[int, run_mod.RunSpec]],
                batches: list[run_mod.BatchResult], schema: pa.Schema,
-               registry: columns_mod.Registry) -> tuple[pa.Table, np.ndarray]:
-    """The rows of a unit's runs in index order, and per row the index into spec.drop_runs
-    of the test that dropped it, or -1. Built from the batches' columns directly."""
+               registry: columns_mod.Registry) -> tuple[pa.Table, np.ndarray, np.ndarray]:
+    """The rows of a unit's runs in index order; per row the index into spec.drop_runs of
+    the test that dropped it, or -1; and the step at which a stop ended it, or -1. Built
+    from the batches' columns directly."""
     version = core.code_version()
     spec_names = set(SCAN_COLUMNS) | set(RECORD_SPEC_COLUMNS) - {"init_hash"}
     judged = judged_metrics(spec.drop_runs)
-    tables, dull = [], []
+    tables, dull, stopped = [], [], []
     for batch in batches:
         columns = dict(batch.columns)
         codes = columns.pop("dull_test", None)
+        steps = columns.pop("dull_step", None)
+        if steps is None:
+            steps = np.full(len(batch.positions), -1, np.int64)
         registry.check_columns(columns, spec.protocol.time_bins, batch.state_count)
         names = set(columns) | spec_names
         if names != set(schema.names):
@@ -251,25 +258,32 @@ def unit_table(spec: ScanSpec, runs: list[tuple[int, run_mod.RunSpec]],
             "code_version": [version] * len(chosen),
         }
         # Rows of dull runs: null in the columns of metrics no drop test reads (whether or
-        # not they were measured, so that lookahead changes nothing in the files).
+        # not they were measured, so that lookahead changes nothing in the files); rows of
+        # stopped runs: null in every metric column.
         dull_rows = codes >= 0 if codes is not None and (codes >= 0).any() else None
+        stop_rows = steps >= 0 if (steps >= 0).any() else None
 
-        def unread(name: str) -> bool:
+        def null_rows(name: str):
             metric = registry.by_name[name].metric
-            return metric is not None and metric not in judged
+            if metric is None:
+                return None
+            rows = dull_rows if dull_rows is not None and metric not in judged else None
+            if stop_rows is not None:
+                rows = stop_rows if rows is None else rows | stop_rows
+            return rows
 
         arrays = [pa.array(values[f.name], type=f.type) if f.name in values
-                  else _arrow(columns[f.name], f.type,
-                              dull_rows if dull_rows is not None and unread(f.name) else None)
-                  for f in schema]
+                  else _arrow(columns[f.name], f.type, null_rows(f.name)) for f in schema]
         tables.append(pa.Table.from_arrays(arrays, schema=schema))
         dull.append(codes if codes is not None else np.full(len(chosen), -1, np.int64))
+        stopped.append(steps)
     if not tables:
-        return schema.empty_table(), np.zeros(0, np.int64)
+        return schema.empty_table(), np.zeros(0, np.int64), np.zeros(0, np.int64)
     table = pa.concat_tables(tables)
     codes = np.concatenate(dull)
+    steps = np.concatenate(stopped)
     order = np.argsort(table.column("run_index").to_numpy(), kind="stable")
-    return table.take(order), codes[order]
+    return table.take(order), codes[order], steps[order]
 
 
 def tagged_trajectories(root: Path) -> dict[str, str]:
@@ -294,13 +308,17 @@ def run_unit(scan: ScanDir, unit: int, store: RecipeStore, schema: pa.Schema, th
     batches = list(run_mod.run_batches(
         [r for _, r in runs], spec.protocol, store, threads,
         progress=(lambda d, t: progress(d)) if progress else None,
-        drop_tests=spec.drop_runs, lookahead=spec.lookahead))
-    table, codes = unit_table(spec, runs, batches, schema, columns_mod.load())
+        drop_tests=spec.drop_tests(), lookahead=spec.lookahead, dull_stops=spec.stops()))
+    table, codes, steps = unit_table(spec, runs, batches, schema, columns_mod.load())
     result = UnitResult(runs=len(runs))
     if spec.drop_runs:
         dropped = codes >= 0
         result.dull = {t: int(np.count_nonzero(codes == k))
                        for k, t in enumerate(spec.drop_runs)}
+        if spec.dull_stops:
+            result.stopped = {t: int(np.count_nonzero((codes == spec.drop_runs.index(t))
+                                                      & (steps >= 0)))
+                              for t in spec.dull_stops}
         if tagged:
             rows = np.flatnonzero(dropped)
             cols = {c: table.column(c).take(pa.array(rows)).to_pylist()
@@ -313,8 +331,11 @@ def run_unit(scan: ScanDir, unit: int, store: RecipeStore, schema: pa.Schema, th
                                                   spec.drop_runs[codes[row]]])
         if spec.keep_dull:
             reasons = pa.array([spec.drop_runs[c] for c in codes[dropped]], type=pa.string())
+            dull_steps = steps[dropped]
             dull_table = table.filter(pa.array(dropped)).append_column(
-                pa.field("dull_reason", pa.string()), reasons)
+                pa.field("dull_reason", pa.string()), reasons).append_column(
+                pa.field("dull_step", pa.int64()),
+                pa.array(dull_steps, type=pa.int64(), mask=dull_steps < 0))
             _write(dull_table, scan.dull_path(unit))
         table = table.filter(pa.array(~dropped))
     _write(table, scan.unit_path(unit))
@@ -378,6 +399,8 @@ def execute(scan: ScanDir, store: RecipeStore, threads: int, event: str,
                 if spec.drop_runs:
                     fields["dull"] = sum(result.dull.values())
                     fields["dull_tests"] = result.dull
+                if spec.dull_stops:
+                    fields["dull_stopped"] = result.stopped
                 if result.dropped_tagged:
                     fields["dropped_tagged"] = result.dropped_tagged
                 scan.log("unit", unit=unit, runs=n, **fields,
@@ -408,8 +431,13 @@ def print_dropped(scan: ScanDir, tagged: dict[str, str], out) -> None:
     units = [e for e in scan.events() if e["event"] == "unit"]
     runs = sum(e["runs"] for e in units)
     dull = {t: sum(e.get("dull_tests", {}).get(t, 0) for e in units) for t in spec.drop_runs}
-    shares = ", ".join(f"{t} {k} ({k / runs:.1%})" if runs else f"{t} {k}"
-                       for t, k in dull.items())
+    stopped = {t: sum(e.get("dull_stopped", {}).get(t, 0) for e in units)
+               for t in spec.dull_stops}
+
+    def share(t, k):
+        text = f"{t} {k} ({k / runs:.1%})" if runs else f"{t} {k}"
+        return text + (f", {stopped[t]} stopped early" if t in stopped else "")
+    shares = ", ".join(share(t, k) for t, k in dull.items())
     where = "dull/" if spec.keep_dull else "not stored"
     print(f"Scan {spec.name}: {runs} runs, dropped {shares}; {where}", file=out)
     dropped = [d for e in units for d in e.get("dropped_tagged", [])]
@@ -483,9 +511,14 @@ def print_summary(spec: ScanSpec, out) -> None:
           file=out)
     print(f"  runs: {'' if exact else '~'}{runs}", file=out)
     if spec.drop_runs:
-        print(f"  drop_runs: {', '.join(spec.drop_runs)}; dropped runs "
+        def named(names, params):
+            return ", ".join(n + (" (" + ", ".join(f"{k} {v:g}" for k, v in params[n].items())
+                                  + ")" if params.get(n) else "") for n in names)
+        print(f"  drop_runs: {named(spec.drop_runs, spec.drop_params)}; dropped runs "
               f"{'in dull/' if spec.keep_dull else 'counted, not stored'}"
               f"{'; judged first (lookahead)' if spec.lookahead else ''}", file=out)
+        if spec.dull_stops:
+            print(f"  dull_stops: {named(spec.dull_stops, spec.stop_params)}", file=out)
 
 
 def estimate_time(spec: ScanSpec, store: RecipeStore, threads: int, out) -> None:
@@ -502,7 +535,8 @@ def estimate_time(spec: ScanSpec, store: RecipeStore, threads: int, out) -> None
         return
     t0 = time.monotonic()
     for _ in run_mod.run_batches(runs, spec.protocol, store, threads,
-                                 drop_tests=spec.drop_runs, lookahead=spec.lookahead):
+                                 drop_tests=spec.drop_tests(), lookahead=spec.lookahead,
+                                 dull_stops=spec.stops()):
         pass
     rate = len(runs) / (time.monotonic() - t0)
     total, exact = spec.expected_runs()

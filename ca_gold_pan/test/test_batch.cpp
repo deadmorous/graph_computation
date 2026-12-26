@@ -461,3 +461,68 @@ TEST(CaGoldPan_Batch, Lookahead)
     EXPECT_EQ(std::get<std::vector<int64_t>>(all_dull.back().data),
               std::get<std::vector<int64_t>>(all_once.back().data));
 }
+
+TEST(CaGoldPan_Batch, DullStops)
+{
+    auto s = spec();
+    s.steps = 320;
+    s.time_bins = 16;
+    auto runs = make_runs();
+    s.drop_tests = {"vanished", "chaotic"};
+    auto full = run_batch(s, runs.batch_runs());
+    // The chaotic stop with the drop test's own thresholds (allowed: not looser).
+    auto at_bin = 4;
+    auto bins = 3;
+    s.dull_stops = {"vanished", {"chaotic", {{"corr", 0.2}, {"memory", 0.1}}}};
+    for (auto lookahead : {false, true})
+    {
+        s.lookahead = lookahead;
+        auto stopped = run_batch(s, runs.batch_runs(), {.thread_count = 2});
+        ASSERT_EQ(stopped.size(), full.size() + 1);
+        EXPECT_EQ(stopped.back().name, DullStepColumn);
+        const auto& step = std::get<std::vector<int64_t>>(stopped.back().data);
+        const auto& test = std::get<std::vector<int64_t>>(column(stopped, DullTestColumn).data);
+        const auto& full_test = std::get<std::vector<int64_t>>(column(full, DullTestColumn).data);
+
+        auto info = ca::metrics::RunInfo{
+            .size = s.size, .state_count = s.state_count, .step_count = s.steps,
+            .time_bins = s.time_bins};
+        auto end = static_cast<int64_t>(s.steps * (at_bin + 1) / s.time_bins);
+        auto seen = std::set<int64_t>{};
+        for (size_t i=0; i<runs.seeds.size(); ++i)
+        {
+            // The verdict is the full test's, except for a chaotic stop (a forecast).
+            if (step[i] < 0 || test[i] == 0)
+            {
+                EXPECT_EQ(test[i], full_test[i]) << "run " << i;
+            }
+            auto record = record_of(full, i);
+            auto start = std::get<int64_t>(*record.find("cycle_start"));
+            auto period = std::get<int64_t>(*record.find("cycle_period"));
+            if (start >= 0 && start + period > end)
+                record.set("cycle_start", int64_t{-1});     // no cycle yet at the stop
+            auto chaos = ca::dull::chaotic_over_bins(
+                "chaotic", record, info, static_cast<size_t>(at_bin + 1 - bins),
+                static_cast<size_t>(bins));
+            if (chaos)
+            {
+                EXPECT_EQ(step[i], end) << "run " << i;
+            }
+            else if (step[i] >= 0)
+            {
+                EXPECT_EQ(test[i], 0) << "run " << i << " stopped, not vanished";
+            }
+            if (step[i] >= 0)
+                seen.insert(test[i]);
+        }
+        EXPECT_TRUE(seen.contains(0)) << "no vanished stop";
+        EXPECT_TRUE(seen.contains(1)) << "no chaotic stop";
+    }
+
+    // Stops are validated before running.
+    s.dull_stops = {"chaotic"};
+    s.drop_tests = {"vanished"};
+    EXPECT_THROW(run_batch(s, runs.batch_runs()), std::invalid_argument);
+    s.drop_tests = {"vanished", {"chaotic", {{"memory", 0.01}}}};
+    EXPECT_THROW(run_batch(s, runs.batch_runs()), std::invalid_argument);
+}

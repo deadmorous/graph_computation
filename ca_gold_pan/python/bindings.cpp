@@ -59,6 +59,46 @@ auto to_numpy(std::vector<T> values, std::vector<size_t> shape) -> nb::object
         owned->data(), shape.size(), shape.data(), owner));
 }
 
+// Tests or stops of ca::dull from Python: each item a name, or a pair (name,
+// {parameter: value}).
+auto tests_from(const nb::handle& items, std::string_view what) -> std::vector<ca::dull::Test>
+{
+    auto result = std::vector<ca::dull::Test>{};
+    for (auto item : items)
+    {
+        if (nb::isinstance<nb::str>(item))
+        {
+            result.emplace_back(nb::cast<std::string>(item));
+            continue;
+        }
+        auto pair = nb::cast<nb::sequence>(item);
+        if (nb::len(pair) != 2 || !nb::isinstance<nb::str>(pair[0])
+            || !nb::isinstance<nb::dict>(pair[1]))
+            throw std::invalid_argument(std::format(
+                "{}: each item is a name or a pair (name, {{parameter: value}})", what));
+        auto params = ca::dull::Params{};
+        for (auto [key, value] : nb::cast<nb::dict>(pair[1]))
+        {
+            if (!nb::isinstance<nb::str>(key)
+                || !(nb::isinstance<nb::float_>(value) || nb::isinstance<nb::int_>(value))
+                || nb::isinstance<nb::bool_>(value))
+                throw std::invalid_argument(std::format(
+                    "{}: parameters are names with numbers", what));
+            params.emplace_back(nb::cast<std::string>(key), nb::cast<double>(value));
+        }
+        result.emplace_back(nb::cast<std::string>(pair[0]), std::move(params));
+    }
+    return result;
+}
+
+auto defaults_dict(const std::vector<std::pair<std::string_view, double>>& params) -> nb::dict
+{
+    auto result = nb::dict{};
+    for (const auto& [name, value] : params)
+        result[nb::str(name.data(), name.size())] = value;
+    return result;
+}
+
 auto metric_names() -> std::vector<std::string>
 {
     auto names = ca::metrics::metric_names();
@@ -79,8 +119,9 @@ auto run_batch(
     InArray<uint64_t, 1> seeds,
     unsigned threads,
     nb::object progress,
-    std::vector<std::string> drop_tests,
-    bool lookahead) -> nb::dict
+    const nb::list& drop_tests,
+    bool lookahead,
+    const nb::list& dull_stops) -> nb::dict
 {
     auto spec = ca_gold_pan::BatchSpec{
         .state_count = state_count,
@@ -90,7 +131,8 @@ auto run_batch(
         .time_bins = time_bins,
         .metrics = std::move(metrics),
         .recipes = std::move(recipes),
-        .drop_tests = std::move(drop_tests),
+        .drop_tests = tests_from(drop_tests, "drop_tests"),
+        .dull_stops = tests_from(dull_stops, "dull_stops"),
         .lookahead = lookahead
     };
     auto map_size = ca::required_map_size(state_count, count_self, 9);
@@ -296,15 +338,57 @@ NB_MODULE(_ca_gold_pan, m)
           },
           "name"_a, "The metrics whose columns a dull test reads.");
 
+    m.def("dull_test_params",
+          [](std::string_view name) { return defaults_dict(ca::dull::parameters(name)); },
+          "name"_a, "The parameters of a dull test with their defaults.");
+
+    m.def("check_dull_test",
+          [](std::string_view name, const nb::dict& params)
+          {
+              auto list = nb::list{};
+              list.append(nb::make_tuple(nb::str(name.data(), name.size()), params));
+              ca::dull::validate(tests_from(list, "test").front());
+          },
+          "name"_a, "params"_a,
+          "Raises ValueError unless the test is known and the parameters are valid.");
+
     m.def("dull_test",
-          [](std::string_view name, const nb::dict& record, uint32_t width, uint32_t height)
+          [](std::string_view name, const nb::dict& record, uint32_t width, uint32_t height,
+             const nb::dict& params)
           {
               auto info = ca::metrics::RunInfo{.size = {width, height}};
-              return ca::dull::is_dull(name, record_from(record), info);
+              auto list = nb::list{};
+              list.append(nb::make_tuple(nb::str(name.data(), name.size()), params));
+              return ca::dull::is_dull(tests_from(list, "test").front(), record_from(record),
+                                       info);
           },
-          "name"_a, "record"_a, "width"_a, "height"_a,
-          "Whether dull test `name` calls the run of `record` (a dict of column values, "
-          "as in a scan row; null numbers as None) on a width x height field dull.");
+          "name"_a, "record"_a, "width"_a, "height"_a, "params"_a = nb::dict{},
+          "Whether dull test `name` (with `params`) calls the run of `record` (a dict of "
+          "column values, as in a scan row; null numbers as None) on a width x height "
+          "field dull.");
+
+    m.def("dull_stop_names",
+          [] {
+              auto names = ca::dull::stop_names();
+              return std::vector<std::string>{names.begin(), names.end()};
+          },
+          "Names of the dull stops (ca::dull).");
+
+    m.def("dull_stop_params",
+          [](std::string_view name) { return defaults_dict(ca::dull::stop_parameters(name)); },
+          "name"_a, "The parameters of a dull stop with their defaults.");
+
+    m.def("check_dull_stops",
+          [](const nb::list& stops, const nb::list& drop_tests,
+             std::vector<std::string> metrics, uint32_t steps, uint32_t time_bins)
+          {
+              ca::dull::validate_stops(
+                  tests_from(stops, "dull_stops"), tests_from(drop_tests, "drop_tests"),
+                  metrics, {.step_count = steps, .time_bins = time_bins});
+          },
+          "stops"_a, "drop_tests"_a, "metrics"_a, "steps"_a, "time_bins"_a,
+          "Raises ValueError unless the stops (as in run_batch) are valid with the drop "
+          "tests, metrics and time bins.");
 
     m.def("required_map_size",
           [](uint8_t state_count, bool count_self)
@@ -318,7 +402,7 @@ NB_MODULE(_ca_gold_pan, m)
           "steps"_a, "time_bins"_a, "metrics"_a, "recipes"_a,
           "rules"_a, "recipe_index"_a, "seeds"_a,
           "threads"_a = 0, "progress"_a = nb::none(),
-          "drop_tests"_a = std::vector<std::string>{}, "lookahead"_a = false,
+          "drop_tests"_a = nb::list{}, "lookahead"_a = false, "dull_stops"_a = nb::list{},
 R"(Runs a batch of B runs sharing state count, count_self, size and protocol.
 
 rules: uint8 array (B, M), M = required_map_size(state_count, count_self);
@@ -326,17 +410,20 @@ rules: uint8 array (B, M), M = required_map_size(state_count, count_self);
 recipe_index: uint32 array (B,), indices into `recipes` (recipe texts).
 seeds: uint64 array (B,).
 progress: called as progress(done, total) between chunks of runs.
-drop_tests: names of dull tests (dull_test_names()), evaluated in order on each
-    finished run.
+drop_tests: dull tests (dull_test_names()), evaluated in order on each finished
+    run: names, or pairs (name, {parameter: value}).
 lookahead: judge first: step each run with the metrics the drop tests read; step
     the runs that aren't dull again with the other metrics. In a dull run's row,
     the columns of metrics no drop test reads are then unspecified (NaN or 0).
+dull_stops: dull stops (dull_stop_names()), as drop_tests; each ends a run early
+    as dull by the drop test of its name.
 
 Returns a dict of numpy arrays, column name -> (B,) or (B, length): first
 init_hash (uint64), then the metric columns, then, if there are drop tests,
 dull_test (int64): the index into drop_tests of the first test that called the
-run dull, or -1. The GIL is released while
-running; Ctrl+C stops the batch.)");
+run dull, or -1; then, if there are stops, dull_step (int64): the last step of a
+run a stop ended, or -1 (its metric columns are then unspecified). The GIL is
+released while running; Ctrl+C stops the batch.)");
 
     m.def("check_recipe",
           [](std::string_view recipe) { ca_gold_pan::Recipe{recipe}; },

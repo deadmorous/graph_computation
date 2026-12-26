@@ -230,10 +230,12 @@ class BatchResult:
 
 def run_batches(runs: list[RunSpec], protocol: Protocol, store: RecipeStore, threads: int,
                 progress: Callable[[int, int], None] | None = None,
-                drop_tests: Sequence[str] = (), lookahead: bool = False) -> Iterator[BatchResult]:
+                drop_tests: Sequence = (), lookahead: bool = False,
+                dull_stops: Sequence = ()) -> Iterator[BatchResult]:
     """The runs in batches of one state count, count_self and size, as columns of
-    `core.run_batch` (with `dull_test` if there are drop tests; with `lookahead`, judged
-    first, see `core.run_batch`)."""
+    `core.run_batch` (with `dull_test` if there are drop tests, `dull_step` if there are
+    dull stops; with `lookahead`, judged first; tests and stops as names or (name,
+    {parameter: value}), see `core.run_batch`)."""
     groups: dict[tuple, list[int]] = defaultdict(list)
     for i, run in enumerate(runs):
         n, count_self, _ = core.parse_rule_code(run.rule.code)
@@ -263,7 +265,7 @@ def run_batches(runs: list[RunSpec], protocol: Protocol, store: RecipeStore, thr
                                       dtype=np.uint32),
                 seeds=np.array([runs[i].seed for i in chunk], dtype=np.uint64),
                 threads=threads, progress=chunk_progress, drop_tests=list(drop_tests),
-                lookahead=lookahead)
+                lookahead=lookahead, dull_stops=list(dull_stops))
             yield BatchResult(chunk, n, columns)
             done += len(chunk)
 

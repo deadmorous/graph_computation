@@ -505,3 +505,10 @@
   status: active
   since: 2026-12-26
   doc: "The drop test (ca::dull) that dropped the run from its scan; in the scan's dull/ files only (the runs_dull view)."
+- id: 63
+  name: dull_step
+  type: i64
+  shape: scalar
+  status: active
+  since: 2026-12-26
+  doc: "The last step of a run a dull stop (description key dull_stops) ended early; its metric columns are null. Null for runs judged after the whole run. In the scan's dull/ files only (the runs_dull view)."

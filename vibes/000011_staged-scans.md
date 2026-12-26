@@ -549,6 +549,68 @@ Details in the data repo, `experiments/2026-12-26_chaotic-stop/README.md`.
   0.72 / 0.75 (5). A probe every 10 steps is about as good once its own cost (~6 %) is
   counted.
 
+### 3c-3 in detail (user, 2026-12-26: parameters, stops on/off, review afterwards)
+
+- **Test parameters**: `drop_runs` items are a name or `{name: {param: value}}`; defaults are
+  today's constants (`vanished`: steps 20, dominant 0.99, period 2, cells 4; `chaotic`:
+  activity 0.55, corr 0.2, memory 0.1, steady 0.03). In `spec.json` in the same form, so
+  plain names keep their hashes. `ca::dull::Test {name, params}`, `parameters(name)`.
+- **Stops**: `dull_stops` items in the same form, off unless given; each forecasts a drop test
+  that must be in `drop_runs`.
+  - `vanished`: exact, no parameters. When the frame replay finds the cycle, the global
+    cycle metric already has its final `cycle_start` and `cycle_period` (it finds a cycle at
+    start + period), and the final frame is the replay's; the drop test's own function
+    decides. Only when the replay finds the cycle (not with `replay_cycles` off).
+  - `chaotic`: at the end of bin `at_bin` (4), over bins at_bin − bins + 1 .. at_bin
+    (`bins` 3), the chaotic test with the stop's thresholds (activity 0.55, corr 0.15,
+    memory 0.05, steady 0.03) on the judging metrics finished mid-run (completed bins are
+    final), and no cycle by then. Refused if looser than the drop test's thresholds.
+  - `ca::RunStop` (ca/run.hpp): `after_step` and `at_cycle` hooks of `ca::run`;
+    `ca::dull::Stopper` implements them.
+- **Batch**: `drop_tests` and `dull_stops` as `ca::dull::Test`; column `dull_step` (-1: not
+  stopped) after `dull_test` when there are stops; a stopped run's row has no metric values.
+- **Scan**: `dull/` rows get `dull_step` (null if judged after the whole run, and in older
+  files); a stopped run's metric columns are null. Unit events count stopped runs per test
+  (`dull_stopped`). Registry id 63.
+- **Checks**: on a batch, the chaotic stop ends exactly the runs whose full 16-bin record
+  passes the stop's window test at `at_bin` with no cycle by then; vanished-stopped runs are
+  vanished by the full test; lookahead on and off give identical files with stops; time on
+  the first slots of corpus1-5s and 2s.
+
+### 3c-3 as implemented (2026-12-26)
+
+- `ca::dull`: `Test {name, params}`, `parameters()`, `validate()`; `is_dull(Test, ...)`;
+  `chaotic_over_bins()`; stops `stop_names()`, `stop_parameters()`, `validate_stops()`
+  (known, test among the drop tests, metrics measured, `at_bin` a bin, 2 ≤ bins ≤ at_bin + 1,
+  thresholds no looser than the drop test's) and `Stopper`. `ca::RunStop` with `after_step`
+  and `at_cycle`, called by `ca::run` (at_cycle only when the replay finds a cycle: within
+  about 64 steps of its start, so a pixel that dies at step 1 stops at about step 65).
+- Batch: `drop_tests`, `dull_stops` as `ca::dull::Test`; column `dull_step`; a stopped run's
+  row is partial (dull_test, dull_step). Bindings take names or (name, {parameter: value});
+  `dull_test_params`, `check_dull_test`, `dull_stop_names`, `dull_stop_params`,
+  `check_dull_stops`, `dull_test(..., params)`.
+- Description: `drop_runs` and `dull_stops` items as name or `{name: {param: value}}`
+  (`dull_stops` needs `drop_runs`); `spec.json` the same way, only what is given. `dull/`
+  gets `dull_step` (null for runs judged after the whole run); a stopped run's metric columns
+  are null; unit events `dull_stopped` per stop; registry id 63; `scan info` prints them.
+- Checks: C++ (parameters, validation, the vanished stop in `ca::run`, and on a batch: the
+  chaotic stop ends exactly the runs whose full record passes the window test, vanished
+  stops only full-test vanished runs, both with and without lookahead); Python (description
+  errors, spec round trip, a scan with both stops: null metrics, dull_step, identical files
+  with and without lookahead, the view). On the first 16 384 slots:
+
+  | scan | lookahead | + stops | vanished stopped | chaotic stopped | of them kept by the full test |
+  |---|---|---|---|---|---|
+  | corpus1-5s | 22.2 s | 17.9 s (0.80) | 897 | 8 362 (at step 313) | 2 |
+  | corpus1-2s | 10.3 s | 8.6 s (0.83) | 3 294 | 1 063 | 0 |
+
+  Every vanished-stopped run is vanished by the full test; the chaotic-stopped runs are
+  exactly those `stop16.py` predicts from the 16-bin records; kept rows are identical to the
+  scan without stops. Against 3c-2's estimate: 5s 0.80 against 0.75 (the vanished stop
+  saves little there, and the judging pass isn't quite proportional to steps), 2s 0.83
+  against 0.91 (the vanished stop, not in the estimate, matters there).
+- corpus1's descriptions are unchanged: stops after the threshold review.
+
 ### Stops (3c-3)
 
 - **`ca::run`**: `RunSpec::dull_stops` (test, from_step, every, window); the result says

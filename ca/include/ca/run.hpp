@@ -41,14 +41,36 @@ struct RunSpec final
 /// Called with frame number `t` (0 = initial) and the frame.
 using FrameObserver = std::function<void(uint32_t t, std::span<const State>)>;
 
+/// Decides whether to end a run early (dull stops, `ca::dull::Stopper`).
+/// When a hook returns true, `run()` returns at once: the metrics have seen
+/// the frames up to that point only.
+class RunStop
+{
+public:
+    virtual ~RunStop() = default;
+
+    /// After stepped frame `t` was fed to `metrics` (not called for
+    /// frames replayed from a cycle).
+    virtual auto after_step(uint32_t t, std::span<const metrics::MetricPtr> metrics)
+        -> bool = 0;
+
+    /// When the frames are found to be in a cycle, after frame `t` (with
+    /// `spec.replay_cycles` only); `final` is the run's last frame.
+    virtual auto at_cycle(
+        uint32_t t, std::span<const metrics::MetricPtr> metrics,
+        std::span<const State> final) -> bool = 0;
+};
+
 /// Generates the initial state, makes `spec.steps` steps, and feeds every
 /// frame to `metrics` and to `observer` (if set). Returns the final frame.
 /// With `spec.replay_cycles`, frames after a detected cycle are replayed,
-/// not stepped (the same frames).
+/// not stepped (the same frames). With `stop`, returns the frame at which
+/// a hook of `stop` ended the run.
 auto run(
     const RunSpec& spec,
     std::span<const metrics::MetricPtr> metrics,
-    const FrameObserver& observer = {}) -> std::vector<State>;
+    const FrameObserver& observer = {},
+    RunStop* stop = nullptr) -> std::vector<State>;
 
 /// Like `run()` above, but starts from `initial` instead of the state
 /// `spec.init` describes (`spec.init` is ignored). `initial` must have
@@ -58,6 +80,7 @@ auto run(
     const RunSpec& spec,
     std::span<const State> initial,
     std::span<const metrics::MetricPtr> metrics,
-    const FrameObserver& observer = {}) -> std::vector<State>;
+    const FrameObserver& observer = {},
+    RunStop* stop = nullptr) -> std::vector<State>;
 
 } // namespace ca

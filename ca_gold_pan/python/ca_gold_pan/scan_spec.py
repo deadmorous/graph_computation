@@ -166,15 +166,54 @@ def _parse_metrics(value, where, base):
     return names
 
 
+def _parse_named(value, where, known, kind):
+    """A list of names or one-key mappings {name: {parameter: number}}: a list of
+    (name, {parameter: value}) in order, names known and not repeated."""
+    result = []
+    for k, item in enumerate(_list(value, where)):
+        w = f"{where}[{k}]"
+        if isinstance(item, dict):
+            if len(item) != 1:
+                raise _fail(w, f"expected a name or {{name: {{parameter: value}}}}, got {item!r}")
+            (name, params), = item.items()
+            name = _str(name, w)
+            if params is None:
+                params = {}
+            if not isinstance(params, dict) or not all(
+                    isinstance(v, (int, float)) and not isinstance(v, bool)
+                    for v in params.values()):
+                raise _fail(f"{w}.{name}", f"expected a mapping of parameters to numbers, "
+                                           f"got {params!r}")
+            params = {str(key): float(v) for key, v in params.items()}
+        else:
+            name, params = _str(item, w), {}
+        if name not in known:
+            raise _fail(w, f"unknown {kind} {name}; known: {', '.join(known)}")
+        if name in (n for n, _ in result):
+            raise _fail(where, f"{kind}s repeat")
+        result.append((name, params))
+    return result
+
+
 def _parse_drop_runs(value, where, base):
-    names = [_str(t, f"{where}[{k}]") for k, t in enumerate(_list(value, where))]
-    known = core.dull_test_names()
-    unknown = sorted(set(names) - set(known))
-    if unknown:
-        raise _fail(where, f"unknown tests {', '.join(unknown)}; known: {', '.join(known)}")
-    if len(set(names)) != len(names):
-        raise _fail(where, "tests repeat")
-    return names
+    tests = _parse_named(value, where, core.dull_test_names(), "test")
+    for k, (name, params) in enumerate(tests):
+        try:
+            core.check_dull_test(name, params)
+        except ValueError as e:
+            raise _fail(f"{where}[{k}]", str(e)) from None
+    return tests
+
+
+def _parse_dull_stops(value, where, base):
+    return _parse_named(value, where, core.dull_stop_names(), "stop")
+
+
+def _named_doc(names, defaults) -> str:
+    def fmt(v):
+        return f"{v:g}"
+    return "; ".join(f"{n} ({', '.join(f'{k} {fmt(v)}' for k, v in defaults(n).items())})"
+                     if defaults(n) else n for n in names)
 
 
 def _parse_bool(value, where, base):
@@ -315,11 +354,12 @@ DESCRIPTION = (
           "Seeds of the initial states: e.g. 1..3, 5, or 1..3,10.", "1..2", _parse_seeds),
     Field("protocol", "mapping", "How each run is measured.", None,
           _parse_mapping(PROTOCOL), fields=PROTOCOL),
-    Field("drop_runs", "list of test names",
+    Field("drop_runs", "list of test names or {name: {parameter: value}}",
           "Named tests (ca::dull) applied in order to each finished run; a run that one of "
           "them calls dull is dropped from units/ (the runs view) and stored in dull/ (the "
           "runs_dull view) with the test's name in dull_reason. The tests' metrics must be "
-          f"measured. Tests: {', '.join(core.dull_test_names())} (definitions in "
+          "measured. Tests with their parameters' defaults: "
+          f"{_named_doc(core.dull_test_names(), core.dull_test_params)} (definitions in "
           "ca_gold_pan/doc/metrics.md, \"Dull tests\"). Default: none, every run is kept.",
           ["vanished", "chaotic"], _parse_drop_runs, required=False),
     Field("keep_dull", "boolean",
@@ -332,6 +372,15 @@ DESCRIPTION = (
           "read expensive metrics. The files are the same either way: in dull/, the columns "
           "of metrics no drop test reads are null. Needs drop_runs.", True, _parse_bool,
           required=False),
+    Field("dull_stops", "list of stop names or {name: {parameter: value}}",
+          "Stops (ca::dull) that end a run early as dull by the drop test of the same name, "
+          "which must be in drop_runs; the run goes to dull/ with dull_step and no metric "
+          "values. vanished is exact (when the frames are found in a cycle, the test's "
+          "verdict is known); chaotic is a forecast at the end of time bin at_bin over the "
+          "last `bins` bins, with thresholds no looser than the drop test's (calibrated on "
+          "corpus1: vibe 000011, 3c-2). Stops with their parameters' defaults: "
+          f"{_named_doc(core.dull_stop_names(), core.dull_stop_params)}. Default: none.",
+          ["vanished", "chaotic"], _parse_dull_stops, required=False),
 )
 
 
@@ -377,6 +426,9 @@ class Description:
     drop_runs: tuple[str, ...] = ()
     keep_dull: bool = True
     lookahead: bool = True
+    drop_params: dict = field(default_factory=dict)     # test -> {parameter: value} given
+    dull_stops: tuple[str, ...] = ()
+    stop_params: dict = field(default_factory=dict)     # stop -> {parameter: value} given
 
 
 def parse_description(text: str, base_dir: Path) -> Description:
@@ -386,18 +438,23 @@ def parse_description(text: str, base_dir: Path) -> Description:
         raise DescriptionError(f"Not valid YAML: {e}") from None
     d = parse_mapping(data, DESCRIPTION, "", base_dir)
     p = d["protocol"]
-    drop_runs = tuple(d.get("drop_runs", ()))
-    for key in ("keep_dull", "lookahead"):
+    drop = d.get("drop_runs", [])
+    drop_runs = tuple(n for n, _ in drop)
+    drop_params = {n: q for n, q in drop if q}
+    for key in ("keep_dull", "lookahead", "dull_stops"):
         if key in d and not drop_runs:
             raise DescriptionError(f"{key}: needs drop_runs")
     check_drop_runs(drop_runs, p["metrics"], "drop_runs")
+    stops = d.get("dull_stops", [])
+    check_dull_stops(stops, drop, p, "dull_stops")
     return Description(
         name=d["name"], description=d.get("description", ""), rules=d["rules"],
         flip_sym=d["flip_sym"], inits=d["inits"], sizes=d["sizes"], seeds=d["seeds"],
         protocol=Protocol(steps=p["steps"], time_bins=p["time_bins"],
                           metrics=tuple(p["metrics"])),
         source=text, drop_runs=drop_runs, keep_dull=d.get("keep_dull", True),
-        lookahead=d.get("lookahead", True))
+        lookahead=d.get("lookahead", True), drop_params=drop_params,
+        dull_stops=tuple(n for n, _ in stops), stop_params={n: q for n, q in stops if q})
 
 
 def check_drop_runs(tests, metrics, where: str) -> None:
@@ -407,6 +464,24 @@ def check_drop_runs(tests, metrics, where: str) -> None:
         if missing:
             raise _fail(where, f"test {test} needs metrics {', '.join(missing)}, which the "
                                f"protocol doesn't measure")
+
+
+def named_items(names, params: dict) -> list:
+    """Names with parameters as for core.run_batch and spec.json's lists: a name, or
+    (name, {parameter: value}) where parameters are given."""
+    return [(n, dict(params[n])) if params.get(n) else n for n in names]
+
+
+def check_dull_stops(stops, drop, protocol: dict, where: str) -> None:
+    """Raises DescriptionError unless the stops are valid with the drop tests and protocol."""
+    if not stops:
+        return
+    try:
+        core.check_dull_stops([(n, q) for n, q in stops], [(n, q) for n, q in drop],
+                              list(protocol["metrics"]), protocol["steps"],
+                              protocol["time_bins"])
+    except ValueError as e:
+        raise _fail(where, str(e)) from None
 
 
 def read_description(path: Path) -> Description:
@@ -547,6 +622,9 @@ class ScanSpec:
     drop_runs: tuple[str, ...] = ()     # named tests (ca::dull); none: every run is kept
     keep_dull: bool = True              # dropped runs stored in dull/ (else only counted)
     lookahead: bool = True              # judge first, measure the rest for kept runs only
+    drop_params: dict = field(default_factory=dict)     # test -> {parameter: value} given
+    dull_stops: tuple[str, ...] = ()    # named stops (ca::dull), each of a drop test
+    stop_params: dict = field(default_factory=dict)     # stop -> {parameter: value} given
     index_version: int = INDEX_VERSION
     _offsets: list[int] = field(default_factory=list, repr=False)
 
@@ -676,16 +754,18 @@ class ScanSpec:
             "source": self.source,
             # Only with drop tests, so that specs without them keep their hashes; lookahead
             # only if false, for the same reason.
-            **({"drop_runs": list(self.drop_runs), "keep_dull": self.keep_dull}
-               if self.drop_runs else {}),
+            **({"drop_runs": _json_items(self.drop_runs, self.drop_params),
+                "keep_dull": self.keep_dull} if self.drop_runs else {}),
             **({"lookahead": False} if self.drop_runs and not self.lookahead else {}),
+            **({"dull_stops": _json_items(self.dull_stops, self.stop_params)}
+               if self.dull_stops else {}),
         }
 
     @staticmethod
     def from_json(data: dict) -> ScanSpec:
         keys = {"format", "index_version", "name", "description", "rule_blocks", "flip_sym",
                 "recipes", "sizes", "seeds", "protocol", "unit_slots", "source"}
-        optional = {"drop_runs", "keep_dull", "lookahead"}
+        optional = {"drop_runs", "keep_dull", "lookahead", "dull_stops"}
         if not isinstance(data, dict) or not keys <= data.keys() <= keys | optional:
             raise ValueError(f"Not a scan spec: expected keys {', '.join(sorted(keys))} "
                              f"(and optionally {', '.join(sorted(optional))})")
@@ -700,12 +780,38 @@ class ScanSpec:
                      for r in data["recipes"]],
             sizes=[tuple(s) for s in data["sizes"]], seeds=list(data["seeds"]),
             protocol=Protocol.from_json(data["protocol"]), unit_slots=data["unit_slots"],
-            source=data["source"], drop_runs=tuple(data.get("drop_runs", ())),
-            keep_dull=data.get("keep_dull", True), lookahead=data.get("lookahead", True))
+            source=data["source"], keep_dull=data.get("keep_dull", True),
+            lookahead=data.get("lookahead", True),
+            **_spec_items("drop_runs", "drop_params", data.get("drop_runs", [])),
+            **_spec_items("dull_stops", "stop_params", data.get("dull_stops", [])))
+
+    def drop_tests(self) -> list:
+        """The drop tests as for core.run_batch."""
+        return named_items(self.drop_runs, self.drop_params)
+
+    def stops(self) -> list:
+        """The dull stops as for core.run_batch."""
+        return named_items(self.dull_stops, self.stop_params)
 
     def hash(self) -> str:
         text = json.dumps(self.to_json(), sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _json_items(names, params: dict) -> list:
+    return [{n: params[n]} if params.get(n) else n for n in names]
+
+
+def _spec_items(names_key: str, params_key: str, items: list) -> dict:
+    names, params = [], {}
+    for item in items:
+        if isinstance(item, dict):
+            (n, q), = item.items()
+            names.append(n)
+            params[n] = dict(q)
+        else:
+            names.append(item)
+    return {names_key: tuple(names), params_key: params}
 
 
 def resolve(desc: Description, store: RecipeStore, unit_slots: int = DEFAULT_UNIT_SLOTS,
@@ -745,4 +851,5 @@ def resolve(desc: Description, store: RecipeStore, unit_slots: int = DEFAULT_UNI
                     flip_sym=desc.flip_sym, recipes=recipes, sizes=list(desc.sizes),
                     seeds=list(desc.seeds), protocol=desc.protocol, unit_slots=unit_slots,
                     source=desc.source, drop_runs=desc.drop_runs, keep_dull=desc.keep_dull,
-                    lookahead=desc.lookahead)
+                    lookahead=desc.lookahead, drop_params=desc.drop_params,
+                    dull_stops=desc.dull_stops, stop_params=desc.stop_params)

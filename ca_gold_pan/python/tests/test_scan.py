@@ -116,7 +116,19 @@ def test_template_documents_every_key():
     (lambda t: t.replace("seeds: 1..2", "seeds: 1,1"), "seeds repeat"),
     (lambda t: t.replace("sizes: [24, 20x16]", "sizes: [24, 20y16]"), r"sizes\[1\]"),
     (lambda t: t.replace("name: small", "name: [small"), "Not valid YAML"),
-    (lambda t: t + "drop_runs: [boring]\n", "drop_runs: unknown tests boring; known: vanished"),
+    (lambda t: t + "drop_runs: [boring]\n", r"drop_runs\[0\]: unknown test boring; known: vanished"),
+    (lambda t: t + "drop_runs: [{chaotic: {memry: 0.2}}]\n", "unknown parameter 'memry'"),
+    (lambda t: t + "drop_runs: [{chaotic: {memory: high}}]\n", "parameters to numbers"),
+    (lambda t: t + "drop_runs: [{vanished: {period: 1.5}}]\n", "whole number"),
+    (lambda t: t + "drop_runs: [{vanished: {}, chaotic: {}}]\n", "expected a name or"),
+    (lambda t: t + "dull_stops: [vanished]\n", "dull_stops: needs drop_runs"),
+    (lambda t: t + "drop_runs: [vanished]\ndull_stops: [chaotic]\n",
+     "needs the drop test 'chaotic'"),
+    (lambda t: t + "drop_runs: [vanished, chaotic]\ndull_stops: [boring]\n", "unknown stop boring"),
+    (lambda t: t + "drop_runs: [vanished, chaotic]\ndull_stops: [chaotic]\n",
+     "at_bin 4 is not a time bin"),
+    (lambda t: t + "drop_runs: [vanished, chaotic]\n"
+     "dull_stops: [{chaotic: {at_bin: 2, bins: 2, corr: 0.3}}]\n", "looser than the drop test"),
     (lambda t: t + "drop_runs: [chaotic, chaotic]\n", "tests repeat"),
     (lambda t: t.replace("metrics: all", "metrics: [activity, global_cycle]")
      + "drop_runs: [vanished]\n", "test vanished needs metrics state_entropy"),
@@ -284,7 +296,8 @@ def test_drop_runs_split_rows(data_dir, tmp_path, capsys):
     expected = [nulled_unread(r, scan.spec.drop_runs) if r["run_index"] in dull_indices else r
                 for r in rows]
     assert any(e != r for e, r in zip(expected, rows))
-    both = sorted(kept + without(dull, "dull_reason"), key=lambda r: r["run_index"])
+    assert all(r["dull_step"] is None for r in dull)
+    both = sorted(kept + without(dull, "dull_reason", "dull_step"), key=lambda r: r["run_index"])
     assert without(both, "scan") == without(expected, "scan")
 
     for r in dull:
@@ -327,6 +340,67 @@ def test_lookahead_changes_no_file(data_dir, tmp_path):
     assert judged.spec.lookahead and not eager.spec.lookahead
     assert unit_rows(judged) == unit_rows(eager)
     assert dull_rows(judged) == dull_rows(eager)
+
+
+def test_test_parameters_and_stops_in_the_spec(data_dir, tmp_path):
+    store = RecipeStore()
+    path = small_description(tmp_path, name="params")
+    path.write_text(path.read_text() + "drop_runs: [vanished, {chaotic: {memory: 0.2}}]\n"
+                    "dull_stops: [vanished, {chaotic: {at_bin: 2, bins: 2}}]\n")
+    spec = scan_spec.resolve(scan_spec.read_description(path), store)
+    data = spec.to_json()
+    assert data["drop_runs"] == ["vanished", {"chaotic": {"memory": 0.2}}]
+    assert data["dull_stops"] == ["vanished", {"chaotic": {"at_bin": 2, "bins": 2}}]
+    assert spec.drop_tests() == ["vanished", ("chaotic", {"memory": 0.2})]
+    assert spec.stops() == ["vanished", ("chaotic", {"at_bin": 2, "bins": 2})]
+    again = scan_spec.ScanSpec.from_json(json.loads(json.dumps(data)))
+    assert again.hash() == spec.hash() and again.stops() == spec.stops()
+    assert again.drop_params == {"chaotic": {"memory": 0.2}}
+
+
+def stopping_description(tmp_path: Path, lookahead: bool = True) -> Path:
+    """200 steps in 8 bins: long enough for the frame replay to find cycles."""
+    path = small_description(tmp_path, name="stopping")
+    path.write_text(path.read_text().replace("steps: 30", "steps: 200")
+                    .replace("time_bins: 3", "time_bins: 8")
+                    + "drop_runs: [vanished, chaotic]\n"
+                    "dull_stops: [vanished, {chaotic: {at_bin: 3, bins: 3, corr: 0.2, "
+                    "memory: 0.1}}]\n" + ("" if lookahead else "lookahead: false\n"))
+    return path
+
+
+def test_dull_stops(data_dir, tmp_path):
+    store = RecipeStore()
+    scan = scan_mod.start(stopping_description(tmp_path), store, threads=2, unit_slots=60,
+                          show_progress=False)
+    dull = dull_rows(scan)
+    stopped = [r for r in dull if r["dull_step"] is not None]
+    assert {r["dull_reason"] for r in stopped} == {"vanished", "chaotic"}
+    registry = columns_mod.load()
+    metric_columns = [c.name for c in registry.columns
+                      if c.metric is not None and c.name in dull[0]]
+    for r in stopped:
+        assert all(r[c] is None for c in metric_columns), r["run_index"]
+        assert r["init_hash"] is not None
+    # The chaotic stop at the end of bin 3 of 8 (step 100).
+    assert {r["dull_step"] for r in stopped if r["dull_reason"] == "chaotic"} == {100}
+    assert all(r["dull_step"] < 200 for r in stopped)
+    units = [e for e in scan.events() if e["event"] == "unit"]
+    stops = {t: sum(e["dull_stopped"][t] for e in units) for t in ("vanished", "chaotic")}
+    assert stops == {t: sum(r["dull_reason"] == t for r in stopped) for t in stops}
+
+    # The same files without lookahead.
+    other = tmp_path / "b"
+    other.mkdir()
+    eager = scan_mod.start(stopping_description(other, lookahead=False), store, threads=2,
+                           unit_slots=60, show_progress=False, root=tmp_path / "c")
+    assert unit_rows(eager) == unit_rows(scan)
+    assert dull_rows(eager) == dull
+
+    # The views read dull_step.
+    con = Catalog().connect()
+    (n,), = con.sql("SELECT count(*) FROM runs_dull WHERE dull_step IS NOT NULL").fetchall()
+    assert n == len(stopped)
 
 
 def test_drop_runs_without_keeping_them(data_dir, tmp_path):

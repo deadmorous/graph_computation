@@ -108,7 +108,7 @@ class Catalog:
         dull_glob = sql_string(f"{scans}/*/dull/u*.parquet")
         dull = (f"read_parquet({dull_glob}, union_by_name = true)"
                 if any(scans.glob("*/dull/u*.parquet"))
-                else _empty({**run_columns(), "dull_reason": "VARCHAR"}))
+                else _empty({**run_columns(), "dull_reason": "VARCHAR", "dull_step": "BIGINT"}))
         spec = (f"read_json({sql_string(f'{scans}/*/spec.json')}, filename = true, "
                 f"columns = {_struct(SPEC_COLUMNS)})" if has_specs
                 else _empty({"filename": "VARCHAR", **SPEC_COLUMNS}))

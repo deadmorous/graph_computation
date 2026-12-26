@@ -317,9 +317,15 @@ Named tests that call a finished run dull from its record (`ca::dull`, `ca/src/d
 scan with `drop_runs: [vanished, chaotic]` in its description applies them in order to each run
 and stores the runs they call dull apart, in `dull/` (the `runs_dull` view), with the first
 test that matched in `dull_reason`; there, the columns of metrics no drop test reads are
-null (with `lookahead`, the default, they aren't measured for dull runs). Their thresholds don't depend on the state count N or the
-field size; they were checked on corpus1 (N = 2..5), on example-rules (64² and 128²) and on
-tagged runs (data repo, `experiments/2026-12-26_normalized-dull-tests/`).
+null (with `lookahead`, the default, they aren't measured for dull runs). Their thresholds
+don't depend on the state count N or the field size; they were checked on corpus1 (N = 2..5),
+on example-rules (64² and 128²) and on tagged runs (data repo,
+`experiments/2026-12-26_normalized-dull-tests/`).
+
+The thresholds below are the defaults of the tests' parameters (in parentheses after each
+threshold). A description gives other values per test, e.g.
+`drop_runs: [vanished, {chaotic: {memory: 0.15}}]`; they are part of the spec (and its hash),
+and `ca_gold_pan scan template` lists every parameter.
 
 The tail of a series is its last third of the time bins, at least one bin (as
 `series_tail(xs, 1/3)`). A null value fails the condition it is in; nulls are left out of
@@ -328,9 +334,9 @@ means.
 **`vanished`**: the run reaches a cycle (`cycle_start` ≥ 0), and either
 - the final field is uniform: no cell off the dominant state (`dominant_state_frac_final` = 1),
   at any period (all cells switching state together); or
-- the cycle is still or blinking (`cycle_period` ≤ 2), and either it starts within 20 steps
-  with ≥ 99 % of the cells in one state (a pixel that dies, a noise that collapses), or at most
-  4 cells are off the dominant state at the end (blank, or a tiny remnant such as a 2×2
+- the cycle is still or blinking (`cycle_period` ≤ 2, `period`), and either it starts within
+  20 steps (`steps`) with ≥ 99 % (`dominant`) of the cells in one state (a pixel that dies, a noise that collapses), or at most
+  4 cells (`cells`) are off the dominant state at the end (blank, or a tiny remnant such as a 2×2
   square).
 
 Counts of cells, not shares, where a remnant has a size of its own; the 20 steps stay steps,
@@ -338,17 +344,39 @@ since a collapse is local. Fireworks (few dots, but replicating with period 32 o
 by the period condition.
 
 **`chaotic`**: no cycle (`cycle_start` < 0), and over the tail:
-- normalized activity > 0.55: mean `activity` / (1 − mean `state_sumsq`). 1 − Σᵢ pᵢ² is the
+- normalized activity > 0.55 (`activity`): mean `activity` / (1 − mean `state_sumsq`). 1 − Σᵢ pᵢ² is the
   activity of noise with the same state shares, so noise scores about 1 at any N; chaos scores
   0.65–1.
-- |`spatial_corr_d1`| < 0.2 in every bin;
-- memory < 0.1 in every bin: `temporal_mi_lag1` / `state_entropy`, the share of a cell's
+- |`spatial_corr_d1`| < 0.2 (`corr`) in every bin;
+- memory < 0.1 (`memory`) in every bin: `temporal_mi_lag1` / `state_entropy`, the share of a cell's
   entropy its previous state predicts (1 if the entropy is 0). Both are normalized by log₂ N,
   so the ratio doesn't depend on N, and unlike the MI alone it isn't small just because one
   state dominates.
-- steady: the sample standard deviation of `activity` over the tail < 0.03 · mean activity ·
+- steady: the sample standard deviation of `activity` over the tail < 0.03 (`steady`) · mean activity ·
   √(4096 / cells). Fluctuations from bin to bin shrink as 1/√area; on 64×64 the limit is 3 %
   of the activity.
+
+### Dull stops
+
+A description's `dull_stops` end runs early as dull, each forecasting the drop test of its
+name (which must be in `drop_runs`); a stopped run goes to `dull/` with `dull_reason`, the
+last step it made in `dull_step`, and null metric columns (`ca::dull::Stopper`, hooks of
+`ca::run`).
+
+**`vanished`** (exact, no parameters): when the frame replay finds the frames in a cycle,
+`cycle_start` and `cycle_period` are final (the cycle metric finds a cycle at start + period,
+no later than the replay) and so is the last frame, so the drop test `vanished` decides, with
+its parameters. The replay finds a cycle within about 64 steps of its start; runs without
+frame replay are not stopped.
+
+**`chaotic`** (a forecast): at the end of time bin `at_bin` (4), over the bins
+`at_bin − bins + 1 .. at_bin` (`bins` 3), the chaotic conditions with the stop's own
+thresholds — `activity` (0.55), `corr` (0.15), `memory` (0.05), `steady` (0.03) — on the
+judging metrics finished mid-run (completed bins are final), and no cycle found by then. The
+thresholds must be no looser than the drop test's. With the defaults on corpus1 (1000 steps,
+16 bins: the stop at step 313), it stops 0.10 % of the runs the full test keeps, none of them
+tagged, and about two thirds of the chaotic runs (data repo,
+`experiments/2026-12-26_chaotic-stop/`).
 
 ## Reading the metrics together
 

@@ -48,11 +48,18 @@ auto validate(const BatchSpec& spec, const BatchRuns& runs, size_t map_size)
     for (const auto& name : spec.metrics)
         ca::metrics::make_metric(name);     // throws for an unknown name
     for (const auto& test : spec.drop_tests)
-        for (auto metric : ca::dull::required_metrics(test))   // throws if unknown
+    {
+        ca::dull::validate(test);       // throws if unknown or with bad parameters
+        for (auto metric : ca::dull::required_metrics(test.name))
             if (std::ranges::find(spec.metrics, metric) == spec.metrics.end())
                 fail(std::format(
                     "drop test '{}' needs metric '{}', which the batch doesn't measure",
-                    test, metric));
+                    test.name, metric));
+    }
+    ca::dull::validate_stops(
+        spec.dull_stops, spec.drop_tests, spec.metrics,
+        {.size = spec.size, .state_count = spec.state_count, .step_count = spec.steps,
+         .time_bins = spec.time_bins});
 
     auto count = runs.seeds.size();
     if (runs.recipe_index.size() != count)
@@ -257,9 +264,9 @@ auto run_batch(
     for (size_t m=0; m<spec.metrics.size(); ++m)
     {
         auto read = !spec.lookahead || std::ranges::any_of(
-            spec.drop_tests, [&](const std::string& test)
+            spec.drop_tests, [&](const ca::dull::Test& test)
             {
-                auto needed = ca::dull::required_metrics(test);
+                auto needed = ca::dull::required_metrics(test.name);
                 return std::ranges::find(needed, spec.metrics[m]) != needed.end();
             });
         (read ? judged : rest).push_back(m);
@@ -310,16 +317,22 @@ auto run_batch(
     };
 
     // Steps a run from `initial` with the metrics of `which` (indices into
-    // spec.metrics) and returns them.
+    // spec.metrics) and returns them; `stop` may end the run early.
     auto measure = [&](const ca::RunSpec& run_spec, std::span<const ca::State> initial,
-                       const std::vector<size_t>& which)
+                       const std::vector<size_t>& which, ca::RunStop* stop = nullptr)
     {
         auto metrics = std::vector<ca::metrics::MetricPtr>{};
         for (auto m : which)
             metrics.push_back(ca::metrics::make_metric(spec.metrics[m]));
-        ca::run(run_spec, initial, metrics);
+        ca::run(run_spec, initial, metrics, {}, stop);
         return metrics;
     };
+
+    // The names of the metrics of the first pass, for the stops.
+    auto judged_names = std::vector<std::string>{};
+    for (auto m : judged)
+        judged_names.push_back(spec.metrics[m]);
+    auto stopping = !spec.dull_stops.empty();
 
     auto dull_test = [&](const ca::Record& record)
     {
@@ -336,13 +349,30 @@ auto run_batch(
         auto run_spec = run_spec_of(i);
         auto& record = records[i];
 
-        auto first = measure(run_spec, initial, judged);
+        auto stopper = std::optional<ca::dull::Stopper>{};
+        if (stopping)
+            stopper.emplace(spec.dull_stops, spec.drop_tests, judged_names, info);
+        auto first = measure(run_spec, initial, judged, stopper ? &*stopper : nullptr);
+        if (stopper && stopper->stopped())
+        {
+            // Stopped: no metric values.
+            record.set(DullTestColumn, static_cast<int64_t>(stopper->stopped()->drop));
+            record.set(DullStepColumn, static_cast<int64_t>(stopper->stopped()->step));
+            complete[i] = 0;
+            return;
+        }
+        auto finish_tests = [&]
+        {
+            if (!spec.drop_tests.empty())
+                record.set(DullTestColumn, dull_test(record));
+            if (stopping)
+                record.set(DullStepColumn, int64_t{-1});
+        };
         if (!lookahead)
         {
             for (const auto& m : first)
                 m->finish(record);
-            if (!spec.drop_tests.empty())
-                record.set(DullTestColumn, dull_test(record));
+            finish_tests();
             return;
         }
 
@@ -354,6 +384,8 @@ auto run_batch(
         {
             record = std::move(partial);
             record.set(DullTestColumn, dull);
+            if (stopping)
+                record.set(DullStepColumn, int64_t{-1});
             complete[i] = 0;
             return;
         }
@@ -369,6 +401,8 @@ auto run_batch(
         for (const auto* m : by_index)
             m->finish(record);
         record.set(DullTestColumn, dull);
+        if (stopping)
+            record.set(DullStepColumn, int64_t{-1});
     };
 
     // Records wait here until a complete record gives the columns' shapes.
@@ -416,6 +450,8 @@ auto run_batch(
         for (const auto& m : measure(run_spec_of(0), initial, all))
             m->finish(shape);
         shape.set(DullTestColumn, int64_t{-1});
+        if (stopping)
+            shape.set(DullStepColumn, int64_t{-1});
         columns.init(shape);
         flush();
     }

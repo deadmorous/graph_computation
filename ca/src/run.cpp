@@ -23,7 +23,8 @@ auto run_from(
     const RunSpec& spec,
     std::vector<State> cur,
     std::span<const metrics::MetricPtr> metrics,
-    const FrameObserver& observer) -> std::vector<State>
+    const FrameObserver& observer,
+    RunStop* stop) -> std::vector<State>
 {
     auto next = std::vector<State>(cur.size());
 
@@ -54,7 +55,11 @@ auto run_from(
         if (observer)
             observer(t, next);
         cur.swap(next);
-        replay.add(t, cur);
+        if (stop && stop->after_step(t, metrics))
+            return cur;
+        if (replay.add(t, cur) && stop
+            && stop->at_cycle(t, metrics, replay.frame(spec.steps)))
+            return cur;
     }
     if (t > spec.steps)
         return cur;
@@ -90,21 +95,23 @@ auto validate_run_spec(const RunSpec& spec) -> void
 auto run(
     const RunSpec& spec,
     std::span<const metrics::MetricPtr> metrics,
-    const FrameObserver& observer) -> std::vector<State>
+    const FrameObserver& observer,
+    RunStop* stop) -> std::vector<State>
 {
     validate_run_spec(spec);
     validate(spec.init, spec.rule.state_count);
 
     auto cur = std::vector<State>(spec.size.cell_count());
     generate_initial_state(cur, spec.size, spec.init, spec.seed);
-    return run_from(spec, std::move(cur), metrics, observer);
+    return run_from(spec, std::move(cur), metrics, observer, stop);
 }
 
 auto run(
     const RunSpec& spec,
     std::span<const State> initial,
     std::span<const metrics::MetricPtr> metrics,
-    const FrameObserver& observer) -> std::vector<State>
+    const FrameObserver& observer,
+    RunStop* stop) -> std::vector<State>
 {
     validate_run_spec(spec);
     if (initial.size() != spec.size.cell_count())
@@ -120,7 +127,7 @@ auto run(
 
     return run_from(
         spec, std::vector<State>(initial.begin(), initial.end()),
-        metrics, observer);
+        metrics, observer, stop);
 }
 
 } // namespace ca

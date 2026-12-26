@@ -62,8 +62,9 @@ SELECT *,
 FROM {{runs_source}};
 
 -- Runs a scan's drop tests dropped (scans/<name>/dull/, description key drop_runs): the
--- columns of `runs` plus dull_reason, the test that dropped the run. runs_all: both, with
--- dull_reason NULL for kept runs. `runs` reads only kept runs, so it stays small.
+-- columns of `runs` plus dull_reason, the test that dropped the run, and dull_step, the last
+-- step of a run a dull stop ended (NULL otherwise, and in files from before stops; metric
+-- columns of stopped runs are NULL). runs_all: both, with dull_reason NULL for kept runs. `runs` reads only kept runs, so it stays small.
 CREATE OR REPLACE VIEW runs_dull AS
 SELECT *,
        rule || '|' || init_recipe || '|' || width || 'x' || height || '|' || seed AS trajectory,

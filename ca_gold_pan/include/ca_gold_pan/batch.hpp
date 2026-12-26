@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "ca/dull.hpp"
 #include "ca/field.hpp"
 
 #include <cstddef>
@@ -42,10 +43,16 @@ struct BatchSpec final
     /// index.
     std::vector<std::string> recipes;
 
-    /// Names of drop tests (see `ca::dull::test_names()`), evaluated in order
-    /// on each finished record; the metrics they read must be measured. If
-    /// any, the last column is `DullTestColumn`.
-    std::vector<std::string> drop_tests;
+    /// Drop tests (see `ca::dull::test_names()`), evaluated in order on each
+    /// finished record; the metrics they read must be measured. If any, the
+    /// column `DullTestColumn` follows the metric columns.
+    std::vector<ca::dull::Test> drop_tests;
+
+    /// Dull stops (see `ca::dull::stop_names()`): each ends a run early as
+    /// dull by the drop test of its name, which must be among `drop_tests`.
+    /// If any, the column `DullStepColumn` comes last; the row of a stopped
+    /// run has no metric values (NaN or 0).
+    std::vector<ca::dull::Test> dull_stops;
 
     /// Judge first: if there are drop tests and they read fewer metrics than
     /// `metrics`, each run is first stepped with the metrics they read only;
@@ -60,6 +67,10 @@ struct BatchSpec final
 /// `BatchSpec::drop_tests` of the first test that called the run dull, or -1
 /// (int64).
 inline constexpr auto DullTestColumn = std::string_view{"dull_test"};
+
+/// The column, present if there are dull stops, with the last step of a run
+/// a stop ended, or -1 (int64).
+inline constexpr auto DullStepColumn = std::string_view{"dull_step"};
 
 /// The runs of a batch, B of them.
 struct BatchRuns final
@@ -118,7 +129,8 @@ struct BatchCancelled final : std::runtime_error
 /// Makes the runs and returns their results as columns: first `init_hash`
 /// (`ca::metrics::frame_hash()` of the initial field, uint64), then the
 /// metric columns in the order of the records of `ca::run()`, then
-/// `DullTestColumn` if there are drop tests.
+/// `DullTestColumn` if there are drop tests, then `DullStepColumn` if there
+/// are dull stops.
 ///
 /// Validates everything before running (rule entries, recipe indices, sizes
 /// of the spans; each recipe is evaluated twice from scratch for its first

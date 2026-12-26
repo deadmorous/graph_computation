@@ -190,7 +190,12 @@ ca_gold_pan show --run my-scan:1234               # replay run 1234 of the scan
   no dull rows, only counts. With `lookahead` (default true) a run is stepped first with
   the tests' metrics only, and runs the tests keep are stepped again with the others: about
   0.6 of the time on corpus1-5s (82 % dull), 0.8 on corpus1-2s; `lookahead: false` for scans
-  with few dull runs or tests that read expensive metrics (same files either way). Unit events in the log count dropped runs per test and list
+  with few dull runs or tests that read expensive metrics (same files either way). Tests take
+  parameters (`{chaotic: {memory: 0.15}}`; defaults in `TEMPLATE.yaml`). `dull_stops:
+  [vanished, chaotic]` ends runs early as dull: `vanished` exactly, when the frames are found
+  in a cycle; `chaotic` as a forecast at the end of bin 4 with stricter thresholds; stopped
+  runs carry `dull_step` and null metrics (about 0.8 of the time again on corpus1-5s and 2s).
+  Unit events in the log count dropped runs per test and list
   dropped runs of tagged trajectories, which the scan prints at the end of each session. A
   dropped tagged run shows in `runs_marked` as an unscanned trajectory. Without `drop_runs`
   a spec is unchanged (same hash), and every run is kept.
