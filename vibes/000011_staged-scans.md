@@ -385,4 +385,31 @@ User approved the 3a thresholds and a `state_sumsq` column.
   `dull/` there would cost what the split saves).
 - Check: the first 8192 slots of corpus1-5s with `drop_runs: [vanished, chaotic]`: vanished
   5.6 %, chaotic 76.3 %, every verdict equal to the experiment's (estimated Σp²).
-- Pending: rescan corpus1 with `drop_runs`, compare query times, check the tests on all runs.
+
+### 3b result: corpus1 rescanned at 3f42ef1 (2026-12-26)
+
+- **Kept**: 1.09 M of 2.85 M runs (38 %); corpus1-5s 47 693 of 270 000 (18 %). `units/` of
+  the eight scans 3.0 GB → 1.1 GB; corpus1-5s 358 MB → 81 MB.
+- **Scan time**: 3–9 % shorter per scan (the units written from columns); 5s 673 s → 646 s.
+- **Tagged runs dropped**: 42, all in corpus1-5s (the only tagged corpus1 scan); the user
+  confirmed every one is dull.
+- **Verdicts on all runs** against 3a's estimated Σp²: equal except 800 runs (0.03 %) that
+  the exact test adds to chaotic at N ≥ 3 (270, 166, 125, 139, 69, 31 for 3n … 5s), none
+  removed: spreading the non-dominant states evenly maximizes 1 − Σp², so the estimate
+  understated the normalized activity.
+- **Query times** (best of 3, in-process, warm; built-in presets through `catalog.query`, so
+  count plus first page):
+
+  | query | 5s before | 5s after | all 8 before | all 8 after |
+  |---|---|---|---|---|
+  | all | 0.38 s | 0.17 s | 0.79 s | 0.47–0.50 s |
+  | unmarked | 0.39 s | 0.16 s | 1.19 s | 0.55 s |
+  | review | 0.95 s | 0.28 s | 5.5–6.0 s | 2.1–2.8 s |
+  | tagged | 0.38 s | 0.15 s | 1.12 s | 0.48 s |
+  | not-frozen-not-noise | 0.24 s | 0.15 s | 0.67 s | 0.34 s |
+  | most-active | 0.40 s | 0.18 s | 0.92 s | 0.53 s |
+  | rules | 0.15 s | 0.09 s | 0.41 s | 0.19 s |
+
+  `runs_all` (via a `runs_marked` over it) is as fast as the old `runs` within noise; plain
+  `count(*)` is 10–30 ms either way. Gains are 2–3× on 5s, about 2× on all eight: the
+  remaining cost is the joins of `runs_marked`, not reading runs.
