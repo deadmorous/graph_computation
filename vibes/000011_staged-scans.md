@@ -413,3 +413,108 @@ User approved the 3a thresholds and a `state_sumsq` column.
   `runs_all` (via a `runs_marked` over it) is as fast as the old `runs` within noise; plain
   `count(*)` is 10–30 ms either way. Gains are 2–3× on 5s, about 2× on all eight: the
   remaining cost is the joins of `runs_marked`, not reading runs.
+
+## Milestone 3c in detail: dull stops (2026-12-26)
+
+### Where the time goes (corpus1-5s, 1024 runs per verdict, 32 threads)
+
+| verdict | share of runs | all metrics | no metrics | without `damage` |
+|---|---|---|---|---|
+| vanished | 5.4 % | 43 ms | 1 ms | 26 ms |
+| chaotic | 77 % | 72 ms | 19 ms | 56 ms |
+| kept | 18 % | 85 ms | 24 ms | 67 ms |
+
+(ms per run per thread; ±5 % noise.) Chaotic runs are **76 %** of the scan's time, vanished
+runs 3 %, kept runs 21 %. Stepping is a quarter of a chaotic run and almost nothing in a
+vanished one (replayed cycle): the metrics cost the rest. `damage` (a twin run) is the
+largest, then `periods`, `shift_matching`, `state_entropy`.
+
+So a stop pays where it ends the metrics too (before the lookahead): the chaotic stop is what matters on 5s (stopping
+at step 300 saves about 0.7 × 76 % ≈ 50 % of the scan); the vanished stop is worth 3 % on 5s
+and about 20 % on corpus1-2n/2s (26 % of runs vanish there).
+
+### Lookahead (3c-1, first; user, 2026-12-26)
+
+Judge first, measure the rest only for runs that stay: pass 1 steps the run with the metrics
+the drop tests read (`global_cycle`, `activity`, `state_entropy`, `spatial_corr`,
+`temporal_mi` for vanished + chaotic); a run a test calls dull ends there; a kept run is
+stepped again from its initial state with the other metrics, and its record merges both
+passes in the usual column order. Exact: a kept run's record is the one a single pass gives.
+
+Measured (ms per run per thread; judging pass = the five metrics):
+
+| scan | verdict | all metrics | stepping only | judging pass |
+|---|---|---|---|---|
+| 5s | vanished | 39.6 | 0.9 | 10.3 |
+| 5s | chaotic | 63.4 | 15.8 | 27.9 |
+| 5s | kept | 78.0 | 22.5 | 35.7 |
+| 2s | vanished | 27.6 | 1.1 | 10.7 |
+| 2s | chaotic | 69.7 | 18.6 | 32.9 |
+| 2s | kept | 46.6 | 8.9 | 20.0 |
+
+A kept run pays one extra stepping (+29 % on 5s, +19 % on 2s); a dull run saves the metrics
+no test reads. Break-even at about 40 % dull runs (5s) or 25 % (2s); estimated scan time
+against today's: 2n/2s 82–86 %, 3n/3s 84–85 %, 4n/4s 70–71 %, 5n/5s 60–61 % (3 and 4 states
+from the 5s costs, rough); with a chaotic stop at step 300 on top, 5s about 38 %.
+
+- **Description key `lookahead`** (boolean, default true; needs `drop_runs`). Without effect
+  when the tests read every measured metric (nothing to save). `false` for scans with few
+  dull runs or tests that need expensive metrics (e.g. a damage-based test). In `spec.json`
+  only when false, so today's specs keep their hashes.
+- **The same files either way** (user, 2026-12-26: fine to drop dull metrics): in `dull/`,
+  the columns of metrics no drop test reads are null, with or without lookahead. The tactic
+  changes only the time. A full record of a dropped run: `show` / `run` from its spec.
+- **`run_batch`**: `BatchSpec::lookahead`; in a dull run's row the columns of the other
+  metrics are unspecified (the scan nulls them). If every run of a batch is dull, one run is
+  measured fully, only for the columns' shapes.
+- **Checks**: lookahead on and off give identical unit and dull files; golden records
+  unchanged; time on the first slots of corpus1-5s and corpus1-2s against the estimate.
+
+### Two stops (after the lookahead)
+
+- **vanished: exact.** When `CycleReplay` finds the cycle, `cycle_start`, `cycle_period` and
+  the final frame (`frame(steps)`) are known, so the full-run test's verdict is known: stop
+  if it is dull. Same verdict as after the full run, by construction.
+- **chaotic: a forecast.** The full test needs "no cycle in 1000 steps" and the last third of
+  the bins; a stop at step t can only judge a window before t. A probe every `every` steps
+  (10 by default) measures, on the frame pair (t−1, t): activity, Σp² of the frame, the
+  neighbour correlation at distance 1, MI(t−1; t) / H; the test over the probes of the last
+  `window` steps uses the full test's thresholds (activity / (1 − Σp²) > 0.55 on the mean,
+  |corr| < 0.2 and MI/H < 0.1 on every probe, sd(activity) < 0.03 · activity · √(4096/area)),
+  from step `from_step` on. Its own small accumulator, not the metrics' (they keep counters
+  per bin and finalize at the end); cost about 4 cheap metrics × 1/`every`.
+
+### Calibration of the chaotic stop (3c-2)
+
+A forecast can stop runs the full test keeps. Before choosing `from_step` and `window`:
+
+- The chaotic probe in `ca::dull` with a **dry mode**: nothing stops; a column lists the
+  probe steps at which the test held. For any `from_step` F, the stop step is the first
+  listed step ≥ F (also "k probes in a row" variants).
+- Run it on samples of every corpus1 scan (e.g. one unit each) and on all tagged runs; for
+  F in {100, 200, 300, 500} and a few windows: runs stopped that the full test keeps (and
+  which of them are tagged), runs the full test drops that aren't stopped, time saved.
+- Experiment in the data repo; the user picks F and window from it.
+
+### Stops (3c-3)
+
+- **`ca::run`**: `RunSpec::dull_stops` (test, from_step, every, window); the result says
+  whether and where a run stopped and why. Metrics are abandoned at the stop.
+- **Batch**: `BatchSpec::dull_stops`; columns `dull_stop` (index of the stop test or −1) and
+  `dull_step`; for a stopped run every metric column is null (floats NaN → null; integer
+  columns by a validity mask).
+- **Description**: `dull_stops: [{test: chaotic, from_step: 300}, {test: vanished}]` (as
+  sketched in "The protocol in the description"); in `spec.json` only when given (hashes
+  of today's specs unchanged). Stopped runs go to `dull/` with `dull_reason` = the test's
+  name and `dull_step` (new column, id 63; null for runs judged after the full run); with
+  `keep_dull: false` only counted. The log's per-test counts and `dropped_tagged` include
+  them.
+- **Checks**: without `dull_stops` records unchanged (golden); with the vanished stop, the
+  same runs land in `dull/` as with `drop_runs: [vanished]`; time saved on corpus1-5s.
+
+### Not in 3c (idea)
+
+Vanished runs still cost 43 ms against 1 ms of stepping because every metric sees each
+replayed frame. Metrics that know the cycle could add one period's counters × repetitions
+(exact, for every cycling run, kept ones too). Ten metrics to change, `damage` with its twin:
+a backlog item rather than part of 3c.
