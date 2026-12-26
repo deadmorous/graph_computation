@@ -514,6 +514,41 @@ A forecast can stop runs the full test keeps. Before choosing `from_step` and `w
   which of them are tagged), runs the full test drops that aren't stopped, time saved.
 - Experiment in the data repo; the user picks F and window from it.
 
+### 3c-2 in detail (2026-12-26)
+
+The probe needs no new code for the calibration: `spatial_corr` and `temporal_mi` measure one
+frame per bin (the bin's last), `activity` and `state_entropy` pool over the bin. The judging
+metrics with **100 time bins** (10 steps each) give exactly what a probe every 10 steps
+measures; the stop test at step t over a window of W steps is the chaotic test over the bins
+of (t − W, t], plus "no cycle detected by t" (`cycle_start + cycle_period > t`, or none).
+
+- Data (repo `experiments/2026-12-26_chaotic-stop/`): 16 384 random runs per corpus1 scan
+  plus every tagged corpus1 run, with their verdicts from the rescan (`runs_all`).
+- Variants: first probe F ∈ {100, 200, 300, 500}; window W ∈ {60, 100, 200, 300}; the
+  steadiness test over sub-windows (bin means of about 60 steps, as in the full test) or
+  over the 10-step bins; probes from F to the end, or at F only.
+- Per variant: runs stopped that the full test keeps (all, and tagged), stopped vanished
+  runs (still dull, other reason), full-test chaotic runs not stopped, time saved (judging
+  pass ∝ steps).
+- 3c-3 can then compute the probe with the same metric classes on fine bins (a second set,
+  `finish` into a scratch record at each probe), so the stop equals what was calibrated.
+
+### 3c-2 result (2026-12-26)
+
+Details in the data repo, `experiments/2026-12-26_chaotic-stop/README.md`.
+
+- With the full test's thresholds a stop is a bad forecast: 1–11 % of kept runs stopped,
+  3–6 of them tagged (crystallization, slow drain, drain); they look like noise at step 300
+  and gain memory (MI/H > 0.1) or correlation later.
+- With margins (|corr| < 0.15, MI/H < 0.05; activity ratio 0.55 as before) 0.05–0.1 % of
+  kept runs are stopped, none tagged, and about two thirds of the chaotic runs.
+- A probe at the protocol's bin boundaries (reading the judging metrics' completed bins
+  mid-run; no probe code, no cost), at the end of bin 4 (step 312) over bins 2–4, checked on
+  all 2.85 M runs: 1081 kept stopped (0.10 %), 0 tagged, 35 % of chaotic runs missed; time
+  against the lookahead alone 0.93 / 0.91 (2n / 2s), 0.90 / 0.91 (3), 0.81 / 0.83 (4),
+  0.72 / 0.75 (5). A probe every 10 steps is about as good once its own cost (~6 %) is
+  counted.
+
 ### Stops (3c-3)
 
 - **`ca::run`**: `RunSpec::dull_stops` (test, from_step, every, window); the result says
