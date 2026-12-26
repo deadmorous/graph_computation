@@ -32,6 +32,10 @@ struct RunSpec final
     uint32_t steps{1000};
     Topology topology{Topology::Torus};
     uint32_t time_bins{16};
+
+    /// Once the frames are in a cycle, replay them instead of stepping
+    /// (`CycleReplay`). Doesn't change frames or records: only the time.
+    bool replay_cycles{true};
 };
 
 /// Called with frame number `t` (0 = initial) and the frame.
@@ -39,6 +43,8 @@ using FrameObserver = std::function<void(uint32_t t, std::span<const State>)>;
 
 /// Generates the initial state, makes `spec.steps` steps, and feeds every
 /// frame to `metrics` and to `observer` (if set). Returns the final frame.
+/// With `spec.replay_cycles`, frames after a detected cycle are replayed,
+/// not stepped (the same frames).
 auto run(
     const RunSpec& spec,
     std::span<const metrics::MetricPtr> metrics,

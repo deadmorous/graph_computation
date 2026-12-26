@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.20)
 project(ca-lib LANGUAGES CXX)
 
 add_library(ca-lib STATIC
+    cycle_replay.cpp
     initial_state.cpp
     metrics/basic.cpp
     metrics/context_entropy.cpp

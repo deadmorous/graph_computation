@@ -8,6 +8,7 @@
 
 #include "ca/run.hpp"
 
+#include "ca/cycle_replay.hpp"
 #include "ca/step.hpp"
 
 #include <format>
@@ -33,7 +34,8 @@ auto run_from(
         .time_bins = spec.time_bins,
         .rule = &spec.rule,
         .topology = spec.topology,
-        .seed = spec.seed
+        .seed = spec.seed,
+        .replay_cycles = spec.replay_cycles
     };
 
     for (const auto& m : metrics)
@@ -41,7 +43,10 @@ auto run_from(
     if (observer)
         observer(0, cur);
 
-    for (uint32_t t=1; t<=spec.steps; ++t)
+    auto replay = CycleReplay{cur.size(), spec.replay_cycles};
+    replay.start(cur);
+    auto t = uint32_t{1};
+    for (; t<=spec.steps && !replay.found(); ++t)
     {
         step(next, cur, spec.size, spec.rule, spec.topology);
         for (const auto& m : metrics)
@@ -49,9 +54,23 @@ auto run_from(
         if (observer)
             observer(t, next);
         cur.swap(next);
+        replay.add(t, cur);
     }
+    if (t > spec.steps)
+        return cur;
 
-    return cur;
+    // In a cycle: the remaining frames are those of the cycle again.
+    for (; t<=spec.steps; ++t)
+    {
+        auto prev = replay.frame(t - 1);
+        auto frame = replay.frame(t);
+        for (const auto& m : metrics)
+            m->step(t, prev, frame);
+        if (observer)
+            observer(t, frame);
+    }
+    auto last = replay.frame(spec.steps);
+    return {last.begin(), last.end()};
 }
 
 auto validate_run_spec(const RunSpec& spec) -> void

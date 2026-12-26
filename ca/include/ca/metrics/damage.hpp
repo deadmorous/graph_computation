@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "ca/cycle_replay.hpp"
 #include "ca/metrics/metric.hpp"
 
 
@@ -40,8 +41,9 @@ auto finalize(const DamageSpreadingCounters& c, const RunInfo& info, Record& rec
 /// ordered; if it quickly reaches the level of unrelated fields, chaotic;
 /// spreading slowly or partially is a sign of complex behavior.
 ///
-/// Needs `RunInfo::rule`; doubles the cost of a run. A rule with one state
-/// can't be perturbed: the distance stays 0.
+/// Needs `RunInfo::rule`; doubles the cost of a run (less once the twin is
+/// in a cycle: with `RunInfo::replay_cycles` it is replayed). A rule with
+/// one state can't be perturbed: the distance stays 0.
 class DamageSpreading final : public Metric
 {
 public:
@@ -59,6 +61,7 @@ private:
     DamageSpreadingCounters counters_;
     std::vector<State> twin_;
     std::vector<State> twin_next_;
+    CycleReplay twin_replay_{0, false};
 };
 
 } // namespace ca::metrics

@@ -40,6 +40,10 @@ struct RunInfo final
     Topology topology{Topology::Torus};
     uint64_t seed{};
 
+    /// Whether runs a metric makes of its own may replay cycles (as
+    /// `RunSpec::replay_cycles`).
+    bool replay_cycles{true};
+
     /// The bin of step `t`, 1 <= t <= step_count.
     auto time_bin(uint32_t t) const noexcept -> uint32_t
     { return static_cast<uint32_t>(uint64_t{t - 1} * time_bins / step_count); }

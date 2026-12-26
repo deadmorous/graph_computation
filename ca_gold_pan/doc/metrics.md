@@ -246,7 +246,8 @@ least 8 steps. If there is no such `p`, the period is 0 (aperiodic, or with a pe
 - **What:** a twin run whose frame 0 differs in one cell per 256 (16 cells on 64×64), each
   changed to a different state chosen from the seed. Both are stepped with the same rule,
   and the metric tracks the Hamming distance between them as a fraction of the cells.
-  This doubles the cost of a run.
+  This doubles the cost of a run, until the twin is in a cycle (then its frames are replayed,
+  see `ca/include/ca/cycle_replay.hpp`).
 - **Columns:**
   - `damage` (series, pooled): the mean distance per bin;
   - `damage_initial`: the distance in frame 0, about 0.004;

@@ -285,3 +285,36 @@ As planned. Details:
   `vibes/` too): rebuild before scanning (`cmake --build`: version.cpp and a relink).
 - Tests: `test_revision.py` (the check against a temporary repository; refusals, the log, the
   view); `conftest.py` reports a clean revision to every other test. 157 tests.
+
+## Milestone 2: replay instead of fast-forward (2026-12-26)
+
+Measured before implementing (one thread, 64², 1000 steps, 5 states, all metrics: 32 ms per
+run): the CA step with cycle detection 10.2 ms, `damage` (a twin run of its own) 9.5 ms,
+`periods` 3.8, `shift_matching` 3.2, `state_entropy` 2.8, the other six metrics 2.0. Share of
+corpus1's steps after a cycle started: 63 % (2n), 55 % (2s), 30 % (3n), 27 % (3s), 13 % (4n),
+12 % (4s), 7 % (5n, 5s); periods are short (mean 2–4, at most 64).
+
+Two ways: **replay** (stop stepping, feed metrics the stored frames of the cycle: exact by
+construction, saves only the stepping) or **fast-forward in every metric** (sum the counters
+of the remaining cycles: saves up to the shares above, but eleven exact implementations).
+Decided (user): replay for now; per-metric fast-forward only if 2- and 3-state scans become
+the bottleneck. Bigger levers noted: metrics per stage (stage 1 without `damage`, `periods`,
+`shift_matching`: about half the cost; milestone 4) and the dull stop (milestone 3).
+
+### As implemented
+
+- `ca::CycleReplay` (`ca/include/ca/cycle_replay.hpp`): compares each new frame with a probe
+  frame byte by byte (no hashes) for up to 64 steps, then moves the probe; keeps the frames
+  since the probe, so a match gives the whole cycle; the period found is the smallest when the
+  probe is in the cycle. At most 64 frames and 64 MiB per run (huge fields: shorter periods,
+  above 64 Mi cells none).
+- `ca::run` replays after a cycle is found: metrics and observers get the same frames, the
+  CA isn't stepped. `damage` replays its twin the same way. `RunSpec::replay_cycles` (and
+  `RunInfo::replay_cycles` for the twin), on by default, turns it off for comparisons.
+- Tests: the class on synthetic frame sequences (a cycle, a probe moved on, off, memory
+  limits); 96 random runs (2–5 states, both neighbourhoods, 300 steps) with records and final
+  frames equal with and without replay, about half of them cycling; observers see the same
+  frames. Golden records unchanged; `ca_cuda` tests (GPU against `ca::run`) pass.
+- Measured on the first 4096 slots of a scan, all threads: corpus1-2n 3.8 s → 2.9 s (−24 %),
+  corpus1-5s 9.4 s → 9.0 s (−4.5 %): more than the stepping alone, since `damage`'s twin stops
+  too.

@@ -66,6 +66,8 @@ auto DamageSpreading::start(const RunInfo& info, std::span<const State> frame) -
             twin_[d.index] = static_cast<State>((twin_[d.index] + d.offset) % k);
         }
     }
+    twin_replay_ = CycleReplay{frame.size(), info.replay_cycles};
+    twin_replay_.start(twin_);
     counters_.initial_distance = hamming(frame, twin_);
     if (counters_.initial_distance == 0)
         counters_.healed_at = 0;
@@ -74,10 +76,16 @@ auto DamageSpreading::start(const RunInfo& info, std::span<const State> frame) -
 auto DamageSpreading::step(
     uint32_t t, std::span<const State>, std::span<const State> cur) -> void
 {
-    ca::step(twin_next_, twin_, info_.size, *info_.rule, info_.topology);
-    twin_.swap(twin_next_);
+    if (!twin_replay_.found())
+    {
+        ca::step(twin_next_, twin_, info_.size, *info_.rule, info_.topology);
+        twin_.swap(twin_next_);
+        twin_replay_.add(t, twin_);
+    }
+    // in a cycle, the twin's frame is replayed (twin_ keeps the frame that closed it)
+    auto twin = twin_replay_.found() ? twin_replay_.frame(t) : std::span<const State>{twin_};
 
-    auto distance = hamming(cur, twin_);
+    auto distance = hamming(cur, twin);
     auto bin = info_.time_bin(t);
     counters_.distance[bin] += distance;
     ++counters_.steps[bin];

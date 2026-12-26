@@ -6,10 +6,13 @@
  * @author Stepan Orlov <majorsteve@mail.ru>
  */
 
+#include "ca/cycle_replay.hpp"
 #include "ca/metrics/basic.hpp"
 #include "ca/run.hpp"
 
 #include <gtest/gtest.h>
+
+#include <random>
 
 
 namespace {
@@ -209,4 +212,110 @@ TEST(Ca_Metrics, FrameHash)
     auto b = std::vector<ca::State>{1, 0, 0, 1};
     EXPECT_EQ(ca::metrics::frame_hash(a), ca::metrics::frame_hash(a));
     EXPECT_NE(ca::metrics::frame_hash(a), ca::metrics::frame_hash(b));
+}
+
+
+// ---- replaying cycles (vibes/000011, milestone 2)
+
+TEST(Ca_CycleReplay, FindsAndReplaysACycle)
+{
+    // Frames: t for t < 5, then 5, 6, 7, 5, 6, 7, ... (period 3 from frame 5).
+    auto value = [](uint32_t t) -> ca::State
+    { return static_cast<ca::State>(t < 5 ? t : 5 + (t - 5) % 3); };
+    auto frame = [&](uint32_t t) { return std::vector<ca::State>(6, value(t)); };
+
+    auto replay = ca::CycleReplay{6};
+    EXPECT_EQ(replay.max_period(), 64);
+    replay.start(frame(0));
+    auto t = uint32_t{1};
+    while (!replay.add(t, frame(t)))
+        ++t;
+    EXPECT_EQ(replay.period(), 3);
+    EXPECT_EQ(replay.found_at(), t);
+    EXPECT_LE(t, 5 + 64 + 3);
+    for (auto s=replay.found_at() - replay.period(); s<300; ++s)
+        EXPECT_EQ(replay.frame(s)[0], value(s)) << s;
+}
+
+TEST(Ca_CycleReplay, ProbesAgainAndLimits)
+{
+    // A cycle of period 10 starting at frame 100: found after the probe moved on.
+    auto value = [](uint32_t t) -> ca::State
+    { return static_cast<ca::State>(t < 100 ? t % 200 : 100 + (t - 100) % 10); };
+    auto replay = ca::CycleReplay{1};
+    replay.start(std::vector<ca::State>{value(0)});
+    auto t = uint32_t{1};
+    while (!replay.add(t, std::vector<ca::State>{value(t)}))
+        ++t;
+    EXPECT_EQ(replay.period(), 10);
+    for (auto s=t; s<t + 50; ++s)
+        EXPECT_EQ(replay.frame(s)[0], value(s));
+
+    // Off, or too big a field: never finds anything.
+    auto off = ca::CycleReplay{4, false};
+    off.start(std::vector<ca::State>(4));
+    EXPECT_FALSE(off.add(1, std::vector<ca::State>(4)));
+    EXPECT_EQ(off.max_period(), 0);
+    EXPECT_EQ(ca::CycleReplay{ca::CycleReplay::MaxBytes + 1}.max_period(), 0);
+    EXPECT_EQ(ca::CycleReplay{ca::CycleReplay::MaxBytes / 3}.max_period(), 3);
+}
+
+TEST(Ca_Run, ReplayingCyclesChangesNothing)
+{
+    // Random rules, mostly sparse initial states: many runs end in a cycle (still,
+    // blank or oscillating), some don't. Records and final frames must be equal
+    // with and without replay.
+    auto rng = std::mt19937{12345};
+    auto cycled = 0, runs = 0;
+    for (uint8_t n=2; n<=5; ++n)
+        for (auto count_self : {false, true})
+            for (int k=0; k<12; ++k)
+            {
+                auto rule = ca::SumRule{.state_count = n, .count_self = count_self};
+                rule.map9.resize(ca::required_map_size(n, count_self, 9));
+                for (auto& v : rule.map9)
+                {
+                    auto r = rng() % (n + 2u);
+                    v = r >= n ? ca::NoChange : static_cast<ca::State>(r);
+                }
+                auto weights = std::vector<uint32_t>(n, 1);
+                weights[0] = k % 3 == 0 ? 1 : 60;
+                auto spec = ca::RunSpec{
+                    .rule = rule, .init = {.weights = weights}, .seed = rng(),
+                    .size = {24, 20}, .steps = 300, .time_bins = 7};
+
+                auto on = make_metrics(), off = make_metrics();
+                auto last_on = ca::run(spec, on);
+                spec.replay_cycles = false;
+                auto last_off = ca::run(spec, off);
+                EXPECT_EQ(last_on, last_off);
+                auto ron = ca::Record{}, roff = ca::Record{};
+                for (const auto& m : on)
+                    m->finish(ron);
+                for (const auto& m : off)
+                    m->finish(roff);
+                EXPECT_EQ(ca::to_json(ron), ca::to_json(roff));
+                ++runs;
+                cycled += get<int64_t>(roff, "cycle_period") > 0;
+            }
+    // Both kinds were covered.
+    EXPECT_GT(cycled, runs / 5);
+    EXPECT_LT(cycled, runs);
+}
+
+TEST(Ca_Run, ReplayFeedsObserversTheSameFrames)
+{
+    auto spec = ca::RunSpec{
+        .rule = {.state_count = 2, .map9 = {0, 0, ca::NoChange, 1, 0, 0, 0, 0, 0}},
+        .init = {.weights = {5, 1}}, .seed = 7, .size = {16, 16}, .steps = 400,
+        .time_bins = 4};
+    auto frames = [&](bool replay)
+    {
+        spec.replay_cycles = replay;
+        auto result = std::vector<std::vector<ca::State>>{};
+        ca::run(spec, {}, [&](uint32_t, std::span<const ca::State> f)
+        { result.emplace_back(f.begin(), f.end()); });
+        return result;
+    };
+    EXPECT_EQ(frames(true), frames(false));
 }
