@@ -7,7 +7,9 @@ A scan directory (`$CA_GOLD_PAN_DATA/scans/<name>/`) holds:
     log.jsonl                 events: start, resume, unit, interrupted, finished
     units/u00000000.parquet   unit u: the runs of indices [u * U, (u + 1) * U), U = unit_slots
     dull/u00000000.parquet    with drop_runs (and keep_dull): unit u's runs a drop test
-                              dropped, plus dull_reason; written before the unit's file
+                              dropped, plus dull_reason; written before the unit's file;
+                              columns of metrics no drop test reads are null (lookahead
+                              doesn't measure them)
 
 A unit file is written whole (a temporary file, then renamed), so a crash or Ctrl+C loses at
 most the unit in progress; `resume` runs the missing units. A row is a `run` record plus the
@@ -189,16 +191,26 @@ class UnitResult:
     dropped_tagged: list[list] = field(default_factory=list)  # [run index, test] of tagged ones
 
 
-def _arrow(values: np.ndarray, typ: pa.DataType) -> pa.Array:
-    """A batch column as an Arrow array; non-finite floats become null (as in records)."""
+def _arrow(values: np.ndarray, typ: pa.DataType,
+           null_rows: np.ndarray | None = None) -> pa.Array:
+    """A batch column as an Arrow array; non-finite floats become null (as in records), and
+    so do the rows where `null_rows` is true."""
     if values.ndim == 1:
         mask = ~np.isfinite(values) if values.dtype.kind == "f" else None
+        if null_rows is not None:
+            mask = null_rows if mask is None else mask | null_rows
         return pa.array(values, type=typ, mask=mask)
     flat = values.reshape(-1)
     mask = ~np.isfinite(flat) if flat.dtype.kind == "f" else None
     offsets = np.arange(0, flat.size + 1, values.shape[1], dtype=np.int32)
     return pa.ListArray.from_arrays(pa.array(offsets),
-                                    pa.array(flat, type=typ.value_type, mask=mask))
+                                    pa.array(flat, type=typ.value_type, mask=mask),
+                                    mask=pa.array(null_rows) if null_rows is not None else None)
+
+
+def judged_metrics(drop_runs) -> set[str]:
+    """The metrics the drop tests read: in dull/, the other metrics' columns are null."""
+    return {m for test in drop_runs for m in core.dull_test_metrics(test)}
 
 
 def unit_table(spec: ScanSpec, runs: list[tuple[int, run_mod.RunSpec]],
@@ -208,6 +220,7 @@ def unit_table(spec: ScanSpec, runs: list[tuple[int, run_mod.RunSpec]],
     of the test that dropped it, or -1. Built from the batches' columns directly."""
     version = core.code_version()
     spec_names = set(SCAN_COLUMNS) | set(RECORD_SPEC_COLUMNS) - {"init_hash"}
+    judged = judged_metrics(spec.drop_runs)
     tables, dull = [], []
     for batch in batches:
         columns = dict(batch.columns)
@@ -237,8 +250,18 @@ def unit_table(spec: ScanSpec, runs: list[tuple[int, run_mod.RunSpec]],
             "time_bins": [protocol.time_bins] * len(chosen),
             "code_version": [version] * len(chosen),
         }
+        # Rows of dull runs: null in the columns of metrics no drop test reads (whether or
+        # not they were measured, so that lookahead changes nothing in the files).
+        dull_rows = codes >= 0 if codes is not None and (codes >= 0).any() else None
+
+        def unread(name: str) -> bool:
+            metric = registry.by_name[name].metric
+            return metric is not None and metric not in judged
+
         arrays = [pa.array(values[f.name], type=f.type) if f.name in values
-                  else _arrow(columns[f.name], f.type) for f in schema]
+                  else _arrow(columns[f.name], f.type,
+                              dull_rows if dull_rows is not None and unread(f.name) else None)
+                  for f in schema]
         tables.append(pa.Table.from_arrays(arrays, schema=schema))
         dull.append(codes if codes is not None else np.full(len(chosen), -1, np.int64))
     if not tables:
@@ -271,7 +294,7 @@ def run_unit(scan: ScanDir, unit: int, store: RecipeStore, schema: pa.Schema, th
     batches = list(run_mod.run_batches(
         [r for _, r in runs], spec.protocol, store, threads,
         progress=(lambda d, t: progress(d)) if progress else None,
-        drop_tests=spec.drop_runs))
+        drop_tests=spec.drop_runs, lookahead=spec.lookahead))
     table, codes = unit_table(spec, runs, batches, schema, columns_mod.load())
     result = UnitResult(runs=len(runs))
     if spec.drop_runs:
@@ -461,7 +484,8 @@ def print_summary(spec: ScanSpec, out) -> None:
     print(f"  runs: {'' if exact else '~'}{runs}", file=out)
     if spec.drop_runs:
         print(f"  drop_runs: {', '.join(spec.drop_runs)}; dropped runs "
-              f"{'in dull/' if spec.keep_dull else 'counted, not stored'}", file=out)
+              f"{'in dull/' if spec.keep_dull else 'counted, not stored'}"
+              f"{'; judged first (lookahead)' if spec.lookahead else ''}", file=out)
 
 
 def estimate_time(spec: ScanSpec, store: RecipeStore, threads: int, out) -> None:
@@ -477,7 +501,9 @@ def estimate_time(spec: ScanSpec, store: RecipeStore, threads: int, out) -> None
         print("  no runs", file=out)
         return
     t0 = time.monotonic()
-    run_mod.run_all(runs, spec.protocol, store, threads)
+    for _ in run_mod.run_batches(runs, spec.protocol, store, threads,
+                                 drop_tests=spec.drop_runs, lookahead=spec.lookahead):
+        pass
     rate = len(runs) / (time.monotonic() - t0)
     total, exact = spec.expected_runs()
     seconds = round(total / rate)

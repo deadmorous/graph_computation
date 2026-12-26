@@ -74,3 +74,10 @@ drop_runs: [vanished, chaotic]
 # keep_dull: boolean, optional. Whether dropped runs are stored in dull/ (true, the default)
 # or only counted in the log. Needs drop_runs.
 keep_dull: true
+
+# lookahead: boolean, optional. Judge first (true, the default): each run is stepped with the
+# metrics the drop tests read, and only runs they keep are stepped again with the other
+# metrics. Faster when many runs are dull; false for scans with few dull runs or tests that
+# read expensive metrics. The files are the same either way: in dull/, the columns of metrics
+# no drop test reads are null. Needs drop_runs.
+lookahead: true

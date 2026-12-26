@@ -470,6 +470,24 @@ from the 5s costs, rough); with a chaotic stop at step 300 on top, 5s about 38 %
 - **Checks**: lookahead on and off give identical unit and dull files; golden records
   unchanged; time on the first slots of corpus1-5s and corpus1-2s against the estimate.
 
+### 3c-1 as implemented (2026-12-26)
+
+- `BatchSpec::lookahead` (C++ default false; `run_batch(lookahead=...)`): pass 1 with the
+  metrics the drop tests read, pass 2 with the rest for kept runs, finished in the order of
+  `metrics`; rows wait until a complete record gives the columns' shapes; if every run of a
+  batch is dull, run 0 is measured fully for them. Without effect when the tests read every
+  metric.
+- Description `lookahead` (default true, needs `drop_runs`; in `spec.json` only when false).
+  `scan.unit_table` nulls the unread metrics' columns of dull rows in either mode
+  (`scan.judged_metrics`), so the files don't depend on the tactic. `scan start --dry-run`'s
+  timing batch uses the drop tests and lookahead.
+- Checks: C++ test (kept rows equal, dull rows' judged columns equal, all-dull batch keeps
+  its shapes); Python test: lookahead on and off give identical unit and dull files; on the
+  first 16 384 slots of corpus1-5s and corpus1-2s, both tactics give identical files and the
+  kept rows equal the committed rescan (except `code_version`).
+- Time (those slots, 32 threads): **5s 37.8 s → 21.9 s (0.58**; estimate 0.61); **2s 13.4 s →
+  10.2 s (0.76**; estimate 0.82, but these slots are 63 % dull against 48 % for the scan).
+
 ### Two stops (after the lookahead)
 
 - **vanished: exact.** When `CycleReplay` finds the cycle, `cycle_start`, `cycle_period` and

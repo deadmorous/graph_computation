@@ -9,6 +9,7 @@ import pytest
 
 import _ca_gold_pan as core
 
+from ca_gold_pan import columns as columns_mod
 from ca_gold_pan import gc_export
 from ca_gold_pan import run as run_mod
 from ca_gold_pan import scan as scan_mod
@@ -120,6 +121,9 @@ def test_template_documents_every_key():
     (lambda t: t.replace("metrics: all", "metrics: [activity, global_cycle]")
      + "drop_runs: [vanished]\n", "test vanished needs metrics state_entropy"),
     (lambda t: t + "keep_dull: false\n", "keep_dull: needs drop_runs"),
+    (lambda t: t + "lookahead: false\n", "lookahead: needs drop_runs"),
+    (lambda t: t + "drop_runs: [vanished]\nlookahead: on\n",
+     "lookahead: expected true or false"),
     (lambda t: t + "drop_runs: [vanished]\nkeep_dull: 0\n", "keep_dull: expected true or false"),
 ])
 def test_description_errors(tmp_path, edit, message):
@@ -214,11 +218,23 @@ def test_scan_rows_are_run_records(data_dir, tmp_path):
     assert count == len(rows)
 
 
-def dropping_description(tmp_path: Path, keep_dull: bool = True) -> Path:
+def dropping_description(tmp_path: Path, keep_dull: bool = True,
+                         lookahead: bool = True) -> Path:
     path = small_description(tmp_path, name="dropping")
     path.write_text(path.read_text() + "drop_runs: [vanished, chaotic]\n"
-                    + ("" if keep_dull else "keep_dull: false\n"))
+                    + ("" if keep_dull else "keep_dull: false\n")
+                    + ("" if lookahead else "lookahead: false\n"))
     return path
+
+
+def nulled_unread(row: dict, drop_runs) -> dict:
+    """The row as in dull/: null in the columns of metrics no drop test reads."""
+    judged = scan_mod.judged_metrics(drop_runs)
+    registry = columns_mod.load()
+    def unread(name):
+        column = registry.by_name.get(name)
+        return column is not None and column.metric is not None and column.metric not in judged
+    return {k: None if unread(k) else v for k, v in row.items()}
 
 
 def dull_rows(scan: scan_mod.ScanDir) -> list[dict]:
@@ -236,8 +252,13 @@ def test_spec_without_drop_runs_keeps_its_hash(data_dir, tmp_path):
                                  store)
     data = dropping.to_json()
     assert data["drop_runs"] == ["vanished", "chaotic"] and data["keep_dull"] is True
+    assert "lookahead" not in data and dropping.lookahead
     again = scan_spec.ScanSpec.from_json(json.loads(json.dumps(data)))
     assert again.drop_runs == ("vanished", "chaotic") and again.hash() == dropping.hash()
+    eager = scan_spec.resolve(scan_spec.read_description(
+        dropping_description(tmp_path, lookahead=False)), store)
+    assert eager.to_json()["lookahead"] is False
+    assert not scan_spec.ScanSpec.from_json(eager.to_json()).lookahead
 
 
 def test_drop_runs_split_rows(data_dir, tmp_path, capsys):
@@ -258,8 +279,13 @@ def test_drop_runs_split_rows(data_dir, tmp_path, capsys):
     kept, dull = unit_rows(scan), dull_rows(scan)
     assert kept and dull
     assert {r["dull_reason"] for r in dull} <= {"vanished", "chaotic"}
+    # Dull rows lack the metrics no drop test reads.
+    dull_indices = {r["run_index"] for r in dull}
+    expected = [nulled_unread(r, scan.spec.drop_runs) if r["run_index"] in dull_indices else r
+                for r in rows]
+    assert any(e != r for e, r in zip(expected, rows))
     both = sorted(kept + without(dull, "dull_reason"), key=lambda r: r["run_index"])
-    assert without(both, "scan") == without(rows, "scan")
+    assert without(both, "scan") == without(expected, "scan")
 
     for r in dull:
         first = next(t for t in scan.spec.drop_runs if core_dull(t, r))
@@ -288,6 +314,19 @@ def test_drop_runs_split_rows(data_dir, tmp_path, capsys):
     (runs, runs_dull), = con.sql("SELECT runs, runs_dull FROM scans WHERE name = 'dropping'"
                                  ).fetchall()
     assert (runs, runs_dull) == (len(rows), len(dull))
+
+
+def test_lookahead_changes_no_file(data_dir, tmp_path):
+    store = RecipeStore()
+    judged = scan_mod.start(dropping_description(tmp_path), store, threads=2, unit_slots=40,
+                            show_progress=False, root=tmp_path / "a")
+    other = tmp_path / "b"
+    other.mkdir()
+    eager = scan_mod.start(dropping_description(other, lookahead=False), store, threads=2,
+                           unit_slots=40, show_progress=False, root=tmp_path / "c")
+    assert judged.spec.lookahead and not eager.spec.lookahead
+    assert unit_rows(judged) == unit_rows(eager)
+    assert dull_rows(judged) == dull_rows(eager)
 
 
 def test_drop_runs_without_keeping_them(data_dir, tmp_path):

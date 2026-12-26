@@ -16,6 +16,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -390,4 +391,73 @@ TEST(CaGoldPan_Batch, DropTests)
     s.drop_tests = {"chaotic"};
     s.metrics = {"activity", "state_entropy", "global_cycle"};
     EXPECT_THROW(run_batch(s, runs.batch_runs()), std::invalid_argument);
+}
+
+TEST(CaGoldPan_Batch, Lookahead)
+{
+    auto s = spec();
+    auto runs = make_runs();
+    s.drop_tests = {"vanished"};
+    auto once = run_batch(s, runs.batch_runs());
+    s.lookahead = true;
+    auto judged = run_batch(s, runs.batch_runs(), {.thread_count = 2});
+
+    // The columns the drop test reads, measured alone.
+    auto j = spec();
+    j.metrics.clear();
+    for (auto m : ca::dull::required_metrics("vanished"))
+        j.metrics.emplace_back(m);
+    auto alone = run_batch(j, runs.batch_runs());
+
+    ASSERT_EQ(judged.size(), once.size());
+    const auto& dull = std::get<std::vector<int64_t>>(column(judged, DullTestColumn).data);
+    EXPECT_EQ(dull, std::get<std::vector<int64_t>>(column(once, DullTestColumn).data));
+    auto kept = std::ranges::count(dull, -1);
+    EXPECT_GT(kept, 0);
+    EXPECT_LT(kept, static_cast<ptrdiff_t>(dull.size()));
+
+    auto same = [](double a, double b) { return a == b || (std::isnan(a) && std::isnan(b)); };
+    for (size_t c=0; c<once.size(); ++c)
+    {
+        const auto& a = once[c];
+        const auto& b = judged[c];
+        ASSERT_EQ(a.name, b.name);
+        ASSERT_EQ(a.length, b.length);
+        ASSERT_EQ(a.data.index(), b.data.index());
+        auto measured_alone = std::ranges::find(alone, a.name, &Column::name) != alone.end();
+        auto width = std::max<size_t>(a.length, 1);
+        for (size_t i=0; i<dull.size(); ++i)
+        {
+            // Rows of kept runs are complete; rows of dull runs have the columns
+            // of the drop test's metrics (and init_hash, dull_test).
+            if (dull[i] >= 0 && !measured_alone && a.name != DullTestColumn)
+                continue;
+            for (size_t k=i*width; k<(i+1)*width; ++k)
+                std::visit(
+                    [&]<typename T>(const std::vector<T>& va)
+                    {
+                        const auto& vb = std::get<std::vector<T>>(b.data);
+                        if constexpr (std::same_as<T, double>)
+                            EXPECT_TRUE(same(va[k], vb[k])) << a.name << " run " << i;
+                        else
+                            EXPECT_EQ(va[k], vb[k]) << a.name << " run " << i;
+                    },
+                    a.data);
+        }
+    }
+
+    // Every run dull: the columns keep their shapes.
+    s.drop_tests = {"vanished", "chaotic"};
+    auto all_dull = run_batch(s, runs.batch_runs());
+    s.lookahead = false;
+    auto all_once = run_batch(s, runs.batch_runs());
+    ASSERT_EQ(all_dull.size(), all_once.size());
+    for (size_t c=0; c<all_once.size(); ++c)
+    {
+        EXPECT_EQ(all_dull[c].name, all_once[c].name);
+        EXPECT_EQ(all_dull[c].length, all_once[c].length);
+        EXPECT_EQ(all_dull[c].data.index(), all_once[c].data.index());
+    }
+    EXPECT_EQ(std::get<std::vector<int64_t>>(all_dull.back().data),
+              std::get<std::vector<int64_t>>(all_once.back().data));
 }

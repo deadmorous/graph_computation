@@ -325,6 +325,13 @@ DESCRIPTION = (
     Field("keep_dull", "boolean",
           "Whether dropped runs are stored in dull/ (true, the default) or only counted in "
           "the log. Needs drop_runs.", True, _parse_bool, required=False),
+    Field("lookahead", "boolean",
+          "Judge first (true, the default): each run is stepped with the metrics the drop "
+          "tests read, and only runs they keep are stepped again with the other metrics. "
+          "Faster when many runs are dull; false for scans with few dull runs or tests that "
+          "read expensive metrics. The files are the same either way: in dull/, the columns "
+          "of metrics no drop test reads are null. Needs drop_runs.", True, _parse_bool,
+          required=False),
 )
 
 
@@ -369,6 +376,7 @@ class Description:
     source: str                   # the text it was parsed from
     drop_runs: tuple[str, ...] = ()
     keep_dull: bool = True
+    lookahead: bool = True
 
 
 def parse_description(text: str, base_dir: Path) -> Description:
@@ -379,15 +387,17 @@ def parse_description(text: str, base_dir: Path) -> Description:
     d = parse_mapping(data, DESCRIPTION, "", base_dir)
     p = d["protocol"]
     drop_runs = tuple(d.get("drop_runs", ()))
-    if "keep_dull" in d and not drop_runs:
-        raise DescriptionError("keep_dull: needs drop_runs")
+    for key in ("keep_dull", "lookahead"):
+        if key in d and not drop_runs:
+            raise DescriptionError(f"{key}: needs drop_runs")
     check_drop_runs(drop_runs, p["metrics"], "drop_runs")
     return Description(
         name=d["name"], description=d.get("description", ""), rules=d["rules"],
         flip_sym=d["flip_sym"], inits=d["inits"], sizes=d["sizes"], seeds=d["seeds"],
         protocol=Protocol(steps=p["steps"], time_bins=p["time_bins"],
                           metrics=tuple(p["metrics"])),
-        source=text, drop_runs=drop_runs, keep_dull=d.get("keep_dull", True))
+        source=text, drop_runs=drop_runs, keep_dull=d.get("keep_dull", True),
+        lookahead=d.get("lookahead", True))
 
 
 def check_drop_runs(tests, metrics, where: str) -> None:
@@ -536,6 +546,7 @@ class ScanSpec:
     source: str
     drop_runs: tuple[str, ...] = ()     # named tests (ca::dull); none: every run is kept
     keep_dull: bool = True              # dropped runs stored in dull/ (else only counted)
+    lookahead: bool = True              # judge first, measure the rest for kept runs only
     index_version: int = INDEX_VERSION
     _offsets: list[int] = field(default_factory=list, repr=False)
 
@@ -663,16 +674,18 @@ class ScanSpec:
             "protocol": self.protocol.to_json(),
             "unit_slots": self.unit_slots,
             "source": self.source,
-            # Only with drop tests, so that specs without them keep their hashes.
+            # Only with drop tests, so that specs without them keep their hashes; lookahead
+            # only if false, for the same reason.
             **({"drop_runs": list(self.drop_runs), "keep_dull": self.keep_dull}
                if self.drop_runs else {}),
+            **({"lookahead": False} if self.drop_runs and not self.lookahead else {}),
         }
 
     @staticmethod
     def from_json(data: dict) -> ScanSpec:
         keys = {"format", "index_version", "name", "description", "rule_blocks", "flip_sym",
                 "recipes", "sizes", "seeds", "protocol", "unit_slots", "source"}
-        optional = {"drop_runs", "keep_dull"}
+        optional = {"drop_runs", "keep_dull", "lookahead"}
         if not isinstance(data, dict) or not keys <= data.keys() <= keys | optional:
             raise ValueError(f"Not a scan spec: expected keys {', '.join(sorted(keys))} "
                              f"(and optionally {', '.join(sorted(optional))})")
@@ -688,7 +701,7 @@ class ScanSpec:
             sizes=[tuple(s) for s in data["sizes"]], seeds=list(data["seeds"]),
             protocol=Protocol.from_json(data["protocol"]), unit_slots=data["unit_slots"],
             source=data["source"], drop_runs=tuple(data.get("drop_runs", ())),
-            keep_dull=data.get("keep_dull", True))
+            keep_dull=data.get("keep_dull", True), lookahead=data.get("lookahead", True))
 
     def hash(self) -> str:
         text = json.dumps(self.to_json(), sort_keys=True, separators=(",", ":"))
@@ -731,4 +744,5 @@ def resolve(desc: Description, store: RecipeStore, unit_slots: int = DEFAULT_UNI
     return ScanSpec(name=desc.name, description=desc.description, blocks=blocks,
                     flip_sym=desc.flip_sym, recipes=recipes, sizes=list(desc.sizes),
                     seeds=list(desc.seeds), protocol=desc.protocol, unit_slots=unit_slots,
-                    source=desc.source, drop_runs=desc.drop_runs, keep_dull=desc.keep_dull)
+                    source=desc.source, drop_runs=desc.drop_runs, keep_dull=desc.keep_dull,
+                    lookahead=desc.lookahead)

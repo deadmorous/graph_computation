@@ -46,6 +46,14 @@ struct BatchSpec final
     /// on each finished record; the metrics they read must be measured. If
     /// any, the last column is `DullTestColumn`.
     std::vector<std::string> drop_tests;
+
+    /// Judge first: if there are drop tests and they read fewer metrics than
+    /// `metrics`, each run is first stepped with the metrics they read only;
+    /// a run they call dull ends there, and the others are stepped again from
+    /// the initial state with the remaining metrics. The records of runs that
+    /// aren't dull are the same either way; in the row of a dull run, the
+    /// columns of metrics no drop test reads are unspecified (NaN or 0).
+    bool lookahead{false};
 };
 
 /// The column, present if there are drop tests, with the index into

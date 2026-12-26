@@ -316,7 +316,8 @@ Defined in `catalog.sql`; usable in `sql`, in presets, and (the reductions) in U
 Named tests that call a finished run dull from its record (`ca::dull`, `ca/src/dull.cpp`). A
 scan with `drop_runs: [vanished, chaotic]` in its description applies them in order to each run
 and stores the runs they call dull apart, in `dull/` (the `runs_dull` view), with the first
-test that matched in `dull_reason`. Their thresholds don't depend on the state count N or the
+test that matched in `dull_reason`; there, the columns of metrics no drop test reads are
+null (with `lookahead`, the default, they aren't measured for dull runs). Their thresholds don't depend on the state count N or the
 field size; they were checked on corpus1 (N = 2..5), on example-rules (64² and 128²) and on
 tagged runs (data repo, `experiments/2026-12-26_normalized-dull-tests/`).
 

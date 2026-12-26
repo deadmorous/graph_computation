@@ -79,7 +79,8 @@ auto run_batch(
     InArray<uint64_t, 1> seeds,
     unsigned threads,
     nb::object progress,
-    std::vector<std::string> drop_tests) -> nb::dict
+    std::vector<std::string> drop_tests,
+    bool lookahead) -> nb::dict
 {
     auto spec = ca_gold_pan::BatchSpec{
         .state_count = state_count,
@@ -89,7 +90,8 @@ auto run_batch(
         .time_bins = time_bins,
         .metrics = std::move(metrics),
         .recipes = std::move(recipes),
-        .drop_tests = std::move(drop_tests)
+        .drop_tests = std::move(drop_tests),
+        .lookahead = lookahead
     };
     auto map_size = ca::required_map_size(state_count, count_self, 9);
     if (rules.shape(1) != map_size)
@@ -316,7 +318,7 @@ NB_MODULE(_ca_gold_pan, m)
           "steps"_a, "time_bins"_a, "metrics"_a, "recipes"_a,
           "rules"_a, "recipe_index"_a, "seeds"_a,
           "threads"_a = 0, "progress"_a = nb::none(),
-          "drop_tests"_a = std::vector<std::string>{},
+          "drop_tests"_a = std::vector<std::string>{}, "lookahead"_a = false,
 R"(Runs a batch of B runs sharing state count, count_self, size and protocol.
 
 rules: uint8 array (B, M), M = required_map_size(state_count, count_self);
@@ -326,6 +328,9 @@ seeds: uint64 array (B,).
 progress: called as progress(done, total) between chunks of runs.
 drop_tests: names of dull tests (dull_test_names()), evaluated in order on each
     finished run.
+lookahead: judge first: step each run with the metrics the drop tests read; step
+    the runs that aren't dull again with the other metrics. In a dull run's row,
+    the columns of metrics no drop test reads are then unspecified (NaN or 0).
 
 Returns a dict of numpy arrays, column name -> (B,) or (B, length): first
 init_hash (uint64), then the metric columns, then, if there are drop tests,
