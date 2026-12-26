@@ -12,3 +12,5 @@ protocol:
   steps: 1000
   time_bins: 16
   metrics: all
+# Dull runs go to dull/ (vibe 000011, milestone 3b; rescanned 2026-12-26).
+drop_runs: [vanished, chaotic]
