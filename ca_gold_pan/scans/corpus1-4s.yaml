@@ -13,4 +13,7 @@ protocol:
   time_bins: 16
   metrics: all
 # Dull runs go to dull/ (vibe 000011, milestone 3b; rescanned 2026-12-26).
-drop_runs: [vanished, chaotic]
+# Looser tests after the threshold review (data repo,
+# experiments/2026-12-26_threshold-review), and dull stops (vibe 000011, 3c-3).
+drop_runs: [{vanished: {period: 64, cells: 64}}, {chaotic: {memory: 0.3}}]
+dull_stops: [vanished, {chaotic: {memory: 0.1}}]

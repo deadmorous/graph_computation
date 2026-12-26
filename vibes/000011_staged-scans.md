@@ -633,3 +633,33 @@ Vanished runs still cost 43 ms against 1 ms of stepping because every metric see
 replayed frame. Metrics that know the cycle could add one period's counters × repetitions
 (exact, for every cycling run, kept ones too). Ten metrics to change, `damage` with its twin:
 a backlog item rather than part of 3c.
+
+### Threshold review (2026-12-26)
+
+Data repo, `experiments/2026-12-26_threshold-review` (the tests as SQL over features of all
+2.85 M corpus1 runs; equal to the rescan's verdicts at the defaults). Kept runs looking dull:
+34 000 nearly blank in a cycle (remnants of 9–64 cells, periods up to 64), and 294 000
+noise-like with memory 0.1–0.2. The most aggressive candidates:
+
+| test | parameters | kept runs dropped | tagged |
+|---|---|---|---|
+| vanished | period 64, cells 64 | 56 727 (5.2 %) | 34 |
+| chaotic | memory 0.3 | 286 972 (26.4 %) | 3 (8230, 38687, 136886: noise) |
+
+The user looked at the tagged ones and accepted them (they stay viewable and taggable: a
+dropped tagged run appears in `runs_marked` as an unscanned trajectory, checked on the 42
+tagged dull runs of today's rescan). Presets `review-vanished-loose`, `review-chaotic-loose`
+(`queries/`) list the runs each drops.
+
+Chaotic stop against the new verdicts (`recalibrate.py`): at its defaults 842 kept runs
+stopped (0.11 %), 46 % of chaotic runs missed, time over lookahead alone 0.93 (2n) … 0.67
+(5s); with memory 0.1, 2040 stopped (0.27 %; tagged 9092, 24165, 153059, accepted), 21 %
+missed, 0.90 … 0.49. Corpus1 descriptions now:
+
+```yaml
+drop_runs: [{vanished: {period: 64, cells: 64}}, {chaotic: {memory: 0.3}}]
+dull_stops: [vanished, {chaotic: {memory: 0.1}}]
+```
+
+Expected kept shares: 2n/2s 48/44 %, 3n/3s 29/27 %, 4n/4s 11/10 %, 5n/5s 3.5/3.3 %. The code
+defaults stay as they were; the parameters live in the descriptions. Next: the rescan.
