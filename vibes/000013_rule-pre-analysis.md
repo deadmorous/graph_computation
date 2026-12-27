@@ -180,3 +180,75 @@ recipe's second.
 - Whether `memory` (and the `chaotic` test) should be made relative to a cycling background,
   or the test skipped when k ≥ 2.
 - Where pair approximation (local structure theory) starts paying off.
+
+## Milestone 1 in detail: the analysis (2026-12-27)
+
+Vibe 000013 is the first part of milestone 4 of vibe 000011 (stage 0), so it starts here.
+
+**Where.** `ca/include/ca/rule_analysis.hpp`, `ca/src/rule_analysis.cpp`, namespace
+`ca::analysis`; torus only (`map9`), like rule codes. No dependency beyond `ca`.
+
+**Output.** A `ca::Record` per rule (named scalars and lists), so the features later flow into
+the per-rule table through the same column code as run records. Lists per state have N
+entries; lists per mean-field start have one entry per start (below).
+
+**Features** (names not final):
+
+- Table: `rule_nochange` (share of NoChange entries); `rule_monotone` in [−1, 1] (pairs of
+  entries other than NoChange ordered like their sums, minus pairs ordered against them, over
+  all such pairs).
+- Uniform fields: `uniform_next` (g), `uniform_transient`, `uniform_period` per state;
+  `uniform_fixed` (count of fixed states); `uniform_period_lcm`.
+- Spatial gates per fixed background state v (NaN for v not fixed), from one step of the table
+  for seeds of any size, without enumerating seeds (user, 2026-12-27: a single pixel may stay
+  still while two pixels make chaos). A background cell next to j defect cells sees the sum
+  8v + Σ (wᵢ − v), so the sums reachable with j defects (j = 1..8, any defect states) form a
+  small set computed by a short recursion:
+  - `seed_birth_min`: the smallest j at which some reachable sum gives birth (the cell leaves
+    v); 0 if none: no seed of any size grows on v in its first step.
+  - `seed_birth_share`: the share of reachable (j, sum) pairs that give birth.
+  - `defect_stays`: whether an isolated defect keeps its state (for `n` rules only through
+    NoChange at sum 8v, since f(8v) = v on a fixed background).
+  Whether a seed really grows, and into what, needs runs: sampled small seeds are vibe 000011,
+  milestone 5 (symmetric islands, rule-informed choice); `seed_birth_min` tells it the
+  smallest seed worth trying and on which backgrounds.
+- `still_share` per state (the share of sums at which a cell in state v stays) and
+  `still_share_mf` (weighted by the mean-field distribution of the sum at the end of the
+  series from the centre).
+- Mean field, from 2N + 5 starts: the N vertices, N near-vertex points (1 % spread evenly over
+  the other states), the centre, 4 seeded random points (uniform on the simplex, counter-based
+  RNG). Per start: `mf_kind` (fixed point, cycle, irregular), `mf_period`, and at the end
+  (mean over the last period for a cycle) `mf_entropy`, `mf_activity`, `mf_memory`. Per state:
+  `mf_growth`, the defect share after one step over the share before, from the near-vertex
+  start (the linearization: > 1 means a sparse defect density grows).
+- Series: 100 steps by default; a fixed point when the last step moves p by less than 1e-9
+  (max norm); a cycle when p returns within 1e-9 after q ≤ 16 steps; otherwise irregular.
+  P₈ by repeated squaring (p∗p, then ∗ itself twice): three convolutions per step.
+
+Also `mean_field_series(rule, p₀, steps)`: the whole series (p, activity, memory per step), for
+exploration.
+
+**Tests** (`ca/test/test_rule_analysis.cpp`):
+
+- Life (`2n:00-100000`): g(0) = 0, g(1) = 0 (transient 1); the mean-field step at p = 0.5
+  equals the polynomial written out by hand.
+- The parity rule (`2n:010101010`): from any p other than 0 and 1 the series tends to 1/2;
+  memory 0 (an `n` rule without NoChange forgets the own state).
+- One step against `ca::step`: for random `n` and `s` rules of 2–5 states, a 512² field of
+  independent cells with shares p: measured shares, activity and mutual information match the
+  mean-field prediction within statistical tolerance (checks both formulas).
+- Flip: the features of the flipped twin are those of the rule with states reversed.
+
+**Python.** A binding `rule_features(codes)` returning columns like `run_batch` (threads over
+rules), and `mean_field_series`. A command `ca_gold_pan rule CODE...` printing the features
+readably (a table per state, a line per mean-field start), to look at rules by hand.
+
+**Docs.** `ca_gold_pan/doc/rule-features.md`: the definitions with formulas (the LaTeX notes
+of backlog 000013 may absorb it later).
+
+**Check.** Time for all 237 528 corpus1 rules (target: under a minute with threads); the
+features of the tagged rules of experiment `2026-12-27_rule-table-spatial` reproduce its
+`still`, and `seed_birth_min` = 1 exactly where it found `grow1`.
+
+**Not in milestone 1.** Registering the columns (`columns.yaml`) waits for the per-rule table
+(vibe 000011, milestone 4); calibration is milestone 2.
