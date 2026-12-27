@@ -164,7 +164,8 @@ recipe's second.
 2. **Calibration on corpus1**: features of every corpus1 rule against its runs' outcomes:
    predicted against measured activity and memory (fill-uniform runs); candidate skips
    scored by rules skipped against tagged runs and recipe-dependent rules lost; blinking
-   backgrounds counted, the memory distortion checked.
+   backgrounds counted, the memory distortion checked. First, the feature additions listed in
+   "Milestone 2: additions to the analysis" below.
 3. **Stage 0 of the protocol** (vibe 000011, milestone 4): features in the per-rule table,
    named skip tests with parameters, adaptations as parameters of later stages.
 4. **Background-relative view** in the web UI viewer for rules whose background cycles (each
@@ -278,3 +279,45 @@ Findings for milestone 2:
   goes to noise (memory 0.012) from every start but the vertices, while its background 0 is
   fixed and grows from a single pixel. A skip on the mean field alone would lose it: skips
   must also look at stable backgrounds and seed gates (or apply per recipe).
+
+## Milestone 2: additions to the analysis (2026-12-27)
+
+The user probed `ca_gold_pan rule` with six rules of known behaviour:
+
+| rule | observed (user) | what the milestone 1 features say |
+|---|---|---|
+| `5s:01---00404123430014-2242344011032-213` | grows from a pixel into a fractal fill | 0 is the only stable uniform field; births from one pixel (`mf_growth` 3); mean field is noise |
+| `2n:00-100000` (Life) | – | birth needs 3 defects, one dies; mean field either dies out or settles at about 37 % alive (the classic overestimate) |
+| `2n:111110000`, `2n:1111-0000` | converge to a still partition of solid phases | the uniform fields blink with period 2; monotone −1; every mean-field start collapses onto that cycle (the centre of `1111-0000` sticks at the unstable symmetric 50/50 point) |
+| `2n:110110000` | population dance, 0 eventually wins, rare worms or gliders | blinking background; mean field bistable: starts near a uniform field collapse, the centre goes irregular (memory 0) |
+| `2n:1111-0001` | still zebra areas with oscillating boundaries | 1 is stable and a single hole flips all 8 neighbours; every mixed start is irregular (memory about 0.02) |
+
+The features catch the stability of uniform fields, blinking, birth thresholds and growth;
+they say nothing about spatial order. Additions, before the calibration:
+
+1. **Seed gates on cycling backgrounds.** Today the gates exist only for fixed states
+   (three of the four 2n probes show none). On a background v → g(v), a defect is a cell
+   that differs from the background's state at that step; a neighbour of j defects gives birth
+   if next(v, 8v + offset) ≠ g(v). The reachable offset sets are the same as for a fixed
+   background.
+2. **Monotonicity in the background's frame.** Measure monotonicity of the rule seen in the
+   frame that follows the background's cycle (states relabelled by g at every step). For two
+   states and a swapping background, `111110000` (monotone −1) becomes a majority vote in that
+   frame, alternating between the thresholds ≥ 5 and ≥ 4: domains that coarsen and freeze,
+   which is the observed partition. The mean field cannot see this (it collapses to a vertex
+   for any majority rule).
+3. **Still and periodic tilings.** Check a dictionary of small periodic patterns (stripes,
+   checkerboards, 2×2 and 3×3 tiles, ...) for being still or k-periodic: a few table lookups
+   per tiling. Under `1111-0001` horizontal stripes are still (a 1 sees two 1s, sum 2 → 1; a 0
+   sees six 1s, sum 6 → 0), and so is the checkerboard (every cell sees sum 4, NoChange). This
+   is a tiny torus, but for another question than the one tori were rejected for (vibe text
+   above, `balloon`): it proves that an ordered pattern is a state of the rule, not that
+   anything reaches it from a seed or a fill. It does not catch fractals.
+4. **More mean-field starts.**
+   - N **far-from-vertex** starts (user): 90 % of v, 10 % spread evenly over the other states.
+     With the 1 % starts they tell local stability of a uniform field from the size of its
+     basin: a field that survives 1 % but not 10 % of sprinkle is fragile.
+   - Edge midpoints (two-state mixtures, N(N−1)/2 starts), if the calibration shows attractors
+     on mixtures of a few states.
+   - Stability of interior fixed points reported instead of trusting the exact centre (the
+     stuck 50/50 of `1111-0000`).
