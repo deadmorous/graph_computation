@@ -127,7 +127,7 @@ Assume the cells are independent with state shares p = (p₀ … p_{N−1}).
   - the next shares, p′_w = Σ_v J(v, w);
   - the **activity**, Σ_{v ≠ w} J(v, w);
   - the **memory**: the mutual information of J over log₂ N, divided by the entropy of p over
-    log₂ N (1 if that entropy is 0). These are the quantities the `chaotic` test reads.
+    log₂ N, at most 1 (1 if that entropy is below 10⁻¹², where both are roundoff). These are the quantities the `chaotic` test reads.
 
 On uniform fields (the vertices of the simplex) the mean field is exact and reproduces g.
 

@@ -110,7 +110,9 @@ auto step(const Table& table, std::span<const double> p) -> MeanFieldStep
                 mi += j * std::log2(j / (own[v] * result.shares[w]));
     auto h = entropy(p);
     mi = n < 2 ? 0. : std::max(0., mi / std::log2(static_cast<double>(n)));
-    result.memory = h > 0 ? mi / h : 1.;
+    // MI <= H; near a vertex both are roundoff-sized, so the ratio is clamped and taken as
+    // 1 below a tiny entropy.
+    result.memory = h > 1e-12 ? std::min(1., mi / h) : 1.;
     return result;
 }
 

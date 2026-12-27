@@ -424,3 +424,64 @@ Output: `results.txt`, README, presets; findings and proposed skip tests appende
 - The probe rules: `1111-0001` keeps stripes `01` and the checkerboard still (14 of 36
   classes); `111110000` gets `frame_monotone` 1 and gates 5 and 4 on its swapping
   background; the jittered centre of `1111-0000` falls into the blinking cycle.
+
+## Milestone 2 as done (2026-12-27)
+
+2a as above. 2b: experiment `2026-12-27_rule-calibration` in the data repository (README and
+`results.txt` there). The rescan keeps no metrics for runs ended by a dull stop, so a sample
+(2000 rules per scan, all recipes, seed 1, and all tagged runs: 144 239 runs) was rerun with
+full metrics.
+
+Findings:
+
+- **The mean field is the noise baseline.** Chaotic fill runs sit at the prediction (median
+  departure about 0; 90 % within 0.03–0.11 in normalized activity, 0.02–0.04 in memory), kept
+  runs depart. But from the rule alone it is weak: half the tagged kept fill runs freeze where
+  the mean field stays noise. A run-level test "measured against the mean field at the run's
+  own shares" would need no guessed threshold and work for any recipe (the one-step
+  prediction from the shares measured in each bin); a candidate for the dull tests (vibe
+  000011), not for stage 0.
+- **Only one rule-level skip is near-safe**: every non-vertex start ends with memory < 0.1
+  and raw activity > 0.7. At five states it skips 15–16 % of rules and 11–12 % of the work
+  for 0.5–0.6 % of kept runs and no tagged run; at four states 3–4 % of rules; at two and
+  three almost none. Looser thresholds trade quickly (activity > 0.6: 40 % of the work at five
+  states, 2 % of kept runs, 7 tagged runs). Skips for `vanished` do not work.
+- **Blinking backgrounds**: common (11–38 % of rules with a cycling uniform field), no memory
+  distortion, and kept runs rarely still blink at the end (about 6 %): milestone 4 (the
+  background-relative viewer) is low priority. Preset `blinking-background-kept` to look.
+- **Tilings, frame monotonicity, seed gates** add little for skipping: still tilings exist for
+  almost every rule and their share tracks NoChange; frame monotonicity matters only at two
+  and three states; seed gates do not separate (some seed always gives birth). They remain
+  descriptive columns (and inputs for milestone 5 of vibe 000011, seeds). Edge midpoints: not
+  needed (under 1 % of skipped rules change).
+
+Review of the losses (user, 2026-12-27). Of the 49 tagged 5s runs lost by "memory < 0.1"
+(preset `calibration-tagged-lost` in the data repository), only one is not dull:
+corpus1-5s:57003, glider diversity (nontrivial dynamics after proliferation). Fine to
+sacrifice but worth naming: 55343 (slow crystallization into coarse islands), 242499
+(balloon), and the trajectory `5s:1100----003-21-143120-144-33441042012` fill-uniform seed 1
+(slow crystallization and drain from chaos; its mean field is noise from every non-vertex
+start, memory 0.045–0.084). The aim of a scan is to find something interesting, not to miss
+nothing, so scans may filter aggressively; but a skip is a choice per experiment.
+
+Real time saved (corpus1 protocol with lookahead, stops and all metrics, 1500 rules × 9
+recipes × 3 seeds): 5s 8.4 % at activity > 0.7 (12 % of the steps), 32.8 % at > 0.6; 4n
+1.2 % and 9.6 %. Steps overstate it because kept runs cost more than stopped ones. The full
+analysis of those 1500 rules took 0.8 s against 6.0 s of runs (13 %), mostly tiles and
+stability perturbations; the mean field alone takes about 0.14 ms per rule. The analysis
+cost is fixed per rule, the runs grow with the field.
+
+Proposed for milestone 3 (stage 0), after the review:
+
+- The features as columns of the per-rule table, for queries, tag reports and a later search:
+  that is the main use. Rule analysis predicts possibilities (backgrounds, blinking, still
+  and periodic tilings, seed gates) and the noise baseline, not outcomes, which depend on
+  spatial correlations the table cannot see.
+- **Ranking rather than skipping**: the features order rules (AUC 0.74–0.82 within the rules
+  whose mean field is noise), useful when a scan's budget is limited.
+- **Skips optional**, per experiment: a named skip test `chaotic` over the features with
+  parameters `memory` (0.1) and `activity` (0.7 near-safe, 0.6 aggressive). Worth trying
+  normalized activity (activity / (1 − Σp²) at the end), since raw activity is capped by
+  1 − Σp², which depends on N.
+- Cost: the expensive parts (tiles, stability) only when wanted; a skip needs only the mean
+  field.

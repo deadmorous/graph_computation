@@ -345,3 +345,12 @@ TEST(RuleAnalysis, StillTilings)
     EXPECT_EQ(scalar(still, "tiles_still"), scalar(still, "tiles"));
     EXPECT_EQ(text(still, "tile_still_example"), "01");
 }
+
+TEST(RuleAnalysis, MemoryStaysFiniteNearVertices)
+{
+    // Series that collapse onto a vertex pass through entropies of roundoff size.
+    for (uint8_t n=2; n<=5; ++n)
+        for (uint64_t seed=0; seed<50; ++seed)
+            for (auto m : list(rule_features(random_rule(n, seed % 2 == 1, 5000 + seed)), "mf_memory"))
+                EXPECT_TRUE(m >= 0 && m <= 1) << m;
+}

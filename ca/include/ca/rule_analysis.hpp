@@ -38,7 +38,8 @@ struct MeanFieldStep final
     double activity{};
 
     /// The mutual information between a cell's state and its next state over
-    /// log2 N, divided by the entropy of p over log2 N; 1 if that entropy is 0.
+    /// log2 N, divided by the entropy of p over log2 N, at most 1; 1 if that
+    /// entropy is below 1e-12 (near a vertex both are roundoff).
     double memory{};
 };
 
