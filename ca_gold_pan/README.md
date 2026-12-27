@@ -116,6 +116,7 @@ ca_gold_pan recipe add my_pattern.gc              # freeze a recipe; or pass it 
 ca_gold_pan recipe list
 ca_gold_pan recipe prune [--apply] [--named] [--scratch]   # recipes nothing refers to
 ca_gold_pan columns --doc                         # the column registry
+ca_gold_pan rule 2n:00-100000 [--json]           # what a rule table tells before any run
 ca_gold_pan metrics
 ca_gold_pan version
 ```
@@ -136,6 +137,13 @@ nothing refers to as well (not the presets and their `~flip` twins) and removes 
 with them; `--scratch` empties the scratch store. Runs are grouped into batches by state count and size; results don't
 depend on the number of threads. `show` uses `$CA_GOLD_PAN_GC_VISUAL`, set by the launcher to
 the build's `gc_visual` when it is built.
+
+`rule` shows features of rules from their tables alone (vibe 000013, rule pre-analysis): table
+statistics, the map of uniform fields with its cycles (blinking backgrounds), one-step gates
+for seeds of any size on fixed backgrounds, and mean-field series from several starts, with
+activity and memory at their ends. Definitions: [doc/rule-features.md](doc/rule-features.md).
+`ca_gold_pan.rule_features.features(codes)` gives them for many rules (all 237 528 corpus1
+rules in about 7 s); they are planned as stage 0 of a scan's protocol.
 
 ### Scans
 

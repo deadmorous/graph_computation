@@ -252,3 +252,29 @@ features of the tagged rules of experiment `2026-12-27_rule-table-spatial` repro
 
 **Not in milestone 1.** Registering the columns (`columns.yaml`) waits for the per-rule table
 (vibe 000011, milestone 4); calibration is milestone 2.
+
+### Milestone 1 as implemented (2026-12-27)
+
+- `ca::analysis` (`rule_analysis.hpp`): `uniform_map`, `mean_field_step`, `mean_field_series`,
+  `neighbor_sum_distribution`, `rule_features` (a `ca::Record`); RNG stream `RuleAnalysis`.
+  Tests: Life, parity, majority, a blinking background, the linearization against a finite
+  step, one step against `ca::step` on 512² fields (random `n` and `s` rules, 2–5 states),
+  flip symmetry.
+- Python: `_ca_gold_pan.rule_features(codes, steps, threads)` (columns of lists),
+  `mean_field_series`; `ca_gold_pan.rule_features` and the command `ca_gold_pan rule CODE...
+  [--json]`. Definitions: `ca_gold_pan/doc/rule-features.md`.
+- The mean-field step is normalized: P₈ sums to (Σp)⁸, so a rounding error in the sum of the
+  shares grew about eightfold per step and series diverged within 20 steps.
+- Check: all 237 528 corpus1 rules in 6.8 s (all threads; 137 µs per rule on one thread);
+  `still_share` equals the experiment's `still` for every rule, and `seed_birth_min` = 1
+  exactly where it found `grow1` (366 182 fixed backgrounds).
+
+Findings for milestone 2:
+
+- `still_share_mf` does not fix the blind spot of monotone tables: the mean field of the
+  majority rule `3n:00000001112222222` collapses from the centre to one vertex, so the weights
+  sit on one uniform sum. `seed_birth_min` = (4, 2, 4) shows its robustness instead.
+- The tagged 5s fractal fill `5s:01---00404123430014-2242344011032-213` has a mean field that
+  goes to noise (memory 0.012) from every start but the vertices, while its background 0 is
+  fixed and grows from a single pixel. A skip on the mean field alone would lose it: skips
+  must also look at stable backgrounds and seed gates (or apply per recipe).

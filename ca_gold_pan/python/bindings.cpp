@@ -7,6 +7,7 @@
  */
 
 #include "ca_gold_pan/batch.hpp"
+#include "ca_gold_pan/parallel.hpp"
 #include "ca_gold_pan/recipe.hpp"
 #include "ca_gold_pan/rule_family.hpp"
 #include "ca_gold_pan/version.hpp"
@@ -17,6 +18,7 @@
 #include "ca/dull.hpp"
 #include "ca/metrics/basic.hpp"
 #include "ca/metrics/metric.hpp"
+#include "ca/rule_analysis.hpp"
 #include "ca/rule_code.hpp"
 #include "ca/step.hpp"
 #include "ca/sum_rule.hpp"
@@ -36,6 +38,7 @@
 #include <limits>
 #include <string>
 #include <tuple>
+#include <variant>
 #include <vector>
 
 
@@ -257,6 +260,53 @@ auto parse_rule_code(std::string_view code)
     return {rule.state_count, rule.count_self, to_numpy(std::move(rule.map9), {size})};
 }
 
+// Rule features (ca::analysis::rule_features) of many rules, on threads: a dict of
+// columns, each a list with one value per rule (float, int, or a list of floats).
+auto rule_features(const std::vector<std::string>& codes, uint32_t steps, unsigned threads)
+    -> nb::dict
+{
+    auto rules = std::vector<ca::SumRule>{};
+    rules.reserve(codes.size());
+    for (const auto& code : codes)
+        rules.push_back(ca::parse_rule_code(code));
+    auto options = ca::analysis::FeatureOptions{.steps = steps};
+    auto records = std::vector<ca::Record>(rules.size());
+    {
+        auto no_gil = nb::gil_scoped_release{};
+        ca_gold_pan::process_in_chunks(
+            rules.size(), threads,
+            [&](size_t i, unsigned) { records[i] = ca::analysis::rule_features(rules[i], options); },
+            [](size_t, size_t) {});
+    }
+    auto result = nb::dict{};
+    if (records.empty())
+        return result;
+    for (size_t c=0; c<records[0].columns().size(); ++c)
+    {
+        auto column = nb::list{};
+        for (const auto& record : records)
+            std::visit([&](const auto& value) { column.append(nb::cast(value)); },
+                       record.columns()[c].second);
+        result[records[0].columns()[c].first.c_str()] = column;
+    }
+    return result;
+}
+
+auto mean_field_series(std::string_view code, const std::vector<double>& p0, uint32_t steps)
+    -> nb::dict
+{
+    auto s = ca::analysis::mean_field_series(ca::parse_rule_code(code), p0, steps);
+    auto n = p0.size();
+    auto shares = std::vector<double>{};
+    for (const auto& p : s.shares)
+        shares.insert(shares.end(), p.begin(), p.end());
+    auto result = nb::dict{};
+    result["shares"] = to_numpy(std::move(shares), {s.shares.size(), n});
+    result["activity"] = to_numpy(std::move(s.activity), {steps});
+    result["memory"] = to_numpy(std::move(s.memory), {steps});
+    return result;
+}
+
 auto rule_code(uint8_t state_count, bool count_self, InArray<uint8_t, 1> table)
     -> std::string
 {
@@ -442,6 +492,15 @@ released while running; Ctrl+C stops the batch.)");
 
     m.def("parse_rule_code", &parse_rule_code, "code"_a,
           "(state_count, count_self, table) of a rule code such as '2n:00-100000'.");
+
+    m.def("rule_features", &rule_features, "codes"_a, "steps"_a = 100, "threads"_a = 0,
+          "Features of rules from their tables alone (vibe 000013; "
+          "ca_gold_pan/doc/rule-features.md): a dict of columns, each a list with one value "
+          "per rule (a number, or a list per state or per mean-field start). The GIL is "
+          "released while computing.");
+    m.def("mean_field_series", &mean_field_series, "code"_a, "p0"_a, "steps"_a,
+          "The mean-field series of a rule from state shares p0: a dict with 'shares' "
+          "(steps + 1, N), 'activity' and 'memory' (steps; of the step from each shares row).");
 
     m.def("rule_code", &rule_code, "state_count"_a, "count_self"_a, "table"_a,
           "The rule code of a rule table.");

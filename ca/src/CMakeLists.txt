@@ -16,6 +16,7 @@ add_library(ca-lib STATIC
     metrics/temporal.cpp
     record.cpp
     rule_code.cpp
+    rule_analysis.cpp
     run.cpp
     step.cpp
     sum_rule.cpp)

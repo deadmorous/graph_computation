@@ -21,7 +21,8 @@ enum class RngStream : uint64_t
 {
     InitialState = 1,
     Damage = 2,
-    RuleSample = 3
+    RuleSample = 3,
+    RuleAnalysis = 4
 };
 
 /// The SplitMix64 finalizer: a bijective mix of 64 bits.

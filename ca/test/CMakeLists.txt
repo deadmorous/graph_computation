@@ -14,6 +14,7 @@ add_executable(
     test_periods.cpp
     test_record.cpp
     test_rng.cpp
+    test_rule_analysis.cpp
     test_rule_code.cpp
     test_run.cpp
     test_spatial.cpp

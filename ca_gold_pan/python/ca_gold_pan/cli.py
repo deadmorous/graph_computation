@@ -143,6 +143,19 @@ def cmd_columns(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_rule(args: argparse.Namespace) -> int:
+    from ca_gold_pan import rule_features
+    rows = rule_features.features(args.codes, steps=args.steps)
+    if args.json:
+        for code, row in zip(args.codes, rows):
+            safe = {k: rule_features.json_safe(v) for k, v in row.items()}
+            print(json.dumps({"rule": code, **safe}, allow_nan=False))
+    else:
+        print("\n\n".join(rule_features.format_features(code, row)
+                           for code, row in zip(args.codes, rows)))
+    return 0
+
+
 def cmd_scan_start(args: argparse.Namespace) -> int:
     scan_mod.start(Path(args.description), RecipeStore(), args.threads, dry_run=args.dry_run,
                    unit_slots=args.unit_slots, max_units=args.max_units, warn=warn,
@@ -813,6 +826,17 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--all", action="store_true", help="include retired columns")
     p.add_argument("--doc", action="store_true", help="also print each column's description")
     p.set_defaults(func=cmd_columns)
+
+    p = sub.add_parser(
+        "rule", help="show what a rule table tells before any run",
+        description="Features of rules from their tables alone (vibe 000013): table "
+                    "statistics, the map of uniform fields, one-step gates for seeds on fixed "
+                    "backgrounds, the mean-field series from several starts. Definitions: "
+                    "ca_gold_pan/doc/rule-features.md.")
+    p.add_argument("codes", nargs="+", metavar="CODE", help="rule codes, e.g. 2n:00-100000")
+    p.add_argument("--steps", type=int, default=100, help="length of each mean-field series")
+    p.add_argument("--json", action="store_true", help="one JSON object per rule")
+    p.set_defaults(func=cmd_rule)
 
     p = sub.add_parser(
         "gc", help="write a gc_visual file replaying a run",
