@@ -321,3 +321,83 @@ they say nothing about spatial order. Additions, before the calibration:
      on mixtures of a few states.
    - Stability of interior fixed points reported instead of trusting the exact centre (the
      stuck 50/50 of `1111-0000`).
+
+## Milestone 2 in detail: additions, then calibration (2026-12-27)
+
+Two parts: the additions above go into `ca::analysis` first (2a), so that the calibration
+(2b) scores the features we would actually use. No skip is decided here: 2b proposes skip
+tests with numbers, and milestone 3 makes the chosen ones named tests of stage 0.
+
+### 2a. Additions to `ca::analysis`
+
+- **Seed gates on cycling backgrounds.** `seed_birth_min`, `seed_birth_share`,
+  `defect_stays` and `mf_growth` are computed for every state on a cycle of g (period k ≥ 1),
+  comparing with g(v) instead of v: a neighbour of j defects gives birth if
+  next(v, 8v + offset) ≠ g(v); a defect w stays a defect if next(w, ·) ≠ g(v). One step only:
+  the gates of the next step are those of g(v). Transient states stay NaN. For fixed states
+  nothing changes.
+- **`frame_monotone`.** Monotonicity of the rule seen in the background's frame. A frame rule
+  is again sum-based only if the relabelling is affine in the state: the identity or the
+  reversal v → N − 1 − v. So: −`rule_monotone` when g is the reversal (for two states: 0 and 1
+  swap), `rule_monotone` otherwise. In the reversed frame NoChange entries become flips
+  (`1111-0000` is a majority vote that flips on a tie), and the flip share is reported with
+  it (`frame_flip`: the NoChange share when g is the reversal, else 0).
+- **Tilings.** Patterns periodic with an a × b tile, a, b ≤ 3, minus uniform tiles, a class per
+  pattern up to translation, rotation and reflection. One step of a periodic pattern is one
+  step on the tile's torus (offsets mod a, mod b), so a tile stays a tile; iterate up to 4
+  steps and compare up to translation. Which tiles, by a **budget** (option, default 20 000
+  tiles per rule) rather than by shape, so that it scales to many states (up to 255 later):
+  the shapes in order of size (1 × 2, 2 × 2, 1 × 3, …, 3 × 3), each enumerated completely
+  while it fits the budget left; a shape that does not fit gets its share of the budget as
+  seeded random tiles, drawn over at most two or three distinct states (ordered patterns
+  mostly use few states; a uniformly random 3 × 3 tile over many states is almost never
+  still). Features: `tiles` (classes tested), `tiles_exhaustive` (every shape complete),
+  `tiles_still`, `tiles_periodic` (period 2–4, moving ones included), their shares of
+  `tiles`, and `tile_still_example` (the smallest still tile, as text such as `01/10`, for
+  `rule`). Cost: at most the budget × 4 steps × 9 cells per rule, a few ms; minutes over
+  corpus1 with threads.
+- **Starts.** 3N + 5: the N vertices, N near-vertex (1 %), N far-from-vertex (10 %, user), the
+  centre, 4 random. The centre is jittered by 1e-6 (seeded), so an exact symmetric unstable
+  fixed point (the stuck 50/50 of `1111-0000`) is not reported as an attractor.
+- **Stability of fixed ends.** `mf_stable` per start: a fixed end perturbed by 1e-4 in N
+  seeded tangent directions returns within 100 steps (1 stable, 0 unstable, NaN for cycles
+  and irregular ends).
+- Edge midpoints are not added now: 2b looks at them through `mean_field_series` from Python
+  and adds them only if they find attractors the other starts miss.
+- `rule` prints the new columns; `rule-features.md`, tests (the six probe rules: zebra and
+  checkerboard still under `1111-0001`, `frame_monotone` = 1 for `111110000`, gates on the
+  blinking background of the 2n probes, the jittered centre of `1111-0000` leaves 50/50).
+
+### 2b. Calibration on corpus1
+
+An experiment in the data repository (`experiments/<date>_rule-calibration`): the features of
+all 237 528 corpus1 rules (`rules.parquet`, not in git), joined with `runs_all` (kept and
+dull runs) and the tags.
+
+1. **Predicted against measured.** Runs of `fill-uniform` start at the centre and those of
+   `fill-sparse` at (0.9, 0.1, 0, …); their mean-field series from exactly that start (from
+   Python) against the run's measured activity and memory, both normalized like the `chaotic`
+   test, over the tail (the last available bins: runs ended by a dull stop have fewer).
+   Correlations per scan; the departure (measured − predicted) by verdict (kept, chaotic,
+   vanished) and for tagged runs. Hypothesis: chaotic runs sit at the prediction, kept runs
+   depart from it.
+2. **Rule-level skip candidates**, scored per scan: rules skipped, runs and run time saved,
+   rules with kept runs lost, tagged runs lost, and "the recipe decides" rules lost (the
+   last column of the Facts table). Candidates, as a grid over thresholds:
+   named after the dull tests whose verdicts they predict (not "noise", a texture tag, nor
+   "death"):
+   - `chaotic`: every non-vertex start ends irregular or at a fixed point with memory < m,
+     and no background (fixed or cycling) where a seed gives birth with a stable mean field;
+   - `vanished`: every start ends at a vertex, and no seed gives birth on any stable
+     background;
+   - combinations with the departure of item 1, if that separates.
+3. **Blinking backgrounds.** Rules with `uniform_period_lcm` ≥ 2 per scan and their runs'
+   verdicts; the memory distortion: runs on a blinking background dropped as chaotic while
+   their lag-k activity (`periods`) is low, with a query preset in `queries/` to look at
+   them.
+4. **The additions.** Distributions over corpus1 of `tiles_still`, `frame_monotone` and the
+   cycle gates; whether they separate tagged runs (the blind spot of monotone tables, the
+   frozen fills); the edge-midpoint question above.
+
+Output: `results.txt`, README, presets; findings and proposed skip tests appended here as
+"Milestone 2 as done".
