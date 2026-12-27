@@ -401,3 +401,26 @@ dull runs) and the tags.
 
 Output: `results.txt`, README, presets; findings and proposed skip tests appended here as
 "Milestone 2 as done".
+
+### 2a as implemented (2026-12-27)
+
+- As planned, with these decisions:
+  - `defect_stays` now means "still a defect": next(w, 8v) ≠ g(v), any state but the
+    background's next one. The old "keeps its state w" was wrong on a blinking background: on
+    the swapping background of `111110000` a defect 1 keeps 1, which is exactly where the
+    background goes, so it vanishes into it. On fixed backgrounds the two differ only when a
+    defect turns into a third state.
+  - `mf_stable` has three values: 1 stable (every perturbation shrinks to at most half), −1
+    unstable (one grows at least twofold), 0 neutral (e.g. a line of fixed points, as with
+    many NoChange entries).
+  - `tile_budget` defaults to 32 768 (not 20 000), so that three states test 3 × 3 tiles
+    completely (20 529 tiles in all shapes). The tile classes depend only on N and the budget,
+    so they are computed once per N and cached. Classes tested: 36 (2 states), 532 (3), 2 045
+    (4, 3 × 3 sampled), 4 823 (5, 3 × 3 sampled).
+- Time over all 237 528 corpus1 rules: 63 s with threads (6.8 s before); one thread 0.4, 1.4,
+  3.9, 8.2 ms per rule at 2…5 states, mostly the tiles and the stability perturbations.
+- First look: at three states and more, nearly every corpus1 rule has some still tiling
+  (2 states: 99 %), so `tiles_still > 0` says nothing; the shares are for the calibration.
+- The probe rules: `1111-0001` keeps stripes `01` and the checkerboard still (14 of 36
+  classes); `111110000` gets `frame_monotone` 1 and gates 5 and 4 on its swapping
+  background; the jittered centre of `1111-0000` falls into the blinking cycle.

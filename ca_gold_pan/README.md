@@ -140,8 +140,9 @@ the build's `gc_visual` when it is built.
 
 `rule` shows features of rules from their tables alone (vibe 000013, rule pre-analysis): table
 statistics, the map of uniform fields with its cycles (blinking backgrounds), one-step gates
-for seeds of any size on fixed backgrounds, and mean-field series from several starts, with
-activity and memory at their ends. Definitions: [doc/rule-features.md](doc/rule-features.md).
+for seeds of any size on fixed and blinking backgrounds, monotonicity in the background's
+frame, mean-field series from several starts with activity, memory and stability at their
+ends, and still or periodic tilings. Definitions: [doc/rule-features.md](doc/rule-features.md).
 `ca_gold_pan.rule_features.features(codes)` gives them for many rules (all 237 528 corpus1
 rules in about 7 s); they are planned as stage 0 of a scan's protocol.
 

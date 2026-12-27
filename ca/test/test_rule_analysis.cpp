@@ -41,6 +41,13 @@ auto scalar(const ca::Record& r, std::string_view name) -> double
     return std::get<double>(*v);
 }
 
+auto text(const ca::Record& r, std::string_view name) -> std::string
+{
+    const auto* v = r.find(name);
+    EXPECT_NE(v, nullptr) << name;
+    return v ? std::get<std::string>(*v) : std::string{};
+}
+
 auto same_or_nan(double a, double b) -> bool
 { return (std::isnan(a) && std::isnan(b)) || std::abs(a - b) < 1e-12; }
 
@@ -114,11 +121,15 @@ TEST(RuleAnalysis, ParityForgets)
 
     auto f = rule_features(parity);
     auto kind = list(f, "mf_kind");
-    auto centre = 2 * 2;
+    auto centre = 3 * 2;
     EXPECT_EQ(kind[centre], static_cast<double>(SeriesKind::Fixed));
     EXPECT_NEAR(list(f, "mf_entropy")[centre], 1, 1e-12);
     EXPECT_NEAR(list(f, "mf_activity")[centre], 0.5, 1e-12);
-    EXPECT_EQ(list(f, "mf_kind").size(), 2u * 2 + 5);
+    EXPECT_EQ(list(f, "mf_stable")[centre], 1);
+    EXPECT_EQ(list(f, "mf_kind").size(), 3u * 2 + 5);
+    // The uniform fields are unstable fixed points: every perturbation grows.
+    EXPECT_EQ(list(f, "mf_kind")[0], static_cast<double>(SeriesKind::Fixed));
+    EXPECT_EQ(list(f, "mf_stable")[0], -1);
 }
 
 TEST(RuleAnalysis, MajorityNeedsSeveralDefects)
@@ -141,7 +152,10 @@ TEST(RuleAnalysis, BlinkingBackground)
     EXPECT_EQ(list(f, "uniform_period"), (std::vector<double>{2, 2}));
     EXPECT_EQ(scalar(f, "uniform_period_lcm"), 2);
     EXPECT_EQ(scalar(f, "uniform_fixed"), 0);
-    EXPECT_TRUE(std::isnan(list(f, "seed_birth_min")[0]));
+    // The background cycles, so a background cell next to defects should still go
+    // to g(v); next to 1..7 defects it keeps its state (NoChange) and misses it.
+    EXPECT_EQ(list(f, "seed_birth_min"), (std::vector<double>{1, 1}));
+    EXPECT_TRUE(std::isnan(list(f, "mf_stable")[0]));
     // The vertices alternate: a mean-field cycle of period 2.
     EXPECT_EQ(list(f, "mf_kind")[0], static_cast<double>(SeriesKind::Cycle));
     EXPECT_EQ(list(f, "mf_period")[0], 2);
@@ -156,6 +170,7 @@ TEST(RuleAnalysis, GrowthIsTheLinearization)
                 auto rule = random_rule(n, self, seed);
                 auto f = rule_features(rule);
                 auto growth = list(f, "mf_growth");
+                auto g = uniform_map(rule);
                 for (int v=0; v<n; ++v)
                 {
                     if (std::isnan(growth[v]))
@@ -164,7 +179,7 @@ TEST(RuleAnalysis, GrowthIsTheLinearization)
                     auto p = std::vector<double>(n, eps / (n - 1));
                     p[v] = 1 - eps;
                     auto s = mean_field_step(rule, p);
-                    EXPECT_NEAR((1 - s.shares[v]) / eps, growth[v], 1e-4)
+                    EXPECT_NEAR((1 - s.shares[g[v]]) / eps, growth[v], 1e-4)
                         << ca::rule_code(rule) << " v=" << v;
                 }
             }
@@ -247,6 +262,12 @@ TEST(RuleAnalysis, FlipReversesStates)
                 EXPECT_DOUBLE_EQ(scalar(a, "rule_nochange"), scalar(b, "rule_nochange"));
                 EXPECT_EQ(scalar(a, "uniform_fixed"), scalar(b, "uniform_fixed"));
                 EXPECT_EQ(scalar(a, "uniform_period_lcm"), scalar(b, "uniform_period_lcm"));
+                EXPECT_TRUE(same_or_nan(scalar(a, "frame_monotone"), scalar(b, "frame_monotone")));
+                if (n <= 3)    // all tiles tested: the tile set is closed under the flip
+                {
+                    EXPECT_EQ(scalar(a, "tiles_still"), scalar(b, "tiles_still"));
+                    EXPECT_EQ(scalar(a, "tiles_periodic"), scalar(b, "tiles_periodic"));
+                }
                 for (auto name : {"uniform_transient", "uniform_period", "seed_birth_min",
                                   "seed_birth_share", "defect_stays", "mf_growth",
                                   "still_share"})
@@ -259,9 +280,68 @@ TEST(RuleAnalysis, FlipReversesStates)
                 auto x = list(a, "uniform_next"), y = list(b, "uniform_next");
                 for (int v=0; v<n; ++v)
                     EXPECT_EQ(x[v], n - 1 - y[n - 1 - v]);
-                // The centre is its own flip.
-                auto centre = 2 * n;
-                EXPECT_NEAR(list(a, "mf_activity")[centre], list(b, "mf_activity")[centre], 1e-9);
-                EXPECT_NEAR(list(a, "mf_memory")[centre], list(b, "mf_memory")[centre], 1e-9);
+                // Starts at, near and far from vertex v are those at n - 1 - v of the
+                // flip (the jittered centre and the random starts are not).
+                for (int block=0; block<3; ++block)
+                    for (int v=0; v<n; ++v)
+                        for (auto name : {"mf_activity", "mf_memory", "mf_kind"})
+                            EXPECT_NEAR(list(a, name)[block * n + v],
+                                        list(b, name)[block * n + n - 1 - v], 1e-9)
+                                << ca::rule_code(rule) << ' ' << name << " start " << block * n + v;
             }
+}
+
+TEST(RuleAnalysis, FrameOfSwappingBackground)
+{
+    // 0 and 1 swap on uniform fields; seen in the swapping frame, the rule is a
+    // majority vote (thresholds 5 and 4 at alternate steps).
+    auto f = rule_features(ca::parse_rule_code("2n:111110000"));
+    EXPECT_DOUBLE_EQ(scalar(f, "rule_monotone"), -1);
+    EXPECT_DOUBLE_EQ(scalar(f, "frame_monotone"), 1);
+    EXPECT_DOUBLE_EQ(scalar(f, "frame_flip"), 0);
+    // Background 0 should go to 1: next to j defects (sum j) it goes to 0 from j = 5.
+    // Background 1 should go to 0: next to j defects (sum 8 - j) it goes to 1 from j = 4.
+    EXPECT_EQ(list(f, "seed_birth_min"), (std::vector<double>{5, 4}));
+
+    // With NoChange at sum 4, the tie flips in the swapping frame.
+    auto t = rule_features(ca::parse_rule_code("2n:1111-0000"));
+    EXPECT_DOUBLE_EQ(scalar(t, "frame_monotone"), 1);
+    EXPECT_DOUBLE_EQ(scalar(t, "frame_flip"), 1. / 9);
+    // The centre is jittered off the symmetric unstable point 1/2 and falls into
+    // the blinking of the uniform fields.
+    auto centre = 3 * 2;
+    EXPECT_EQ(list(t, "mf_kind")[centre], static_cast<double>(SeriesKind::Cycle));
+    EXPECT_EQ(list(t, "mf_period")[centre], 2);
+
+    // Life: g is not the reversal, so the frame is the rule itself.
+    auto life = rule_features(ca::parse_rule_code("2n:00-100000"));
+    EXPECT_DOUBLE_EQ(scalar(life, "frame_monotone"), scalar(life, "rule_monotone"));
+}
+
+TEST(RuleAnalysis, StillTilings)
+{
+    // Stripes and the checkerboard are still: in stripes a 1 sees two 1s (sum 2 -> 1)
+    // and a 0 sees six 1s (sum 6 -> 0); in the checkerboard every cell sees 4
+    // (NoChange).
+    auto f = rule_features(ca::parse_rule_code("2n:1111-0001"));
+    EXPECT_EQ(text(f, "tile_still_example"), "01");
+    EXPECT_GE(scalar(f, "tiles_still"), 2);
+    EXPECT_EQ(scalar(f, "tiles_exhaustive"), 1);
+
+    // The shares are the counts over `tiles`.
+    auto p = rule_features(ca::parse_rule_code("2n:010101010"));
+    EXPECT_DOUBLE_EQ(scalar(p, "tiles_still_share"),
+                     scalar(p, "tiles_still") / scalar(p, "tiles"));
+
+    // Two states, 1x2 + 1x3 + 2x2 classes: 1 + 2 + 3 (one 1, three 1s, the
+    // checkerboard), then 2x3 and 3x3.
+    EXPECT_GT(scalar(p, "tiles"), 6);
+    // Four states do not fit 3x3 into the default budget: sampled.
+    auto four = rule_features(ca::parse_rule_code("4n:0123012301230123012301230"));
+    EXPECT_EQ(scalar(four, "tiles_exhaustive"), 0);
+    EXPECT_LE(scalar(four, "tiles"), 32768);
+    // The NoChange-only rule keeps every pattern.
+    auto still = rule_features(ca::parse_rule_code("2n:---------"));
+    EXPECT_EQ(scalar(still, "tiles_still"), scalar(still, "tiles"));
+    EXPECT_EQ(text(still, "tile_still_example"), "01");
 }

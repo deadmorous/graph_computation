@@ -86,6 +86,16 @@ struct FeatureOptions final
 
     /// Share of the other states at a near-vertex starting point.
     double near_vertex{0.01};
+
+    /// Share of the other states at a far-from-vertex starting point.
+    double far_vertex{0.1};
+
+    /// Size of the seeded offset of the centre start (so that an exactly
+    /// symmetric unstable fixed point is not reported as an end).
+    double centre_jitter{1e-6};
+
+    /// Most tiles tested per rule (see `tiles` below).
+    uint32_t tile_budget{32768};
 };
 
 /// The features of a rule as named columns (see ca_gold_pan/doc/rule-features.md):
@@ -98,25 +108,46 @@ struct FeatureOptions final
 ///   g(v), the steps until the orbit of v under g enters its cycle, and the
 ///   cycle's length; `uniform_fixed` (number of fixed states),
 ///   `uniform_period_lcm` (lcm of the cycle lengths).
-/// - Per state v, NaN unless v is fixed (g(v) = v): `seed_birth_min`, the
-///   smallest number j of defect cells (any states other than v) next to a
-///   background cell that can make it leave v in one step, 0 if no j in
+/// - `frame_monotone`: `rule_monotone` of the rule seen in the frame of
+///   the background, i.e. -`rule_monotone` when g is the reversal
+///   v -> N - 1 - v (two states: 0 and 1 swap), else `rule_monotone`;
+///   `frame_flip`: the share of entries that flip the state in that frame
+///   (the NoChange share when g is the reversal, else 0).
+/// - Per state v, NaN unless v is on a cycle of g (fixed or not; the
+///   background cell should go to g(v)): `seed_birth_min`, the smallest
+///   number j of defect cells (any states other than v) next to a
+///   background cell that can make it miss g(v) in one step, 0 if no j in
 ///   1..8 can; `seed_birth_share`, the share of reachable pairs (j, sum of
-///   the defects' differences from v) at which it leaves v;
-///   `defect_stays`, the share of defect states w that an isolated defect
-///   keeps; `mf_growth`, the linearized growth of a sparse density of
+///   the defects' differences from v) at which it misses g(v);
+///   `defect_stays`, the share of defect states w at which an isolated
+///   defect is still a defect after the step (any state but g(v)); `mf_growth`, the linearized growth of a sparse density of
 ///   defects (all other states equally likely) in one mean-field step:
 ///   > 1 means it grows.
 /// - Per state v: `still_share`, the share of neighbor sums at which a cell
 ///   in state v keeps it; `still_share_mf`, the same weighted by the
 ///   distribution of the neighbor sum at the end of the mean-field series
 ///   from the centre.
-/// - Per mean-field start (the N vertices, the N near-vertex points, the
-///   centre, `random_starts` random points uniform on the simplex, in this
-///   order): `mf_kind` (`SeriesKind`), `mf_period` (1 for a fixed point, 0
-///   if irregular), and at the end (the mean over the last period of a
-///   cycle, the last 16 steps if irregular) `mf_entropy` (of the shares over
-///   log2 N), `mf_activity`, `mf_memory`.
+/// - Per mean-field start (the N vertices, the N near-vertex points, the N
+///   far-from-vertex points, the jittered centre, `random_starts` random
+///   points uniform on the simplex, in this order): `mf_kind`
+///   (`SeriesKind`), `mf_period` (1 for a fixed point, 0 if irregular), and
+///   at the end (the mean over the last period of a cycle, the last 16 steps
+///   if irregular) `mf_entropy` (of the shares over log2 N), `mf_activity`,
+///   `mf_memory`; `mf_stable` for a fixed end (NaN otherwise): 1 if N
+///   small perturbations towards seeded random points all shrink to at most
+///   half within `steps`, -1 if one grows at least twofold, 0 otherwise.
+/// - Tilings: patterns periodic with an a x b tile (a <= b <= 3, shapes
+///   1x2, 1x3, 2x2, 2x3, 3x3 in this order), not uniform and of no smaller
+///   shape, one per class under translation, reflection and rotation. A
+///   shape is enumerated completely while its N^(ab) tiles fit what is left
+///   of `tile_budget`; otherwise it and the larger shapes share the rest as
+///   seeded random tiles over 2 or 3 distinct states. `tiles` (classes
+///   tested), `tiles_exhaustive` (1 if every shape was complete),
+///   `tiles_still` (one step leaves the pattern as it is), `tiles_periodic`
+///   (not still, and after 1..4 steps the pattern is itself translated),
+///   `tiles_still_share`, `tiles_periodic_share` (of `tiles`), and
+///   `tile_still_example`, the first still tile as text (rows separated by
+///   `/`, states by `,` above 10 states), empty if none.
 ///
 /// Lists are `std::vector<double>`. The result depends only on the rule and
 /// the options.

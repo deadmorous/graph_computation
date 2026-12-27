@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Stepan Orlov
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Features of rules from their tables alone (vibe 000013, rule pre-analysis): table
-statistics, the map of uniform fields, one-step gates for seeds on fixed backgrounds, and the
-mean-field series. Definitions: ca_gold_pan/doc/rule-features.md; computed by
+statistics, the map of uniform fields, one-step gates for seeds on cycling backgrounds, the
+mean-field series and periodic patterns (tilings). Definitions: ca_gold_pan/doc/rule-features.md; computed by
 `ca::analysis::rule_features` (C++)."""
 
 from __future__ import annotations
@@ -14,7 +14,8 @@ import _ca_gold_pan as core
 KINDS = {0: "fixed", 1: "cycle", 2: "irregular"}
 PER_STATE = ["uniform_next", "uniform_transient", "uniform_period", "seed_birth_min",
              "seed_birth_share", "defect_stays", "mf_growth", "still_share", "still_share_mf"]
-PER_START = ["mf_kind", "mf_period", "mf_entropy", "mf_activity", "mf_memory"]
+PER_START = ["mf_kind", "mf_period", "mf_entropy", "mf_activity", "mf_memory", "mf_stable"]
+STABILITY = {1: "stable", 0: "neutral", -1: "unstable"}
 
 
 def features(codes: list[str], steps: int = 100, threads: int = 0) -> list[dict]:
@@ -33,7 +34,8 @@ def json_safe(value):
 def start_labels(state_count: int, count: int) -> list[str]:
     """Names of the mean-field starts, in the order of the per-start lists."""
     n = state_count
-    labels = [f"vertex {v}" for v in range(n)] + [f"near {v}" for v in range(n)] + ["centre"]
+    labels = ([f"vertex {v}" for v in range(n)] + [f"near {v}" for v in range(n)]
+              + [f"far {v}" for v in range(n)] + ["centre"])
     return labels + [f"random {k + 1}" for k in range(count - len(labels))]
 
 
@@ -45,6 +47,10 @@ def _num(x, digits: int = 3) -> str:
     return f"{x:.{digits}f}" if isinstance(x, float) else str(x)
 
 
+def _stability(x) -> str:
+    return "" if x is None or math.isnan(x) else STABILITY[int(x)]
+
+
 def format_features(code: str, f: dict) -> str:
     """The features of one rule as readable text."""
     n = len(f["uniform_next"])
@@ -52,6 +58,11 @@ def format_features(code: str, f: dict) -> str:
              f"  NoChange share {_num(f['rule_nochange'])}, monotone {_num(f['rule_monotone'])}, "
              f"fixed uniform states {f['uniform_fixed']}, lcm of uniform periods "
              f"{f['uniform_period_lcm']}",
+             f"  in the background's frame: monotone {_num(f['frame_monotone'])}, flips "
+             f"{_num(f['frame_flip'])}",
+             f"  tilings: {f['tiles']} tested{'' if f['tiles_exhaustive'] else ' (sampled)'}, "
+             f"{f['tiles_still']} still, {f['tiles_periodic']} periodic"
+             + (f", e.g. still {f['tile_still_example']}" if f["tile_still_example"] else ""),
              "",
              "  state  next  transient  period  seed_birth_min  birth_share  defect_stays  "
              "mf_growth  still  still_mf"]
@@ -61,11 +72,11 @@ def format_features(code: str, f: dict) -> str:
                f["mf_growth"][v], f["still_share"][v], f["still_share_mf"][v]]
         widths = [4, 9, 6, 14, 11, 12, 9, 5, 8]
         lines.append(f"  {v:5}  " + "  ".join(f"{_num(x):>{w}}" for x, w in zip(row, widths)))
-    lines += ["", "  mean field     end        period  entropy  activity  memory"]
+    lines += ["", "  mean field     end        period  entropy  activity  memory  fixed point"]
     labels = start_labels(n, len(f["mf_kind"]))
     for i, label in enumerate(labels):
         lines.append(
             f"  {label:13}  {KINDS[int(f['mf_kind'][i])]:9}  {_num(f['mf_period'][i]):>6}  "
             f"{_num(f['mf_entropy'][i]):>7}  {_num(f['mf_activity'][i]):>8}  "
-            f"{_num(f['mf_memory'][i]):>6}")
+            f"{_num(f['mf_memory'][i]):>6}  {_stability(f['mf_stable'][i])}")
     return "\n".join(lines)
