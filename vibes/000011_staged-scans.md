@@ -5,7 +5,8 @@ an atlas of features"; **re-planned 2026-12-25** after a discussion (below, "Dec
 now also takes over the dull-runs part of vibe 000010, and the atlas moved to vibe 000012.
 Design proposal (milestones only). Related backlog issues: 000004 (lifetime depends on the
 field size), 000005 (deterministic initial states), 000006 (per-rule search protocols),
-000010 (connected-component metrics). Experiment `2026-12-25_trivial-runs` in the data
+000010 (connected-component metrics); vibe 000013 (rule pre-analysis: stage 0 of the
+revised milestone 4). Experiment `2026-12-25_trivial-runs` in the data
 repository (`flags.py`: the tests `vanished`, `chaotic`).
 
 ## Wanted (user, 2026-12-25)
@@ -79,7 +80,8 @@ repository (`flags.py`: the tests `vanished`, `chaotic`).
 - **Configured in the scan description**: stage budgets, dull stops, drop tests and
   promotion are parameters, so that corpus1 is reproduced verbatim by a one-stage protocol.
 - **Two stages for now** (stage 1, and stage 2 entered on promotion); revisit if two are not
-  enough (unlikely).
+  enough (unlikely). **Revisited 2026-12-27**: any number of stages, with a stage 0 that
+  analyzes the rule without runs (see "Milestone 4 revised").
 - **Fixed named tests** for dull stops (and, proposed and accepted with the rest, for drop
   tests and promotion): a name plus parameters, implemented once; no general expressions.
 - **Thresholds independent of state count and field size**, by choice of normalized metrics
@@ -232,9 +234,11 @@ rule worth a column.
    (C++ and SQL macros); dull stops; `drop_runs`, `dull/` files, `keep_dull`, the views; the
    report of dropped tagged trajectories; units written from columns. Rescan corpus1 with it
    (labels stay attached) and compare query times.
-4. **Two-stage protocol**: stage 2 slots, promotion tests, judging per unit, the per-rule
-   table; the verbatim test (a one-stage rescan equals corpus1); a two-stage experiment on one
-   corpus: time saved, tagged runs stage 1 drops.
+4. **Staged protocol** (revised 2026-12-27, below): a list of stages, stage 0 the rule
+   analysis of vibe 000013, run stages entered by named tests over the rule's outcome so far;
+   judging per unit and stage; the per-rule table; the verbatim test (a one-stage rescan
+   equals corpus1); a multi-stage experiment on one corpus: time saved, tagged runs and
+   recipe-dependent rules lost.
 5. **Initial states**: pixel A on B for all pairs; symmetric random islands; seed-independent
    recipes run once (stage 2 material).
 6. **Bigger fields** as stage 2 material: the signs above checked on tagged runs (worms
@@ -663,3 +667,56 @@ dull_stops: [vanished, {chaotic: {memory: 0.1}}]
 
 Expected kept shares: 2n/2s 48/44 %, 3n/3s 29/27 %, 4n/4s 11/10 %, 5n/5s 3.5/3.3 %. The code
 defaults stay as they were; the parameters live in the descriptions. Next: the rescan.
+
+## Milestone 4 revised: any number of stages, stage 0 (2026-12-27)
+
+Why: the rule pre-analysis of vibe 000013 is a stage of its own (its unit is the rule, it
+makes no runs), and more run stages are likely (small fields, then bigger ones; more
+recipes; more seeds). After the threshold review, 94–95 % of five-state rules have only
+dull runs, 56 % only chaotic ones: the ceiling for skipping rules before running them.
+
+**Stages.** The protocol is an ordered list of stages; the sketch in "The protocol in the
+description" becomes its two-stage case.
+
+- **Stage 0, analysis**: the features of vibe 000013 for each rule of the unit (microseconds
+  per rule), no runs, no slots.
+- **Run stages 1, 2, …**: each with its slots (recipes × sizes × seeds), steps, and, as open
+  question, its own dull stops and drop tests or the scan's global ones.
+- **Entry conditions**: a stage is entered when a named test with parameters (like the drop
+  tests) passes over the rule's outcome so far: stage-0 features, and the counts and verdicts
+  of earlier run stages. Skipping a rule means entering no further stage; promotion means
+  entering one early. Stage 1 may itself have a condition (a skip by stage 0).
+- **Adaptation** (later): a stage's parameters (background, size) may depend on stage-0
+  features only. Those are a pure function of the rule, so a slot's run stays defined by the
+  spec and the code revision, and `run_at(index)` and replay keep working. Selection may
+  depend on earlier outcomes; parameters may not.
+
+**Indices.** `index = r * S + s`, S the sum of the run stages' slots, in stage order; stage 0
+has none. One run stage reproduces today's indices, so the verbatim test stands. A slot of a
+stage not entered is a gap with the reason.
+
+**The per-rule table** (`rules/u*.parquet` next to `units/` and `dull/`, a catalog view
+`rules`): rule, stage-0 features, stages entered, runs and dull runs per stage, verdict and
+the deciding test. It records what happened to every rule, also when none of its runs is
+stored, and is where calibration (vibe 000013, milestone 2) reads from.
+
+**Judging in memory**, per unit, as before: stage 0 over the unit's rules (vectorized), then
+each run stage as one batch over the rules that entered it, judged before the next.
+
+**Directed search** (later) is orthogonal. A scan consumes a rule source fixed by its spec
+(a family range, codes, files); a search produces rules, and may use stage 0 as a filter or
+objective. To keep indices and replay, a scan's rules must be fixed when it starts: a
+search's output enters a scan frozen as a list (or as a deterministic, seeded rule source).
+The stage machinery does not depend on how the rules were chosen.
+
+**Order of work** (detailed before it starts):
+
+1. The stage list in the description; today's descriptions mean one run stage (verbatim
+   test).
+2. The per-rule table and its view.
+3. Stage 0 with the features of vibe 000013, milestone 1.
+4. Entry conditions as named tests; a multi-stage experiment on one corpus.
+
+**Open questions** (in addition to those above): per-stage or global dull stops and drop
+tests; whether a stage may make runs at several sizes in sequence until a sign appears
+("Bigger fields"), or each size is a stage.
