@@ -262,14 +262,16 @@ auto parse_rule_code(std::string_view code)
 
 // Rule features (ca::analysis::rule_features) of many rules, on threads: a dict of
 // columns, each a list with one value per rule (float, int, or a list of floats).
-auto rule_features(const std::vector<std::string>& codes, uint32_t steps, unsigned threads)
-    -> nb::dict
+auto rule_features(const std::vector<std::string>& codes, uint32_t steps, unsigned threads,
+                   uint32_t tile_budget, bool stability) -> nb::dict
 {
     auto rules = std::vector<ca::SumRule>{};
     rules.reserve(codes.size());
     for (const auto& code : codes)
         rules.push_back(ca::parse_rule_code(code));
     auto options = ca::analysis::FeatureOptions{.steps = steps};
+    options.tile_budget = tile_budget;
+    options.stability = stability;
     auto records = std::vector<ca::Record>(rules.size());
     {
         auto no_gil = nb::gil_scoped_release{};
@@ -494,10 +496,13 @@ released while running; Ctrl+C stops the batch.)");
           "(state_count, count_self, table) of a rule code such as '2n:00-100000'.");
 
     m.def("rule_features", &rule_features, "codes"_a, "steps"_a = 100, "threads"_a = 0,
+          "tile_budget"_a = ca::analysis::FeatureOptions{}.tile_budget,
+          "stability"_a = true,
           "Features of rules from their tables alone (vibe 000013; "
           "ca_gold_pan/doc/rule-features.md): a dict of columns, each a list with one value "
-          "per rule (a number, or a list per state or per mean-field start). The GIL is "
-          "released while computing.");
+          "per rule (a number, or a list per state or per mean-field start). tile_budget 0 "
+          "skips the tilings, stability false the stability of fixed ends (most of the "
+          "cost). The GIL is released while computing.");
     m.def("mean_field_series", &mean_field_series, "code"_a, "p0"_a, "steps"_a,
           "The mean-field series of a rule from state shares p0: a dict with 'shares' "
           "(steps + 1, N), 'activity' and 'memory' (steps; of the step from each shares row).");

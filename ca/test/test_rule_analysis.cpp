@@ -130,6 +130,32 @@ TEST(RuleAnalysis, ParityForgets)
     // The uniform fields are unstable fixed points: every perturbation grows.
     EXPECT_EQ(list(f, "mf_kind")[0], static_cast<double>(SeriesKind::Fixed));
     EXPECT_EQ(list(f, "mf_stable")[0], -1);
+    // Noise from every non-vertex start: activity 1/2 = 1 - (1/4 + 1/4), memory 0.
+    EXPECT_NEAR(list(f, "mf_activity_norm")[centre], 1, 1e-12);
+    EXPECT_TRUE(std::isnan(list(f, "mf_activity_norm")[0]));
+    EXPECT_NEAR(scalar(f, "mf_memory_max"), 0, 1e-9);
+    EXPECT_NEAR(scalar(f, "mf_activity_min"), 0.5, 1e-9);
+    EXPECT_NEAR(scalar(f, "mf_activity_norm_min"), 1, 1e-9);
+}
+
+TEST(RuleAnalysis, CheapOptions)
+{
+    // Without tilings and stability, the rest stays the same.
+    auto rule = random_rule(4, true, 77);
+    auto full = rule_features(rule);
+    auto cheap = rule_features(rule, {.tile_budget = 0, .stability = false});
+    EXPECT_EQ(scalar(cheap, "tiles"), 0);
+    EXPECT_TRUE(std::isnan(scalar(cheap, "tiles_still_share")));
+    for (auto x : list(cheap, "mf_stable"))
+        EXPECT_TRUE(std::isnan(x));
+    for (auto name : {"mf_memory", "mf_activity", "mf_activity_norm", "still_share_mf"})
+    {
+        auto a = list(full, name), b = list(cheap, name);
+        ASSERT_EQ(a.size(), b.size());
+        for (size_t i=0; i<a.size(); ++i)
+            EXPECT_TRUE(same_or_nan(a[i], b[i])) << name << " " << i;
+    }
+    EXPECT_EQ(scalar(full, "mf_memory_max"), scalar(cheap, "mf_memory_max"));
 }
 
 TEST(RuleAnalysis, MajorityNeedsSeveralDefects)

@@ -146,7 +146,16 @@ struct SeriesEnd final
     double entropy{};
     double activity{};
     double memory{};
+    double activity_norm{};
 };
+
+auto sumsq(std::span<const double> p) -> double
+{
+    auto r = 0.;
+    for (auto x : p)
+        r += x * x;
+    return r;
+}
 
 auto classify(const MeanFieldSeries& s, const FeatureOptions& options) -> SeriesEnd
 {
@@ -167,17 +176,24 @@ auto classify(const MeanFieldSeries& s, const FeatureOptions& options) -> Series
     if (window == 0)
     {
         result.entropy = entropy(s.shares[0]);
+        result.activity_norm = NaN;
         return result;
     }
+    auto noise = 0.;
     for (size_t t=last - window; t<last; ++t)
     {
         result.entropy += entropy(s.shares[t + 1]);
         result.activity += s.activity[t];
         result.memory += s.memory[t];
+        noise += 1 - sumsq(s.shares[t]);
     }
     result.entropy /= window;
     result.activity /= window;
     result.memory /= window;
+    noise /= window;
+    // As the chaotic dull test: activity over that of noise with the same
+    // shares, 1 - sum of squared shares (means over the window).
+    result.activity_norm = noise > 1e-12 ? result.activity / noise : NaN;
     return result;
 }
 
@@ -597,7 +613,7 @@ auto rule_features(const SumRule& rule, const FeatureOptions& options) -> Record
 
     auto kind = std::vector<double>{}, per = std::vector<double>{};
     auto ent = std::vector<double>{}, act = std::vector<double>{}, mem = std::vector<double>{};
-    auto stable = std::vector<double>{};
+    auto act_norm = std::vector<double>{}, stable = std::vector<double>{};
     auto centre_end = std::vector<double>{};
     for (size_t i=0; i<starts.size(); ++i)
     {
@@ -608,7 +624,8 @@ auto rule_features(const SumRule& rule, const FeatureOptions& options) -> Record
         ent.push_back(end.entropy);
         act.push_back(end.activity);
         mem.push_back(end.memory);
-        stable.push_back(end.kind == SeriesKind::Fixed
+        act_norm.push_back(end.activity_norm);
+        stable.push_back(end.kind == SeriesKind::Fixed && options.stability
             ? fixed_point_stability(table, s.shares.back(), options.steps, i) : NaN);
         if (i == size_t(3 * n))
             centre_end = s.shares.back();
@@ -636,7 +653,22 @@ auto rule_features(const SumRule& rule, const FeatureOptions& options) -> Record
     record.set("mf_entropy", ent);
     record.set("mf_activity", act);
     record.set("mf_memory", mem);
+    record.set("mf_activity_norm", act_norm);
     record.set("mf_stable", stable);
+
+    // Over the non-vertex starts: how close the mean field gets to noise.
+    auto memory_max = NaN, activity_min = NaN, activity_norm_min = NaN;
+    for (size_t i=n; i<starts.size(); ++i)
+    {
+        memory_max = std::isnan(memory_max) ? mem[i] : std::max(memory_max, mem[i]);
+        activity_min = std::isnan(activity_min) ? act[i] : std::min(activity_min, act[i]);
+        if (!std::isnan(act_norm[i]))
+            activity_norm_min = std::isnan(activity_norm_min)
+                ? act_norm[i] : std::min(activity_norm_min, act_norm[i]);
+    }
+    record.set("mf_memory_max", memory_max);
+    record.set("mf_activity_min", activity_min);
+    record.set("mf_activity_norm_min", activity_norm_min);
 
     // Periodic patterns (tilings).
     const auto& set = tile_set(n, options.tile_budget);

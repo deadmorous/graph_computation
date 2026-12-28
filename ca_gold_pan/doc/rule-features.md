@@ -111,7 +111,15 @@ shows the robustness instead.
 
 ## The mean field
 
-Assume the cells are independent with state shares p = (p₀ … p_{N−1}).
+Assume the cells are independent with state shares p = (p₀ … p_{N−1}): p_v is the fraction
+of cells in state v, so every p_v ≥ 0 and they sum to 1.
+
+**Terms.** The possible share vectors form the **simplex**: the set of points p with
+nonnegative coordinates summing to 1 (for two states a segment, for three a triangle, for
+four a tetrahedron). Its **vertices** are its N corners, the points where one state has
+share 1 and all others 0, i.e. **uniform fields** (every cell in the same state v); "vertex
+v" is the corner of state v. A **non-vertex start** is any starting point of a series other
+than these N corners. The **centre** is the point 1/N each.
 
 - **The sum distribution:** P₈(s), the probability that 8 neighbors sum to s, is the 8-fold
   convolution of p, computed as p∗p, squared, and squared again.
@@ -129,7 +137,7 @@ Assume the cells are independent with state shares p = (p₀ … p_{N−1}).
   - the **memory**: the mutual information of J over log₂ N, divided by the entropy of p over
     log₂ N, at most 1 (1 if that entropy is below 10⁻¹², where both are roundoff). These are the quantities the `chaotic` test reads.
 
-On uniform fields (the vertices of the simplex) the mean field is exact and reproduces g.
+On uniform fields (the vertices) the mean field is exact and reproduces g.
 
 The series start from 3N + 5 points, in this order:
 - the N vertices;
@@ -158,11 +166,22 @@ Each series makes 100 steps (`--steps`). Per start:
 - **`mf_entropy`**, **`mf_activity`**, **`mf_memory`**: at the end of the series. That means
   the last step for a fixed point, the mean over the last period for a cycle, and the mean over
   the last 16 steps if irregular. The entropy is that of the shares, over log₂ N.
+- **`mf_activity_norm`**: activity over 1 − Σᵢ pᵢ², both means over the same window, as the
+  `chaotic` dull test normalizes a run's activity (1 − Σᵢ pᵢ² is the activity of noise with
+  these shares, so noise scores 1 at any N). NaN at a vertex, where 1 − Σᵢ pᵢ² is 0.
 - **`mf_stable`**, for a fixed end (NaN otherwise): the end p* is perturbed N times,
   p = (1 − 10⁻⁴) p* + 10⁻⁴ q with q a seeded random point of the simplex, and each
   perturbed series runs as many steps. 1 (stable) if every distance from p* shrinks to at
   most half, −1 (unstable) if one grows at least twofold, 0 (neutral) otherwise, e.g. along
-  a line of fixed points.
+  a line of fixed points. NaN for every start when stability is not wanted (it and the
+  tilings are most of the cost: 0.5 ms per five-state rule with all threads, against 0.06 ms
+  without).
+
+Over the non-vertex starts (near, far, centre, random): **`mf_memory_max`**,
+**`mf_activity_min`**, **`mf_activity_norm_min`** (NaN entries ignored). A low maximum memory
+and a high minimum activity say the mean field is noise from anywhere but the vertices. In
+the calibration (vibe 000013, milestone 2), `mf_memory_max` was the best single feature to
+rank rules whose mean field is noise by the chance of kept runs (AUC 0.74–0.82).
 
 The mean field is the dynamics without spatial structure. Where a run's measured activity and
 memory match it, the run is noise; where they depart, spatial correlations matter. Calibrating
@@ -188,7 +207,8 @@ fill reaches it.
   mostly use few states; a uniformly random 3 × 3 tile over many states is almost never
   still). The cost per rule is bounded by the budget, whatever N; the tiles do not depend on
   the rule and are drawn once per N. With the default, two and three states are complete;
-  four and five states are complete up to 2 × 3 and sample 3 × 3.
+  four and five states are complete up to 2 × 3 and sample 3 × 3. A budget of 0 skips the
+  tilings: `tiles` 0, the shares NaN.
 - **`tiles`**: the classes tested; **`tiles_exhaustive`**: 1 if every shape was complete.
 - **`tiles_still`**: one step leaves the pattern as it is.
 - **`tiles_periodic`**: not still, and after 1 to 4 steps the pattern is itself translated

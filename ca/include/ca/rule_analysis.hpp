@@ -95,8 +95,14 @@ struct FeatureOptions final
     /// symmetric unstable fixed point is not reported as an end).
     double centre_jitter{1e-6};
 
-    /// Most tiles tested per rule (see `tiles` below).
+    /// Most tiles tested per rule (see `tiles` below); 0 skips the tilings
+    /// (no tiles, NaN shares).
     uint32_t tile_budget{32768};
+
+    /// Whether to test the stability of fixed ends (`mf_stable`, NaN if
+    /// not). Tilings and stability are most of the cost; the rest takes
+    /// about 0.1 ms per rule.
+    bool stability{true};
 };
 
 /// The features of a rule as named columns (see ca_gold_pan/doc/rule-features.md):
@@ -134,9 +140,16 @@ struct FeatureOptions final
 ///   (`SeriesKind`), `mf_period` (1 for a fixed point, 0 if irregular), and
 ///   at the end (the mean over the last period of a cycle, the last 16 steps
 ///   if irregular) `mf_entropy` (of the shares over log2 N), `mf_activity`,
-///   `mf_memory`; `mf_stable` for a fixed end (NaN otherwise): 1 if N
-///   small perturbations towards seeded random points all shrink to at most
-///   half within `steps`, -1 if one grows at least twofold, 0 otherwise.
+///   `mf_memory`, `mf_activity_norm` (activity over 1 - the sum of squared
+///   shares, both means over the window, as in the `chaotic` dull test; NaN
+///   at a vertex); `mf_stable` for a fixed end (NaN otherwise, or without
+///   `stability`): 1 if N small perturbations towards seeded random points
+///   all shrink to at most half within `steps`, -1 if one grows at least
+///   twofold, 0 otherwise.
+/// - Over the non-vertex starts: `mf_memory_max`, `mf_activity_min`,
+///   `mf_activity_norm_min` (NaN entries ignored). Low memory and high
+///   activity at every such start: the mean field is noise from anywhere
+///   but the vertices.
 /// - Tilings: patterns periodic with an a x b tile (a <= b <= 3, shapes
 ///   1x2, 1x3, 2x2, 2x3, 3x3 in this order), not uniform and of no smaller
 ///   shape, one per class under translation, reflection and rotation. A

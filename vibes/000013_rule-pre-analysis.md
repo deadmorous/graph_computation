@@ -62,8 +62,15 @@ table of a scan (vibe 000011) and can be computed for any list of rules.
 
 ### The mean-field series
 
-Cells independent with state shares p; P₈(s) the probability that 8 neighbours sum to s
-(the 8-fold convolution of p, a polynomial of degree 8).
+Cells independent with state shares p = (p₀ … p_{N−1}), p_v the fraction of cells in state
+v; P₈(s) the probability that 8 neighbours sum to s (the 8-fold convolution of p, a
+polynomial of degree 8).
+
+Terms used throughout this note: share vectors p are points of the **simplex** (nonnegative
+coordinates summing to 1: a segment for two states, a triangle for three). Its **vertices**
+are the N corners, where one state v has share 1 and the others 0, i.e. the uniform field of
+state v; a **non-vertex start** is any series start other than a corner (near-vertex,
+far-from-vertex, centre, random); the **centre** is 1/N each.
 
 - `n` rules: p′_w = Σ_s P₈(s) [f(s) = w] + p_w Σ_s P₈(s) [f(s) = NoChange]
 - `s` rules (the own state is in the sum): p′_w = Σ_v Σ_s p_v P₈(s − v) ([f(s) = w] +
@@ -443,7 +450,10 @@ Findings:
   000011), not for stage 0.
 - **Only one rule-level skip is near-safe**: every non-vertex start ends with memory < 0.1
   and raw activity > 0.7. At five states it skips 15–16 % of rules and 11–12 % of the work
-  for 0.5–0.6 % of kept runs and no tagged run; at four states 3–4 % of rules; at two and
+  (work: the steps the skipped rules' runs ran in the scan, a dull stop's step or 1000, over
+  the steps of all runs) and loses 0.5–0.6 % of the kept runs (runs the scan's drop tests did
+  not drop as dull: of all kept runs, the share belonging to skipped rules) and no tagged
+  run; at four states 3–4 % of rules; at two and
   three almost none. Looser thresholds trade quickly (activity > 0.6: 40 % of the work at five
   states, 2 % of kept runs, 7 tagged runs). Skips for `vanished` do not work.
 - **Blinking backgrounds**: common (11–38 % of rules with a cycling uniform field), no memory
@@ -485,3 +495,81 @@ Proposed for milestone 3 (stage 0), after the review:
   1 − Σp², which depends on N.
 - Cost: the expensive parts (tiles, stability) only when wanted; a skip needs only the mean
   field.
+
+## Milestone 3 in detail: stage 0 (2026-12-27, approved)
+
+Stage 0 with today's single run stage; several run stages (the stage list, indices over
+stages) stay in vibe 000011, milestone 4, since nothing here needs them.
+
+- **3a. Analysis options and columns** (C++): switches for the expensive parts (tilings by
+  `tile_budget` 0, `stability`), normalized activity per start (`mf_activity_norm`), and per
+  rule over the non-vertex starts `mf_memory_max`, `mf_activity_min`,
+  `mf_activity_norm_min`. Ranking is ordering by `mf_memory_max`; no fitted score.
+- **3b. The per-rule table**: `rules/u*.parquet` per unit, catalog view `rules`; columns: the
+  rule's identity, its features, runs made, dropped per test, stopped, kept. A command
+  `ca_gold_pan scan rules <name>` fills it for existing scans from their files, without
+  runs, so corpus1's rules get their features in SQL now.
+- **3c. Stage 0 in descriptions**: an optional `analysis:` key (options such as `tiles`,
+  `stability`) and optional `skip_rules:` named tests, first `chaotic: {memory: 0.1,
+  activity: 0.7}`. A skipped rule's slots are gaps with the test as reason (`run_at` and
+  replay recompute it). Without these keys a description keeps its hash and its files
+  (verbatim test).
+- **3d. Check on corpus1**: skip scoring with normalized activity; a small scan with
+  `skip_rules`: gaps, counts, time.
+
+Not now: ordering a scan by rank under a budget; adapting recipes to the features.
+
+### 3a as implemented (2026-12-27)
+
+- `FeatureOptions::stability` (default true); `tile_budget` 0 gives no tiles and NaN shares.
+  Both are kwargs of the binding (`tile_budget`, `stability`) and of
+  `rule_features.features` (`tiles`, `stability`).
+- Time for 1500 five-state rules, all threads: 0.77 s in full, 0.09 s without tilings and
+  stability (1.5 % of their 6.0 s of runs); one thread 0.75 ms per rule.
+- `mf_activity_norm` (per start): the mean-field activity divided by 1 − Σ_v p_v², the
+  activity that noise with the same shares p would have (each cell redrawn independently);
+  both averaged over the end of the series (the last step of a fixed point, the last period
+  of a cycle, the last 16 steps otherwise). The run-level `chaotic` dull test normalizes a
+  run's activity the same way. NaN at the vertices, where 1 − Σ_v p_v² is 0.
+- **Raw or normalized activity in the skip?** Both candidates skip a rule when the mean
+  field is noise from every non-vertex start: `mf_memory_max < 0.1` and the activity at
+  every such start above a threshold, raw (`mf_activity_min > 0.7`) or normalized
+  (`mf_activity_norm_min > 0.95`). Thresholds chosen so both skip about the same share of
+  the run time. Data: all corpus1-5s runs (270 000; 9 recipes × 1 seed per rule).
+
+  **What "kept" means here.** A run is *kept* if corpus1's run-level drop tests (`vanished`,
+  `chaotic`, see `ca_gold_pan/doc/metrics.md`) did not drop it as dull. Kept is not
+  "interesting": it only says the later, run-level judgement disagrees with calling the run
+  dull. So the question below is how well the rule-level skip agrees with the run-level
+  tests, which is the only reference covering every run; tagged runs are too few and too
+  unevenly chosen to score with (user, 2026-12-28).
+
+  | skip test | rules skipped (of 30 000) | run time saved | runs of the skipped rules | of them kept |
+  |---|---|---|---|---|
+  | raw | 4 871 | 11.9 % | 43 839 | 55 (0.13 %) |
+  | normalized | 4 039 | 10.4 % | 36 351 | 435 (1.2 %) |
+  | normalized, not raw | 1 036 | — | 9 324 | 389 (4.2 %) |
+  | raw, not normalized | 1 868 | — | 16 812 | 9 (0.05 %) |
+
+  "Run time saved": the sum of the steps the skipped rules' runs ran in the scan (the step a
+  dull stop ended a run, else 1000) over the sum for all runs; real time saved is somewhat
+  lower, since kept runs cost more per step (measured in milestone 2). "Of them kept": kept
+  runs among the skipped rules' runs, and their share. For comparison, 3.3 % of all 5s runs
+  are kept.
+
+  Reading: rules skipped by raw activity have kept runs 25 times less often than an average
+  rule (0.13 % against 3.3 %), so the prediction "noise" carries information. The 1 036
+  rules that only normalized activity skips have kept runs *more* often than average (4.2 %):
+  for them the prediction carries none. Their kept runs are spread over all recipes and
+  mostly end without a cycle and with no state above 90 % (359 of 389), i.e. runs still
+  moving at the end that the `chaotic` test did not call noise. Whether they are
+  interesting is not known; it would take a look (a preset once the per-rule table of 3b
+  exists).
+
+  Why the difference, a guess: normalized activity near 1 says only that cells change as
+  often as noise *with these shares* would, which includes low-activity points where one
+  state dominates; raw activity above 0.7 says most cells change every step, which a
+  structured run rarely sustains. Raw activity is capped by 1 − Σp² ≤ 1 − 1/N, so its skip
+  cannot act at two states (cap 0.5) and hardly at three, where the mean field is least
+  reliable. Decision: the skip test reads raw activity; `mf_activity_norm(_min)` stay as
+  descriptive columns.
