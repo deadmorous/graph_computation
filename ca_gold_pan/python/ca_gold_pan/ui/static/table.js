@@ -133,7 +133,7 @@ export async function renderRuns(root, params) {
   const sortClear = el("button", { title: "Clear the sort (the query's own order)" }, "×");
   sortClear.onclick = () => table?.clearSort();
   const sortBox = el("span", { class: "sort-box",
-    title: "Sort keys. Click a header to sort by it, Shift+click to add a key, a third click removes it." },
+    title: "Sort keys. Click a header to sort by it, Shift+click (or Ctrl+click) to add it as the first, most significant key, a third click removes it." },
     sortText, sortClear);
   function renderSort(sort) {
     sortText.textContent = sort.length ? "sort: " + sort.map(s => `${s.field} ${s.dir === "asc" ? "↑" : "↓"}`).join(", ")
@@ -177,7 +177,8 @@ export async function renderRuns(root, params) {
     const sql = box.value.trim().replace(/;\s*$/, "");
     if (!sql) return false;
     // A new filter or query keeps the sort (keys of columns that are gone are dropped).
-    const prevSort = table ? table.getSorters().map(s => ({ field: columns[+s.field.slice(1)].name, dir: s.dir })) : null;
+    const prevSort = table ? table.getSorters().map(s => ({ field: columns[+s.field.slice(1)].name, dir: s.dir }))
+      .reverse() : null;      // in ORDER BY order (see initialSort)
     status.textContent = "running…";
     status.className = "status-line dim";
     let probe;
@@ -212,7 +213,11 @@ export async function renderRuns(root, params) {
     // run, that run highlighted and the horizontal scroll position.
     const back = JSON.parse(sessionStorage.getItem("nav") ?? "null");
     const restore = !opts.sort && back && back.sql === sql && sameList(back.filters, filters) ? back : null;
-    const initialSort = (opts.sort ?? restore?.sort ?? prevSort ?? []).filter(s => names.includes(s.field))
+    // Tabulator appends a Shift/Ctrl-clicked column to its sort list; here the list is
+    // reversed both ways, so the last clicked column is the most significant key (first in
+    // ORDER BY, shown first) and the earlier ones only break its ties.
+    const initialSort = [...(opts.sort ?? restore?.sort ?? prevSort ?? [])].reverse()
+      .filter(s => names.includes(s.field))
       .map(s => ({ column: "c" + names.indexOf(s.field), dir: s.dir }));
     const initialPage = restore?.lastPos != null ? Math.floor(restore.lastPos / pageSize) + 1 : 1;
     const target = d => rowTarget(names, n => d["c" + names.indexOf(n)], d.__pos);
@@ -242,7 +247,8 @@ export async function renderRuns(root, params) {
         // Tabulator resets the horizontal scroll when new data arrives; keep it.
         if (!firstLoad && holder()) keepScrollLeft = holder().scrollLeft;
         localStorage.setItem("pageSize", p.size);
-        const sort = (p.sort ?? []).map(s => ({ field: columns[+s.field.slice(1)].name, dir: s.dir }));
+        const sort = (p.sort ?? []).map(s => ({ field: columns[+s.field.slice(1)].name, dir: s.dir }))
+          .reverse();
         renderSort(sort);
         const offset = (p.page - 1) * p.size;
         const page = await api("/api/query", { sql, filters, sort, offset, limit: p.size });
@@ -352,7 +358,7 @@ export async function renderRuns(root, params) {
       const body = {
         name: name.value.trim(), title: title.value.trim(), overwrite,
         sql: hasScan && useScan.checked ? sql.replaceAll(scanLiteral, placeholder) : sql,
-        filters, sort: table.getSorters().map(s => ({ field: names[+s.field.slice(1)], dir: s.dir })),
+        filters, sort: table.getSorters().map(s => ({ field: names[+s.field.slice(1)], dir: s.dir })).reverse(),
         hidden: withColumns.checked ? names.filter(n => hidden.has(n)) : null,
       };
       const res = await fetch("/api/presets", { method: "POST", headers: { "Content-Type": "application/json" },

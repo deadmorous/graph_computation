@@ -407,7 +407,7 @@ ca_gold_pan ui --port 8800 --no-browser
   columns), a filter bar (chips such as `mean(activity) < 0.3`; click one to edit it;
   changing filters or the query keeps the sort) with the sort keys at its end (× clears
   them), pages and sorting done by the server (a click on a header orders the whole
-  result, Shift+click adds a key; lists sort lexicographically; ties are broken by `scan, run_index`, or by all scalar columns, so the order is
+  result, Shift+click or Ctrl+click adds a key as the first, most significant one, so the earlier keys only break its ties; lists sort lexicographically; ties are broken by `scan, run_index`, or by all scalar columns, so the order is
   the same on every request), a column chooser; a row opens its run if the result has
   `scan` and `run_index`, `run` (`SCAN:INDEX`, as in the marks views), `trajectory` or
   `target`; time series as sparklines; *run view*: the controls above the field, the field
