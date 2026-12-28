@@ -219,6 +219,14 @@ ca_gold_pan show --run my-scan:1234               # replay run 1234 of the scan
   [`doc/rule-features.md`](doc/rule-features.md). corpus1-5s: 30 000 rules in 17 s (full).
   Use it for scans made before the table existed, or to add features; without `dull/` files
   (`keep_dull: false`) the counts per test are NULL then. Columns: `python/ca_gold_pan/rule_table.py`.
+- **Stage 0:** `analysis: cheap` (or `full`) in a description writes each rule's features
+  to the per-rule table as the scan runs; `skip_rules: [{chaotic: {memory: 0.1, activity:
+  0.7}}]` (needs `analysis`) skips rules before any run when a test over their features
+  holds: their slots are gaps whose reason names the test, `skipped_by` in the per-rule table
+  names it, unit events count `rules_skipped`. Tests: `TEMPLATE.yaml` and
+  [`doc/rule-features.md`](doc/rule-features.md). A skip trades runs for time per
+  experiment; see [`scans/example-stage0.yaml`](scans/example-stage0.yaml). Without these
+  keys a spec is unchanged (same hash).
 
 ### Marks (tags), comments and SQL
 

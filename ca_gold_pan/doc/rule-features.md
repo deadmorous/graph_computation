@@ -187,9 +187,19 @@ probability that a random rule with kept runs ranks above a random rule without)
 
 Caution: a series that collapses onto a vertex ends with memory 1 (a uniform field keeps
 every cell's state), so `mf_memory_max` is 1 whenever some non-vertex start collapses, a
-prediction of a vanishing field, not of structure. Rank by it only among rules whose
-non-vertex starts end away from the vertices (e.g. `mf_entropy` above a small value at every
-such start).
+prediction of a vanishing field, not of structure. **`mf_vertex_ends`** counts the non-vertex
+starts whose series ends on a vertex (one share above 1 − 10⁻⁶ at the last step; a cycle
+between uniform fields counts too). Rank by `mf_memory_max` only among rules with
+`mf_vertex_ends` = 0.
+
+**Skip tests** (description key `skip_rules`, stage 0 of a scan; `rule_table.py`): a rule
+for which a test holds makes no runs.
+- `chaotic` (parameters `memory` 0.1, `activity` 0.7): `mf_memory_max` < memory and
+  `mf_activity_min` > activity, i.e. the mean field is noise from every non-vertex start.
+  Raw activity is capped by 1 − Σᵢ pᵢ² ≤ 1 − 1/N (0.5 at two states), so with the default
+  the test hardly acts below four states. On corpus1-5s it holds for 16 % of the rules, whose
+  runs took 12 % of the scan's steps; 0.13 % of those rules' runs were kept by the run-level
+  drop tests, against 3.3 % of all runs (vibe 000013, milestones 2 and 3a).
 
 The mean field is the dynamics without spatial structure. Where a run's measured activity and
 memory match it, the run is noise; where they depart, spatial correlations matter. Calibrating

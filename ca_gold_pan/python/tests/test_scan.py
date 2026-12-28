@@ -81,12 +81,13 @@ def test_template_is_generated():
         "`ca_gold_pan scan template > ca_gold_pan/scans/TEMPLATE.yaml`")
 
 
-@pytest.mark.parametrize("name", ["TEMPLATE", "example-rules", "2n-exhaustive", "3n-uniform"])
+@pytest.mark.parametrize("name", ["TEMPLATE", "example-rules", "2n-exhaustive", "3n-uniform",
+                                  "example-stage0"])
 def test_descriptions_resolve(data_dir, name):
     desc = scan_spec.read_description(SCANS / f"{name}.yaml")
     spec = scan_spec.resolve(desc, RecipeStore())
     runs, exact = spec.expected_runs()
-    assert runs > 0 and exact
+    assert runs > 0 and (exact or spec.skip_rules)     # with skips: an upper bound
     assert spec.total_slots < scan_spec.MAX_SLOTS
 
 
@@ -482,6 +483,58 @@ def test_rule_table_without_dull_runs(data_dir, tmp_path):
     (made2, dull2, known2), = Catalog().connect().sql(
         "SELECT sum(runs), sum(runs_dull), count(dull_vanished) FROM rules").fetchall()
     assert (made2, dull2, known2) == (made, dull, 0)
+
+
+def test_stage0_skip_rules(data_dir, tmp_path):
+    """Stage 0: features in the per-rule table; skipped rules make no runs, their slots are
+    gaps naming the test; the other rules' runs equal those of the scan without stage 0."""
+    store = RecipeStore()
+    plain = scan_mod.start(small_description(tmp_path), store, threads=2, unit_slots=40,
+                           show_progress=False, root=tmp_path / "a")
+    path = small_description(tmp_path, name="staged")
+    path.write_text(path.read_text() + "analysis: cheap\n"
+                    "skip_rules: [{chaotic: {memory: 0.1, activity: 0.46}}]\n")
+    scan = scan_mod.start(path, store, threads=2, unit_slots=40, show_progress=False)
+    spec = scan.spec
+    assert spec.analysis == "cheap" and spec.skip_rules == ("chaotic",)
+    assert spec.to_json()["skip_rules"] == [{"chaotic": {"memory": 0.1, "activity": 0.46}}]
+    assert scan_spec.ScanSpec.from_json(spec.to_json()).hash() == spec.hash()
+
+    rules = {r["rule_slot"]: r for r in Catalog().connect().sql(
+        "SELECT * FROM rules WHERE scan = 'staged'").to_arrow_table().to_pylist()}
+    skipped = {slot for slot, r in rules.items() if r["skipped_by"] is not None}
+    # Two 3n rules are skipped (the mean field: memory < 0.1 and activity > 0.46 at every
+    # non-vertex start): 3n:0-21--01200120012 (activity 0.47) and one family rule (0.54).
+    assert len(skipped) == 2 and {rules[s]["skipped_by"] for s in skipped} == {"chaotic"}
+    for slot, r in rules.items():
+        assert r["analysis"] == "cheap" and r["mf_memory_max"] is not None
+        assert (r["runs"] == 0) == (slot in skipped)
+        assert (r["skipped_by"] is not None) == (
+            r["mf_memory_max"] < 0.1 and r["mf_activity_min"] > 0.46)
+    rows = unit_rows(scan)
+    assert {r["run_index"] // spec.per_rule for r in rows}.isdisjoint(skipped)
+    expected = [r for r in unit_rows(plain) if r["run_index"] // spec.per_rule not in skipped]
+    assert without(rows, "scan") == without(expected, "scan")
+    index = min(skipped) * spec.per_rule
+    with pytest.raises(Gap, match="skipped by the stage-0 test chaotic"):
+        spec.run_at(index)
+    units = [e for e in scan.events() if e["event"] == "unit"]
+    assert sum(e["rules_skipped"]["chaotic"] for e in units) == 2
+    assert spec.expected_runs()[1] is False
+
+
+def test_stage0_description_errors(tmp_path):
+    path = small_description(tmp_path)
+    path.write_text(path.read_text() + "skip_rules: [chaotic]\n")
+    with pytest.raises(DescriptionError, match="skip_rules: needs analysis"):
+        scan_spec.read_description(path)
+    path.write_text(small_description(tmp_path).read_text()
+                    + "analysis: cheap\nskip_rules: [{chaotic: {noise: 1}}]\n")
+    with pytest.raises(DescriptionError, match="no parameters noise"):
+        scan_spec.read_description(path)
+    path.write_text(small_description(tmp_path).read_text() + "analysis: most\n")
+    with pytest.raises(DescriptionError, match="one of full, cheap"):
+        scan_spec.read_description(path)
 
 
 def core_dull(test: str, row: dict) -> bool:

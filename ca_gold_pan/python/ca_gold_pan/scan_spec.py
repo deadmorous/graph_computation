@@ -30,6 +30,7 @@ import yaml
 
 import _ca_gold_pan as core
 
+from ca_gold_pan import rule_table as rule_table_mod
 from ca_gold_pan import run as run_mod
 from ca_gold_pan.run import Rule, RunSpec
 from ca_gold_pan.spec import Protocol
@@ -209,11 +210,25 @@ def _parse_dull_stops(value, where, base):
     return _parse_named(value, where, core.dull_stop_names(), "stop")
 
 
+def _parse_skip_rules(value, where, base):
+    tests = _parse_named(value, where, list(rule_table_mod.SKIP_TESTS), "skip test")
+    for k, (name, params) in enumerate(tests):
+        try:
+            rule_table_mod.check_skip_test(name, params)
+        except ValueError as e:
+            raise _fail(f"{where}[{k}]", str(e)) from None
+    return tests
+
+
 def _named_doc(names, defaults) -> str:
     def fmt(v):
         return f"{v:g}"
     return "; ".join(f"{n} ({', '.join(f'{k} {fmt(v)}' for k, v in defaults(n).items())})"
                      if defaults(n) else n for n in names)
+
+
+def _parse_str_choice(value, where, base):
+    return _str(value, where)
 
 
 def _parse_bool(value, where, base):
@@ -381,6 +396,21 @@ DESCRIPTION = (
           "corpus1: vibe 000011, 3c-2). Stops with their parameters' defaults: "
           f"{_named_doc(core.dull_stop_names(), core.dull_stop_params)}. Default: none.",
           ["vanished", "chaotic"], _parse_dull_stops, required=False),
+    Field("analysis", "string",
+          "Stage 0: the features of each rule from its table alone (ca_gold_pan/doc/"
+          "rule-features.md), written to the per-rule table (rules/, the rules view) with "
+          "each unit. full: all features; cheap: without tilings and stability (their "
+          "columns empty), about 8 times faster. Default: none (the table has only the "
+          "counts; `ca_gold_pan scan rules` can add features later).", "cheap", _parse_str_choice,
+          required=False, choices=rule_table_mod.ANALYSIS_MODES[:2]),
+    Field("skip_rules", "list of test names or {name: {parameter: value}}",
+          "Stage-0 tests over each rule's features, in order; a rule one of them holds for "
+          "makes no runs (its index slots are gaps, the per-rule table names the test in "
+          "skipped_by). Needs analysis. Tests with their parameters' defaults: "
+          + "; ".join(f"{n} ({', '.join(f'{k} {v:g}' for k, v in d.items())}): {doc}"
+                      for n, (d, doc, _) in rule_table_mod.SKIP_TESTS.items())
+          + ". Default: none, every rule runs.",
+          ["chaotic"], _parse_skip_rules, required=False),
 )
 
 
@@ -429,6 +459,9 @@ class Description:
     drop_params: dict = field(default_factory=dict)     # test -> {parameter: value} given
     dull_stops: tuple[str, ...] = ()
     stop_params: dict = field(default_factory=dict)     # stop -> {parameter: value} given
+    analysis: str | None = None                         # stage 0: full, cheap or none
+    skip_rules: tuple[str, ...] = ()
+    skip_params: dict = field(default_factory=dict)     # test -> {parameter: value} given
 
 
 def parse_description(text: str, base_dir: Path) -> Description:
@@ -447,6 +480,9 @@ def parse_description(text: str, base_dir: Path) -> Description:
     check_drop_runs(drop_runs, p["metrics"], "drop_runs")
     stops = d.get("dull_stops", [])
     check_dull_stops(stops, drop, p, "dull_stops")
+    skips = d.get("skip_rules", [])
+    if skips and "analysis" not in d:
+        raise DescriptionError("skip_rules: needs analysis")
     return Description(
         name=d["name"], description=d.get("description", ""), rules=d["rules"],
         flip_sym=d["flip_sym"], inits=d["inits"], sizes=d["sizes"], seeds=d["seeds"],
@@ -454,7 +490,9 @@ def parse_description(text: str, base_dir: Path) -> Description:
                           metrics=tuple(p["metrics"])),
         source=text, drop_runs=drop_runs, keep_dull=d.get("keep_dull", True),
         lookahead=d.get("lookahead", True), drop_params=drop_params,
-        dull_stops=tuple(n for n, _ in stops), stop_params={n: q for n, q in stops if q})
+        dull_stops=tuple(n for n, _ in stops), stop_params={n: q for n, q in stops if q},
+        analysis=d.get("analysis"), skip_rules=tuple(n for n, _ in skips),
+        skip_params={n: q for n, q in skips if q})
 
 
 def check_drop_runs(tests, metrics, where: str) -> None:
@@ -625,8 +663,12 @@ class ScanSpec:
     drop_params: dict = field(default_factory=dict)     # test -> {parameter: value} given
     dull_stops: tuple[str, ...] = ()    # named stops (ca::dull), each of a drop test
     stop_params: dict = field(default_factory=dict)     # stop -> {parameter: value} given
+    analysis: str | None = None         # stage 0 features in the per-rule table: full, cheap
+    skip_rules: tuple[str, ...] = ()    # stage-0 skip tests (rule_table.SKIP_TESTS)
+    skip_params: dict = field(default_factory=dict)     # test -> {parameter: value} given
     index_version: int = INDEX_VERSION
     _offsets: list[int] = field(default_factory=list, repr=False)
+    _skipped: dict = field(default_factory=dict, repr=False, compare=False)  # code -> test
 
     def __post_init__(self):
         self._offsets = []
@@ -678,7 +720,11 @@ class ScanSpec:
             return []
         r0, r1 = start // self.per_rule, (stop - 1) // self.per_rule + 1
         result = []
-        for slot, rule in self.rules(r0, r1):
+        rules = self.rules(r0, r1)
+        if self.skip_rules:
+            reasons = self.skip_reasons([rule.code for _, rule in rules])
+            rules = [x for x, reason in zip(rules, reasons) if reason is None]
+        for slot, rule in rules:
             n = core.parse_rule_code(rule.code)[0]
             base = slot * self.per_rule
             for index in range(max(start, base), min(stop, base + self.per_rule)):
@@ -700,7 +746,11 @@ class ScanSpec:
         if got:
             return got[0][1]
         r, j, _, _ = self.decompose(index)
-        if not self.rules(r, r + 1):
+        rule = self.rules(r, r + 1)
+        if rule and self.skip_rules and (reason := self.skip_reasons([rule[0][1].code])[0]):
+            raise Gap(f"Index {index} is a gap: rule slot {r} ({rule[0][1].code}) is skipped "
+                      f"by the stage-0 test {reason}")
+        if not rule:
             block, offset = next((b, o) for b, o in zip(self.blocks, self._offsets)
                                  if o <= r < o + b.slots)
             raise Gap(f"Index {index} is a gap: rule slot {r} is {block.family} index "
@@ -710,9 +760,18 @@ class ScanSpec:
         raise Gap(f"Index {index} is a gap: recipe {recipe.name or recipe.id[:12]} doesn't "
                   f"apply to the rule's state count")
 
+    def skip_reasons(self, codes: list[str]) -> list[str | None]:
+        """Per rule code, the stage-0 test that skips it, or None (cached)."""
+        todo = [c for c in dict.fromkeys(codes) if c not in self._skipped]
+        if todo:
+            tests = named_items(self.skip_rules, self.skip_params)
+            self._skipped.update(zip(todo, rule_table_mod.skip_reasons(todo, tests)))
+        return [self._skipped[c] for c in codes]
+
     def expected_runs(self, exact_limit: int = 1_000_000) -> tuple[int, bool]:
         """(runs, exact): the number of runs; enum blocks under canonical are counted
-        exactly up to exact_limit slots, estimated (half) beyond."""
+        exactly up to exact_limit slots, estimated (half) beyond. With skip_rules, the runs
+        before skipping (an upper bound, not exact)."""
         total, exact = 0, True
         per_n = {}
         for b in self.blocks:
@@ -733,7 +792,7 @@ class ScanSpec:
             else:
                 count = b.slots
             total += count * per_n[n] * ks
-        return total, exact
+        return total, exact and not self.skip_rules
 
     # ---- JSON
 
@@ -759,13 +818,18 @@ class ScanSpec:
             **({"lookahead": False} if self.drop_runs and not self.lookahead else {}),
             **({"dull_stops": _json_items(self.dull_stops, self.stop_params)}
                if self.dull_stops else {}),
+            # Stage 0, only if given (hashes of specs without it stay).
+            **({"analysis": self.analysis} if self.analysis else {}),
+            **({"skip_rules": _json_items(self.skip_rules, self.skip_params)}
+               if self.skip_rules else {}),
         }
 
     @staticmethod
     def from_json(data: dict) -> ScanSpec:
         keys = {"format", "index_version", "name", "description", "rule_blocks", "flip_sym",
                 "recipes", "sizes", "seeds", "protocol", "unit_slots", "source"}
-        optional = {"drop_runs", "keep_dull", "lookahead", "dull_stops"}
+        optional = {"drop_runs", "keep_dull", "lookahead", "dull_stops", "analysis",
+                    "skip_rules"}
         if not isinstance(data, dict) or not keys <= data.keys() <= keys | optional:
             raise ValueError(f"Not a scan spec: expected keys {', '.join(sorted(keys))} "
                              f"(and optionally {', '.join(sorted(optional))})")
@@ -783,7 +847,9 @@ class ScanSpec:
             source=data["source"], keep_dull=data.get("keep_dull", True),
             lookahead=data.get("lookahead", True),
             **_spec_items("drop_runs", "drop_params", data.get("drop_runs", [])),
-            **_spec_items("dull_stops", "stop_params", data.get("dull_stops", [])))
+            **_spec_items("dull_stops", "stop_params", data.get("dull_stops", [])),
+            analysis=data.get("analysis"),
+            **_spec_items("skip_rules", "skip_params", data.get("skip_rules", [])))
 
     def drop_tests(self) -> list:
         """The drop tests as for core.run_batch."""
@@ -852,4 +918,6 @@ def resolve(desc: Description, store: RecipeStore, unit_slots: int = DEFAULT_UNI
                     seeds=list(desc.seeds), protocol=desc.protocol, unit_slots=unit_slots,
                     source=desc.source, drop_runs=desc.drop_runs, keep_dull=desc.keep_dull,
                     lookahead=desc.lookahead, drop_params=desc.drop_params,
-                    dull_stops=desc.dull_stops, stop_params=desc.stop_params)
+                    dull_stops=desc.dull_stops, stop_params=desc.stop_params,
+                    analysis=desc.analysis, skip_rules=desc.skip_rules,
+                    skip_params=desc.skip_params)

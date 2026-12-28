@@ -1,0 +1,22 @@
+# Stage 0 of a scan (vibe 000013, milestone 3): the features of each rule from its table alone
+# go to the per-rule table (rules/, the catalog view rules), and rules whose mean field is
+# noise from every non-vertex start are skipped before any run (skip_rules). Otherwise like
+# corpus1-5s, on its first 1000 rules: in corpus1-5s the skip test below holds for about 16 %
+# of the rules, saves about 8 % of the run time and lost no tagged run (vibe 000013,
+# milestone 2).
+name: example-stage0
+description: 1000 random 5s rules as in corpus1-5s, with stage 0 (features, chaotic skip).
+rules:
+  - uniform: 5s:0..999
+flip_sym: cover
+inits: [fill-uniform, fill-sparse, pixel-1, patch-5, disk-16]
+sizes: [64]
+seeds: 1
+protocol:
+  steps: 1000
+  time_bins: 16
+  metrics: all
+drop_runs: [{vanished: {period: 64, cells: 64}}, {chaotic: {memory: 0.3}}]
+dull_stops: [vanished, {chaotic: {memory: 0.1}}]
+analysis: cheap
+skip_rules: [{chaotic: {memory: 0.1, activity: 0.7}}]

@@ -150,6 +150,9 @@ struct FeatureOptions final
 ///   `mf_activity_norm_min` (NaN entries ignored). Low memory and high
 ///   activity at every such start: the mean field is noise from anywhere
 ///   but the vertices.
+///   `mf_vertex_ends`: how many of them end on a vertex (one share above
+///   1 - 1e-6 at the last step; a cycle of uniform fields counts): those end
+///   with memory 1, so `mf_memory_max` is 1 when this is positive.
 /// - Tilings: patterns periodic with an a x b tile (a <= b <= 3, shapes
 ///   1x2, 1x3, 2x2, 2x3, 3x3 in this order), not uniform and of no smaller
 ///   shape, one per class under translation, reflection and rotation. A

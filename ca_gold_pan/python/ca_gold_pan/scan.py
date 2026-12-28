@@ -204,6 +204,7 @@ class UnitResult:
     dull: dict[str, int] = field(default_factory=dict)       # per drop test: runs dropped
     stopped: dict[str, int] = field(default_factory=dict)    # per stop: runs it ended
     dropped_tagged: list[list] = field(default_factory=list)  # [run index, test] of tagged ones
+    skipped: dict[str, int] = field(default_factory=dict)    # per skip test: rules it skipped
 
 
 def _arrow(values: np.ndarray, typ: pa.DataType,
@@ -327,7 +328,15 @@ def run_unit(scan: ScanDir, unit: int, store: RecipeStore, schema: pa.Schema, th
     indices = table.column("run_index").to_pylist()
     outcomes = {i: (spec.drop_runs[c] if c >= 0 else None, bool(st >= 0))
                 for i, c, st in zip(indices, codes.tolist(), steps.tolist())}
-    _write(rule_table_mod.unit_table(spec, unit, outcomes), scan.rules_path(unit))
+    rules = rule_table_mod.unit_table(spec, unit, outcomes, analysis=spec.analysis or "none",
+                                      threads=threads)
+    _write(rules, scan.rules_path(unit))
+    if spec.skip_rules:
+        # Rules whose first slot is in this unit (a rule straddling two units counts once).
+        reasons = [reason for slot, reason in zip(rules.column("rule_slot").to_pylist(),
+                                                  rules.column("skipped_by").to_pylist())
+                   if slot * spec.per_rule >= start]
+        result.skipped = {t: reasons.count(t) for t in spec.skip_rules}
     if spec.drop_runs:
         dropped = codes >= 0
         result.dull = {t: int(np.count_nonzero(codes == k))
@@ -456,6 +465,8 @@ def execute(scan: ScanDir, store: RecipeStore, threads: int, event: str,
                     fields["dull_stopped"] = result.stopped
                 if result.dropped_tagged:
                     fields["dropped_tagged"] = result.dropped_tagged
+                if spec.skip_rules:
+                    fields["rules_skipped"] = result.skipped
                 scan.log("unit", unit=unit, runs=n, **fields,
                          seconds=round(time.monotonic() - t0, 3))
                 progress.units_done += 1

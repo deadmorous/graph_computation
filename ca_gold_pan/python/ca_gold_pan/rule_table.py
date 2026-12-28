@@ -20,6 +20,8 @@ Columns:
 - Per drop test t of the scan: `dull_<t>`, runs t dropped; per dull stop t: `stopped_<t>`,
   runs it ended. NULL when unknown: a scan that keeps no dull runs (`keep_dull: false`) and
   whose table was filled afterwards from its files (`scan rules`).
+- `skipped_by`: the stage-0 skip test (description key `skip_rules`) that skipped the rule,
+  which then made no runs; NULL if it ran.
 - `analysis`: which features the row carries: `full`, `cheap` (no tilings, no stability:
   their columns are empty), or NULL (none); `code_version` of the code that wrote the row.
 - The features, under their own names (`rule_nochange`, `mf_memory_max`, ...); NaN is stored
@@ -36,9 +38,51 @@ import pyarrow as pa
 import _ca_gold_pan as core
 
 from ca_gold_pan import columns as columns_mod
-from ca_gold_pan.scan_spec import ScanSpec
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ca_gold_pan.scan_spec import ScanSpec
 
 ANALYSIS_MODES = ("full", "cheap", "none")
+
+# Stage-0 skip tests over a rule's features (description key `skip_rules`): name ->
+# (parameter defaults, definition, predicate of the feature columns and parameters). A rule
+# is skipped by the first test in order that holds.
+SKIP_TESTS = {
+    "chaotic": (
+        {"memory": 0.1, "activity": 0.7},
+        "the mean field is noise from every non-vertex start: mf_memory_max < memory and "
+        "mf_activity_min > activity (raw activity, capped by 1 - 1/N, so the test hardly "
+        "acts below four states; calibrated on corpus1: vibe 000013, milestone 2)",
+        lambda f, q: f["mf_memory_max"] < q["memory"] and f["mf_activity_min"] > q["activity"]),
+}
+
+
+def check_skip_test(name: str, params: dict) -> None:
+    """Raises ValueError unless the test is known and its parameters are its own."""
+    if name not in SKIP_TESTS:
+        raise ValueError(f"unknown skip test {name}; known: {', '.join(SKIP_TESTS)}")
+    unknown = sorted(set(params) - set(SKIP_TESTS[name][0]))
+    if unknown:
+        raise ValueError(f"skip test {name} has no parameters {', '.join(unknown)}; its "
+                         f"parameters: {', '.join(SKIP_TESTS[name][0])}")
+
+
+def skip_reasons(codes: list[str], tests: list, threads: int = 0) -> list[str | None]:
+    """Per rule code, the first skip test that holds, or None. `tests`: names or (name,
+    {parameter: value}). Uses the cheap features (the mean field only)."""
+    if not codes or not tests:
+        return [None] * len(codes)
+    columns = core.rule_features(list(codes), threads=threads, tile_budget=0,
+                                 stability=False)
+    named = [(t, {}) if isinstance(t, str) else t for t in tests]
+    result = []
+    for i in range(len(codes)):
+        f = {k: columns[k][i] for k in ("mf_memory_max", "mf_activity_min")}
+        result.append(next((name for name, given in named
+                            if SKIP_TESTS[name][2](f, {**SKIP_TESTS[name][0], **given})),
+                           None))
+    return result
 # Rule identity columns, as in run rows.
 RULE_COLUMNS = ("rule", "rule_canonical", "rule_flipped", "rule_family", "rule_index",
                 "rule_origin")
@@ -132,6 +176,9 @@ def unit_table(spec: ScanSpec, unit: int, outcomes: dict[int, tuple[str | None, 
     for t, counts in stops.items():
         values[f"stopped_{t}"] = pa.array([counts[s] if per_test_known else None
                                            for s in slots], pa.int64())
+    values["skipped_by"] = pa.array(
+        spec.skip_reasons([r.code for _, r in rules]) if spec.skip_rules else [None] * len(rules),
+        pa.string())
     values["analysis"] = pa.array([None if analysis == "none" else analysis] * len(rules),
                                   pa.string())
     values["code_version"] = pa.array([core.code_version()] * len(rules), pa.string())

@@ -70,7 +70,8 @@ def format_features(code: str, f: dict) -> str:
              + (f", e.g. still {f['tile_still_example']}" if f["tile_still_example"] else ""),
              f"  mean field over non-vertex starts: memory at most {_num(f['mf_memory_max'])}, "
              f"activity at least {_num(f['mf_activity_min'])} "
-             f"(normalized {_num(f['mf_activity_norm_min'])})",
+             f"(normalized {_num(f['mf_activity_norm_min'])}); "
+             f"{f['mf_vertex_ends']} of them end on a vertex",
              "",
              "  state  next  transient  period  seed_birth_min  birth_share  defect_stays  "
              "mf_growth  still  still_mf"]

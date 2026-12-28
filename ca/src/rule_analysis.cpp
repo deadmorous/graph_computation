@@ -614,6 +614,7 @@ auto rule_features(const SumRule& rule, const FeatureOptions& options) -> Record
     auto kind = std::vector<double>{}, per = std::vector<double>{};
     auto ent = std::vector<double>{}, act = std::vector<double>{}, mem = std::vector<double>{};
     auto act_norm = std::vector<double>{}, stable = std::vector<double>{};
+    auto vertex_ends = int64_t{0};
     auto centre_end = std::vector<double>{};
     for (size_t i=0; i<starts.size(); ++i)
     {
@@ -629,6 +630,10 @@ auto rule_features(const SumRule& rule, const FeatureOptions& options) -> Record
             ? fixed_point_stability(table, s.shares.back(), options.steps, i) : NaN);
         if (i == size_t(3 * n))
             centre_end = s.shares.back();
+        // A non-vertex start whose series ends on a uniform field (also a cycle of them).
+        if (i >= size_t(n)
+            && *std::max_element(s.shares.back().begin(), s.shares.back().end()) > 1 - 1e-6)
+            ++vertex_ends;
     }
 
     auto still = std::vector<double>(n), still_mf = std::vector<double>(n);
@@ -669,6 +674,7 @@ auto rule_features(const SumRule& rule, const FeatureOptions& options) -> Record
     record.set("mf_memory_max", memory_max);
     record.set("mf_activity_min", activity_min);
     record.set("mf_activity_norm_min", activity_norm_min);
+    record.set("mf_vertex_ends", vertex_ends);
 
     // Periodic patterns (tilings).
     const auto& set = tile_set(n, options.tile_budget);

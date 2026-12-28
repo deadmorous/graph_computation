@@ -136,6 +136,21 @@ TEST(RuleAnalysis, ParityForgets)
     EXPECT_NEAR(scalar(f, "mf_memory_max"), 0, 1e-9);
     EXPECT_NEAR(scalar(f, "mf_activity_min"), 0.5, 1e-9);
     EXPECT_NEAR(scalar(f, "mf_activity_norm_min"), 1, 1e-9);
+    EXPECT_EQ(scalar(f, "mf_vertex_ends"), 0);
+}
+
+TEST(RuleAnalysis, VertexEnds)
+{
+    // Majority of 3 states collapses onto a vertex from the near and far starts (each
+    // already dominated by one state), so memory_max is 1.
+    auto f = rule_features(ca::parse_rule_code("3n:00000001112222222"));
+    EXPECT_GE(scalar(f, "mf_vertex_ends"), 6);
+    EXPECT_EQ(scalar(f, "mf_memory_max"), 1);
+    auto kind = list(f, "mf_kind");
+    auto ends = 0;
+    for (size_t i=3; i<kind.size(); ++i)
+        ends += list(f, "mf_entropy")[i] < 1e-6;
+    EXPECT_EQ(scalar(f, "mf_vertex_ends"), ends);
 }
 
 TEST(RuleAnalysis, CheapOptions)

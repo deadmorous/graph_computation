@@ -610,3 +610,64 @@ Not now: ordering a scan by rank under a budget; adapting recipes to the feature
   `rules-from-runs`. A row with a `rule` column and no run opens, in a new tab, all the rule's
   runs from `runs_all` (dropped ones too, with `dull_reason` and `dull_step`) with their
   marks; the run view replays a dropped run (it has no stored metrics row).
+
+### 3c as implemented (2026-12-28)
+
+- **`mf_vertex_ends`** (C++, per rule): how many non-vertex starts end on a vertex, i.e. on a
+  uniform field (one share above 1 − 10⁻⁶ at the last step; a cycle between uniform fields
+  counts). Those series end with memory 1, so `mf_memory_max` is 1 whenever this is
+  positive; rank by `mf_memory_max` only where it is 0 (see 3b, "Found while checking").
+- **Description keys** (optional; `TEMPLATE.yaml` documents them):
+  - `analysis: full | cheap`: the features go to the per-rule table with each unit (cheap:
+    no tilings, no stability, their columns empty). Without it the table has only counts.
+  - `skip_rules: [names or {name: {parameter: value}}]`, needs `analysis`: tests over each
+    rule's features, in order; a rule one of them holds for makes no runs. First and only
+    test `chaotic` (`memory` 0.1, `activity` 0.7): `mf_memory_max < memory` and
+    `mf_activity_min > activity` (raw activity, see 3a). Tests live in `rule_table.py`
+    (`SKIP_TESTS`), in Python: they are thresholds over feature columns that come from C++.
+- **Gaps.** A skipped rule's index slots give no run; `run_at` raises a gap whose message
+  names the test (`rule slot r (code) is skipped by the stage-0 test chaotic`). The decision
+  is a pure function of the rule code, computed from the cheap features (identical in their
+  mean-field columns to the full ones), cached per code in the spec. Indices of the other
+  rules are unchanged, so their runs equal those of the same scan without stage 0 (tested).
+- **Records.** `skipped_by` in the per-rule table (NULL if the rule ran; a skipped rule has
+  `runs` 0); unit events count `rules_skipped` per test (a rule straddling two units counts
+  in the unit of its first slot); `expected_runs` at the start is then an upper bound
+  (`expected_exact` false).
+- **Hashes.** Both keys go into `spec.json` only when given, so specs without them keep their
+  hashes and files (the verbatim test stands).
+- **Example**: `ca_gold_pan/scans/example-stage0.yaml`, the first 1000 rules of corpus1-5s
+  with corpus1's drop tests and stops, `analysis: cheap`, `skip_rules: [chaotic]`.
+- Not done: several run stages and entry conditions over earlier run stages (vibe 000011,
+  milestone 4); a per-rule summary of kept runs' metrics (proposed 2026-12-28, for ranking
+  by what the runs did).
+
+### 3d: check on a small scan (2026-12-28)
+
+`example-stage0` against the same description without `analysis` and `skip_rules`, both run
+in a scratch data directory (1000 rules of corpus1-5s × 9 recipes, 32 threads):
+
+| | rules skipped | runs made | runs kept | run time (unit, s) |
+|---|---|---|---|---|
+| without stage 0 | 0 | 9 000 | 359 | 4.65 |
+| with stage 0 | 160 | 7 560 | 359 | 4.60 |
+
+"Runs kept": runs the drop tests did not drop. "Run time": the unit's seconds from the scan
+log. Repeating only the batches of runs three times gave 4.53–4.78 s without and 4.47–4.56 s
+with stage 0, so the difference is within the noise.
+
+- **Nothing kept was lost**: none of the 160 skipped rules had a kept run in the scan
+  without stage 0; the other rules' runs are identical.
+- **Almost no time saved** on this sample: the skipped rules' runs are the cheapest ones, since
+  the chaotic dull stop already ends them at step 250 with only the drop tests' metrics,
+  while the time goes to kept runs (1000 steps, stepped twice, all metrics). The skip saves
+  16 % of the runs but about 1–3 % of the time. Milestone 2's estimate (8 % for corpus1-5s
+  on 1500 rules × 3 seeds) was measured on the batches alone and a different sample; both
+  say the skip matters little while dull stops are on.
+- **Stage-0 cost**: `runs()` with the skip decision 0.1 s per unit of 1000 rules, the per-rule
+  table with cheap features 0.13 s (the cheap features are computed twice, once for the
+  skip and once for the table; could be shared).
+- So at 64 × 64 with stops, `skip_rules` is about bookkeeping rather than speed. It should pay
+  where runs of skipped rules are expensive: without dull stops, on bigger fields (vibe
+  000011, milestone 6), or with many seeds per rule. The features in the per-rule table
+  (`analysis`) are the part with use now.
