@@ -488,7 +488,7 @@
   shape: scalar
   status: active
   since: 2026-12-11
-  doc: "The run's index in its scan (index layout v1: ((rule slot * recipes + recipe) * sizes + size) * seeds + seed); in scan output only."
+  doc: "The run's index in its scan (index layout v1: ((rule slot * recipes + recipe) * sizes + size) * seeds + seed; with run stages, rule slot * slots per rule + the stage's offset + the stage's slot in that layout); in scan output only."
 - id: 61
   name: state_sumsq
   type: f64

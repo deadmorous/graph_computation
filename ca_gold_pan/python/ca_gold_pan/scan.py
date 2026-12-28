@@ -419,6 +419,9 @@ def execute(scan: ScanDir, store: RecipeStore, threads: int, event: str,
     Refuses an unclean revision, or one other than the scan's first session's, unless
     allow_dirty (see revision.py)."""
     spec = scan.spec
+    if spec.stages:
+        raise ValueError("Run stages after the first are not run yet (vibe 000011, "
+                         "milestone 4b)")
     with scan.lock():
         events = scan.events()
         starts = [e for e in events if e["event"] == "start"]
@@ -525,6 +528,9 @@ def start(description: Path, store: RecipeStore, threads: int, dry_run: bool = F
     kwargs = {"unit_slots": unit_slots} if unit_slots else {}
     spec = resolve(desc, store, warn=warn, **kwargs)
     if not dry_run:     # before writing the scan's directory
+        if spec.stages:
+            raise ValueError("Run stages after the first are not run yet (vibe 000011, "
+                             "milestone 4b)")
         revision_mod.require_clean(f"scan {desc.name}", allow_dirty)
     if dry_run:
         print_summary(spec, sys.stdout)
@@ -571,9 +577,18 @@ def print_summary(spec: ScanSpec, out) -> None:
     print(f"  sizes: {', '.join(f'{w}x{h}' for w, h in spec.sizes)}; seeds: "
           f"{len(spec.seeds)}; steps {spec.protocol.steps}, time bins "
           f"{spec.protocol.time_bins}, {len(spec.protocol.metrics)} metrics", file=out)
-    print(f"  index slots: {spec.total_slots}; units: {spec.units} of {spec.unit_slots} slots",
-          file=out)
-    print(f"  runs: {'' if exact else '~'}{runs}", file=out)
+    for k, st in enumerate(spec.stages, start=2):
+        when = ", ".join(n + (" (" + ", ".join(f"{p} {v:g}" for p, v in q.items()) + ")"
+                              if q else "") for n, q in st.when)
+        names = ", ".join(r.name or r.id[:12] for r in st.recipes)
+        print(f"  stage {k}, entered by any of: {when}; recipes {names}; sizes "
+              f"{', '.join(f'{w}x{h}' for w, h in st.sizes)}; seeds {len(st.seeds)}; steps "
+              f"{spec.stage_steps(k)}", file=out)
+    print(f"  index slots: {spec.total_slots}"
+          f"{f' ({spec.per_rule} per rule)' if spec.stages else ''}; units: {spec.units} of "
+          f"{spec.unit_slots} slots", file=out)
+    print(f"  runs: {'' if exact else '~'}{runs}"
+          f"{' if every rule entered every stage' if spec.stages else ''}", file=out)
     if spec.drop_runs:
         def named(names, params):
             return ", ".join(n + (" (" + ", ".join(f"{k} {v:g}" for k, v in params[n].items())
@@ -591,7 +606,7 @@ def estimate_time(spec: ScanSpec, store: RecipeStore, threads: int, out) -> None
     runs, start = [], 0
     while len(runs) < want and start < spec.total_slots:
         stop = min(spec.total_slots, start + spec.unit_slots)
-        runs += [r for _, r in spec.runs(start, stop)]
+        runs += [r for _, r in spec.runs(start, stop, stage=1)]
         start = stop
     runs = runs[:want]
     if not runs:
@@ -603,9 +618,14 @@ def estimate_time(spec: ScanSpec, store: RecipeStore, threads: int, out) -> None
                                  dull_stops=spec.stops()):
         pass
     rate = len(runs) / (time.monotonic() - t0)
-    total, exact = spec.expected_runs()
+    if spec.stages:     # later stages' runs depend on the outcomes: stage 1 only
+        total = sum(1 for u in range(spec.units) for _ in spec.runs(*spec.unit_range(u),
+                                                                    stage=1))
+        exact, what = not spec.skip_rules, " of stage 1"
+    else:
+        (total, exact), what = spec.expected_runs(), ""
     seconds = round(total / rate)
-    print(f"  timing batch: {len(runs)} runs, {rate:.0f} runs/s; estimated time "
+    print(f"  timing batch: {len(runs)} runs, {rate:.0f} runs/s; estimated time{what} "
           f"{'' if exact else '~'}{datetime.timedelta(seconds=seconds)}", file=out)
 
 

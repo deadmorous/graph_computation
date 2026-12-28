@@ -227,6 +227,18 @@ ca_gold_pan show --run my-scan:1234               # replay run 1234 of the scan
   [`doc/rule-features.md`](doc/rule-features.md). A skip trades runs for time per
   experiment; see [`scans/example-stage0.yaml`](scans/example-stage0.yaml). Without these
   keys a spec is unchanged (same hash).
+- **Run stages** (in progress: vibe 000011, milestone 4; described and indexed, not run yet):
+  `inits`, `sizes` and `seeds` are run stage 1; `stages:` lists later stages, each with its
+  own `inits`, optional `sizes`, `seeds`, `steps`, and an entry `when`: named run tests
+  (`kept`, `moving_quiet`, `late_settle`: `python/ca_gold_pan/run_tests.py`, documented in
+  `TEMPLATE.yaml`) with `runs: k`, entering the rule when k of its earlier runs pass one. A
+  rule's index slots are those of every stage in stage order (one stage: today's indices), a
+  unit then holds whole rules, and every slot's run is defined by the spec (replay works for
+  stages not entered). `scan start` refuses such descriptions until milestone 4b; `--dry-run`
+  shows the stages.
+- **Gaps** say what to open instead: a non-canonical table names its code, its twin and the
+  twin's index; a rule skipped by stage 0 names the trajectory key of the run, which the UI
+  opens as `#/view?key=…`.
 
 ### Marks (tags), comments and SQL
 

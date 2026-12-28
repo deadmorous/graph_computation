@@ -1,6 +1,7 @@
 """Tests of scans: descriptions, the template, run indices, units, resume, replay by run id."""
 
 import json
+import re
 from pathlib import Path
 
 import duckdb
@@ -535,6 +536,153 @@ def test_stage0_description_errors(tmp_path):
     path.write_text(small_description(tmp_path).read_text() + "analysis: most\n")
     with pytest.raises(DescriptionError, match="one of full, cheap"):
         scan_spec.read_description(path)
+
+
+STAGES = """\
+stages:
+  - when: [{moving_quiet: {runs: 1}}, {late_settle: {from_step: 20}}]
+    inits: [fill-uniform, {outer2}]
+    sizes: [32]
+    seeds: 1..3
+    steps: 60
+  - when: [kept]
+    inits: [pixel-1]
+"""
+
+
+def staged_description(tmp_path: Path, flip_sym: str = "canonical") -> Path:
+    path = small_description(tmp_path, flip_sym, name="staged")
+    path.write_text(path.read_text() + STAGES.replace("{outer2}", outer2_recipe(tmp_path).name))
+    return path
+
+
+@pytest.mark.parametrize("flip_sym", ["cover", "canonical", "off"])
+def test_stages_index_layout(data_dir, tmp_path, flip_sym):
+    """Run stages: a rule's slots are those of every stage in stage order; stage 1's are
+    those of the description without stages; every index gives its run or a gap."""
+    store = RecipeStore()
+    plain = scan_spec.resolve(scan_spec.read_description(small_description(tmp_path,
+                                                                            flip_sym)), store)
+    spec = scan_spec.resolve(scan_spec.read_description(staged_description(tmp_path,
+                                                                           flip_sym)), store)
+    s1 = plain.per_rule
+    assert spec.stage_slots == [s1, len(spec.stages[0].recipes) * 1 * 3,
+                                len(spec.stages[1].recipes) * 2 * 2]
+    assert spec.per_rule == sum(spec.stage_slots)
+    assert spec.stage_steps(1) == 30 and spec.stage_steps(2) == 60 and spec.stage_steps(3) == 30
+    assert spec.stages[0].seeds == (1, 2, 3) and spec.stages[1].sizes == ((24, 24), (20, 16))
+    assert spec.unit_slots % spec.per_rule == 0
+    assert spec.expected_runs()[1] is False
+
+    # Stage 1 of each rule equals the scan without stages, moved to the rule's new base.
+    def moved(index):
+        r, s = divmod(index, s1)
+        return r * spec.per_rule + s
+    assert spec.runs(0, spec.total_slots, stage=1) == [
+        (moved(i), run) for i, run in plain.runs(0, plain.total_slots)]
+    # All stages together, in index order; each index's place and run.
+    every = spec.runs(0, spec.total_slots)
+    assert [i for i, _ in every] == sorted(i for i, _ in every)
+    assert sorted(every) == sorted(sum((spec.runs(0, spec.total_slots, stage=k)
+                                        for k in (1, 2, 3)), []))
+    runs = dict(every)
+    for index in range(spec.total_slots):
+        place = spec.locate(index)
+        recipes, sizes, seeds = spec.stage_layout(place.stage)
+        if index in runs:
+            run = spec.run_at(index)
+            assert run == runs[index]
+            assert run.recipe_id == recipes[place.recipe].id
+            assert (run.width, run.height) == sizes[place.size] and run.seed == seeds[place.seed]
+        else:
+            with pytest.raises(Gap, match="non-canonical|doesn't apply"):
+                spec.run_at(index)
+
+    assert scan_spec.ScanSpec.from_json(spec.to_json()) == spec
+    assert scan_spec.ScanSpec.from_json(spec.to_json()).hash() == spec.hash()
+    assert spec.to_json()["stages"][0]["when"] == [{"moving_quiet": {"runs": 1.0}},
+                                                   {"late_settle": {"from_step": 20.0}}]
+    assert "stages" not in plain.to_json()
+
+
+def test_stages_not_run_yet(data_dir, tmp_path):
+    with pytest.raises(ValueError, match="not run yet"):
+        scan_mod.start(staged_description(tmp_path), RecipeStore(), threads=2,
+                       show_progress=False)
+    assert not (data_dir / "scans" / "staged").exists()
+
+
+def test_template_stages_parse(tmp_path):
+    """The template's commented-out stages, uncommented, are a valid description."""
+    text = (SCANS / "TEMPLATE.yaml").read_text()
+    head, _, tail = text.partition("# stages:\n")
+    block = "stages:\n" + "".join(line[2:] + "\n" for line in tail.splitlines())
+    desc = scan_spec.parse_description(head + block, SCANS)
+    assert len(desc.stages) == 1 and desc.stages[0].steps == 4000
+    assert [n for n, _ in desc.stages[0].when] == ["moving_quiet", "late_settle"]
+
+
+@pytest.mark.parametrize("edit, message", [
+    ("  - when: [kept]\n    inits: [pixel-1]\n    seeds: 1..2\n    size: [8]\n",
+     "unknown size"),
+    ("  - when: [fast]\n    inits: [pixel-1]\n", "unknown run test fast"),
+    ("  - when: [{kept: {runs: 0}}]\n    inits: [pixel-1]\n", "whole number >= 1"),
+    ("  - when: [{kept: {runs: 1.5}}]\n    inits: [pixel-1]\n", "whole number >= 1"),
+    ("  - when: [{late_settle: {cells: 3}}]\n    inits: [pixel-1]\n", "no parameters cells"),
+    ("  - when: []\n    inits: [pixel-1]\n", "non-empty list"),
+    ("  - inits: [pixel-1]\n", "missing when"),
+])
+def test_stages_description_errors(tmp_path, edit, message):
+    path = small_description(tmp_path)
+    path.write_text(path.read_text() + "stages:\n" + edit)
+    with pytest.raises(DescriptionError, match=message):
+        scan_spec.read_description(path)
+
+
+def test_stage_run_test_needs_its_metrics(tmp_path):
+    path = small_description(tmp_path)
+    path.write_text(path.read_text().replace("metrics: all", "metrics: [global_cycle]")
+                    + "stages:\n  - when: [moving_quiet]\n    inits: [pixel-1]\n")
+    with pytest.raises(DescriptionError, match="needs metrics state_entropy, shift_matching"):
+        scan_spec.read_description(path)
+
+
+def test_gap_messages_say_what_to_open(data_dir, tmp_path):
+    """A non-canonical slot names its code, its twin and the twin's index; a slot of a rule
+    skipped by stage 0 names the trajectory of its run."""
+    store = RecipeStore()
+    spec = scan_spec.resolve(scan_spec.read_description(small_description(tmp_path)), store)
+    gaps = []
+    for index in range(spec.total_slots):
+        try:
+            spec.run_at(index)
+        except Gap as e:
+            if "non-canonical" in str(e):
+                gaps.append((index, str(e)))
+    assert gaps
+    for index, message in gaps:
+        code = re.search(r"\((2n:[^)]*)\), a non-canonical", message).group(1)
+        twin = re.search(r"its twin (\S+) runs instead", message).group(1)
+        assert core.canonical_rule(code)[0] == twin and twin != code
+        found = re.search(r"at index (\d+)", message)
+        if found:
+            assert spec.run_at(int(found.group(1))).rule.code == twin
+        else:
+            assert "(not in this scan)" in message
+    assert any("at index" in m for _, m in gaps) or all("not in" in m for _, m in gaps)
+
+    path = small_description(tmp_path, name="skipping")
+    path.write_text(path.read_text() + "analysis: cheap\n"
+                    "skip_rules: [{chaotic: {memory: 0.1, activity: 0.46}}]\n")
+    spec = scan_spec.resolve(scan_spec.read_description(path), store)
+    skipped = [i for i in range(spec.total_slots) if not spec.runs(i, i + 1)
+               and spec.locate(i).rule_slot in {
+                   s for s, rule in spec.rules(0, spec.rule_slots)
+                   if spec.skip_reasons([rule.code])[0]}]
+    assert skipped
+    with pytest.raises(Gap, match=r"skipped by the stage-0 test chaotic; its run, not made: "
+                                  r"trajectory 3n:\S+\|[0-9a-f]+\|\d+x\d+\|\d"):
+        spec.run_at(skipped[0])
 
 
 def core_dull(test: str, row: dict) -> bool:

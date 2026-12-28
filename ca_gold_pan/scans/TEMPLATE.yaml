@@ -109,3 +109,32 @@ analysis: cheap
 # capped by 1 - 1/N, so the test hardly acts below four states; calibrated on corpus1: vibe
 # 000013, milestone 2). Default: none, every rule runs.
 skip_rules: [chaotic]
+
+# stages: list of mappings, optional. Run stages after the first (inits, sizes and seeds above
+# are run stage 1): each stage's runs of a rule are made only if the rule passes the stage's
+# entry `when` after the earlier stages. Drop tests, dull stops, time bins and metrics are the
+# scan's. A rule's index slots are those of every stage, in stage order; slots of a stage the
+# rule did not enter are runs not made (the per-rule table says which stages it entered).
+# Units then hold whole rules. Default: none, one run stage.
+# stages:
+#     # when: list of run test names or {name: {parameter: value}}. Entry: the rule enters this
+#     # stage when, for any one entry, at least `runs` (default 1) runs of its earlier stages
+#     # pass the run test. Run tests with their parameters' defaults: kept: the run was kept (no
+#     # drop test dropped it); moving_quiet (background 0.85, margin 0.3): something moves
+#     # rigidly over a quiet background (metrics.md, "Reading the metrics together"): a kept run
+#     # with no global cycle (cycle_period 0), the most common state on at least `background` of
+#     # the last frame (dominant_state_frac_final), and the best shifted match at least `margin`
+#     # above the unshifted one (shift_match_final - shift_match_zero_final); reads the last
+#     # frame only; late_settle (from_step 500): a long transient: the field first repeats at
+#     # step `from_step` or later (cycle_start); dropped runs count too (a run ended by the
+#     # vanished stop at its dull_step).
+#   - when: [{moving_quiet: {runs: 1}}, {late_settle: {from_step: 500}}]
+#     # inits: list of strings. The stage's initial-state recipes, as inits above.
+#     inits: [fill-uniform]
+#     # sizes: list of N or WxH, optional. The stage's field sizes. Default: sizes above.
+#     sizes: [256]
+#     # seeds: string or integer, optional. The stage's seeds. Default: seeds above.
+#     seeds: 1..2
+#     # steps: integer >= 1, optional. Steps per run of the stage. Default: the protocol's
+#     # steps.
+#     steps: 4000

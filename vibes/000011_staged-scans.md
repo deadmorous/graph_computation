@@ -834,6 +834,38 @@ aggressive entry test passing for a narrow set.
 - If this finds no non-trivial dynamics, other metrics and initial states are a separate
   topic.
 
+### 4a as implemented (2026-12-28)
+
+- **Description**: key `stages`, a list of mappings with `when` (required), `inits`
+  (required), `sizes`, `seeds` (default: the top-level ones) and `steps` (default: the
+  protocol's). In `TEMPLATE.yaml` it is shown commented out (a test uncomments and parses
+  it). Errors: unknown run test or parameter, `runs` not a whole number ≥ 1, a run test whose
+  metrics the protocol does not measure, dull stops invalid with the stage's steps.
+- **Run tests** (`ca_gold_pan/python/ca_gold_pan/run_tests.py`): `kept`, `moving_quiet`
+  (`background` 0.85, `margin` 0.3), `late_settle` (`from_step` 500), each with its doc,
+  defaults, the metrics it reads and a vectorized predicate over a batch's columns (used in
+  4b). `late_settle` takes a run ended by the vanished stop at its `dull_step` (its
+  `cycle_start` is not stored; the step is an upper bound of the cycle's start).
+- **Spec**: `ScanSpec.stages` (`Stage`: when, recipes, sizes, seeds, steps), in `spec.json`
+  only when given (one-stage specs keep their hashes). `stage_slots`, `stage_offsets`,
+  `per_rule` (their sum), `locate(index)` → rule slot, stage, recipe, size, seed;
+  `stage_layout(k)`, `stage_steps(k)`; `runs(start, stop, stage=None)` lists the runs of every
+  stage or of one. `resolve` rounds `unit_slots` down to a multiple of the slots per rule
+  (corpus1-5s with the planned stage 2: 15 slots per rule, units of 65 535).
+  `expected_runs` with stages: every rule entering every stage (an upper bound); the
+  dry run's time estimate is of stage 1 only.
+- **Not run yet**: `scan start` refuses a description with `stages` before writing anything
+  (milestone 4b).
+- **Gap messages**: corpus1-2s:1295 now reads "rule slot 47 is sum9-enum/v1 index 47
+  (2s:-0-1000000), a non-canonical table; its twin 2s:1111110-1- runs instead, at index
+  1367981 (rule slot 50665)" ("(not in this scan)" when the twin's family index is outside
+  the block); a rule skipped by stage 0: "…skipped by the stage-0 test chaotic; its run, not
+  made: trajectory <key>", which the UI opens as `#/view?key=<key>`.
+- Tests: `test_stages_index_layout` (three flip modes: stage 1 equals the scan without
+  stages, moved to the new bases; every index's place, run or gap; JSON round trip),
+  `test_stages_not_run_yet`, `test_template_stages_parse`, `test_stages_description_errors`,
+  `test_stage_run_test_needs_its_metrics`, `test_gap_messages_say_what_to_open`.
+
 ### Not in milestone 4
 
 Adaptation (stage parameters from stage-0 features), several sizes in sequence within a

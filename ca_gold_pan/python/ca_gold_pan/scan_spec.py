@@ -13,6 +13,11 @@ See vibes/000003_scanner-plan.md, "M3 in detail".
   `index = ((r * J + j) * K + k) * L + l`. A slot gives no run (a gap) for a non-canonical
   table of `sum9-enum/v1` (unless `flip_sym: off`) and for a recipe that doesn't apply to the
   rule's state count. Index -> run is arithmetic.
+- **Run stages** (vibe 000011, milestone 4): the top-level recipes, sizes and seeds are run
+  stage 1; `stages` adds later ones, each entered by run tests over the rule's earlier runs.
+  A rule's S slots are the stages' slots in stage order, `index = r * S + s`, each stage's
+  slots laid out as above; with one stage this is layout v1 unchanged. Every slot's run is
+  defined by the spec, whether its stage was entered or not.
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ import _ca_gold_pan as core
 
 from ca_gold_pan import rule_table as rule_table_mod
 from ca_gold_pan import run as run_mod
+from ca_gold_pan import run_tests as run_tests_mod
 from ca_gold_pan.run import Rule, RunSpec
 from ca_gold_pan.spec import Protocol
 from ca_gold_pan.store import RecipeStore
@@ -73,7 +79,8 @@ class Field:
     choices: tuple[str, ...] = ()
     fields: tuple["Field", ...] = ()          # for a mapping: its keys
     alternatives: tuple["Field", ...] = ()    # for a list of one-key items: the item kinds
-    in_template: bool = True                  # alternatives: active (or commented out)
+    in_template: bool = True                  # alternatives, keys: active (or commented out)
+    item_fields: tuple["Field", ...] = ()     # for a list of mappings: the items' keys
 
 
 def _fail(where: str, message: str) -> DescriptionError:
@@ -220,6 +227,16 @@ def _parse_skip_rules(value, where, base):
     return tests
 
 
+def _parse_when(value, where, base):
+    entries = _parse_named(value, where, list(run_tests_mod.RUN_TESTS), "run test")
+    for k, (name, params) in enumerate(entries):
+        try:
+            run_tests_mod.check_entry(name, params)
+        except ValueError as e:
+            raise _fail(f"{where}[{k}]", str(e)) from None
+    return entries
+
+
 def _named_doc(names, defaults) -> str:
     def fmt(v):
         return f"{v:g}"
@@ -344,6 +361,29 @@ PROTOCOL = (
           _parse_metrics),
 )
 
+STAGE = (
+    Field("when", "list of run test names or {name: {parameter: value}}",
+          "Entry: the rule enters this stage when, for any one entry, at least `runs` (default "
+          "1) runs of its earlier stages pass the run test. Run tests with their parameters' "
+          f"defaults: {run_tests_mod.entry_doc()}.",
+          [{"moving_quiet": {"runs": 1}}, {"late_settle": {"from_step": 500}}], _parse_when),
+    Field("inits", "list of strings", "The stage's initial-state recipes, as inits above.",
+          ["fill-uniform"], _parse_inits),
+    Field("sizes", "list of N or WxH", "The stage's field sizes. Default: sizes above.",
+          [256], _parse_sizes, required=False),
+    Field("seeds", "string or integer", "The stage's seeds. Default: seeds above.", "1..2",
+          _parse_seeds, required=False),
+    Field("steps", "integer >= 1",
+          "Steps per run of the stage. Default: the protocol's steps.", 4000, _parse_steps,
+          required=False),
+)
+
+
+def _parse_stages(value, where, base):
+    return [parse_mapping(item, STAGE, f"{where}[{k}]", base)
+            for k, item in enumerate(_list(value, where))]
+
+
 DESCRIPTION = (
     Field("name", "string",
           "The scan's name and id: lower-case letters, digits, '.' and '-'. Unique in the "
@@ -411,6 +451,14 @@ DESCRIPTION = (
                       for n, (d, doc, _) in rule_table_mod.SKIP_TESTS.items())
           + ". Default: none, every rule runs.",
           ["chaotic"], _parse_skip_rules, required=False),
+    Field("stages", "list of mappings",
+          "Run stages after the first (inits, sizes and seeds above are run stage 1): each "
+          "stage's runs of a rule are made only if the rule passes the stage's entry `when` "
+          "after the earlier stages. Drop tests, dull stops, time bins and metrics are the "
+          "scan's. A rule's index slots are those of every stage, in stage order; slots of a "
+          "stage the rule did not enter are runs not made (the per-rule table says which "
+          "stages it entered). Units then hold whole rules. Default: none, one run stage.",
+          None, _parse_stages, required=False, item_fields=STAGE, in_template=False),
 )
 
 
@@ -462,6 +510,16 @@ class Description:
     analysis: str | None = None                         # stage 0: full, cheap or none
     skip_rules: tuple[str, ...] = ()
     skip_params: dict = field(default_factory=dict)     # test -> {parameter: value} given
+    stages: tuple[StageDesc, ...] = ()                  # run stages after the first
+
+
+@dataclass(frozen=True)
+class StageDesc:
+    when: tuple[tuple[str, dict], ...]      # (run test, {parameter: value} given)
+    inits: list[str]
+    sizes: list[tuple[int, int]]
+    seeds: list[int]
+    steps: int | None                       # None: the protocol's steps
 
 
 def parse_description(text: str, base_dir: Path) -> Description:
@@ -483,6 +541,21 @@ def parse_description(text: str, base_dir: Path) -> Description:
     skips = d.get("skip_rules", [])
     if skips and "analysis" not in d:
         raise DescriptionError("skip_rules: needs analysis")
+    stages = []
+    for k, st in enumerate(d.get("stages", [])):
+        where = f"stages[{k}]"
+        for name, _ in st["when"]:
+            missing = [m for m in run_tests_mod.RUN_TESTS[name].metrics
+                       if m not in p["metrics"]]
+            if missing:
+                raise _fail(f"{where}.when", f"run test {name} needs metrics "
+                                             f"{', '.join(missing)}, which the protocol "
+                                             f"doesn't measure")
+        if "steps" in st:
+            check_dull_stops(stops, drop, {**p, "steps": st["steps"]}, f"{where}.steps")
+        stages.append(StageDesc(
+            when=tuple(st["when"]), inits=st["inits"], sizes=st.get("sizes", d["sizes"]),
+            seeds=st.get("seeds", d["seeds"]), steps=st.get("steps")))
     return Description(
         name=d["name"], description=d.get("description", ""), rules=d["rules"],
         flip_sym=d["flip_sym"], inits=d["inits"], sizes=d["sizes"], seeds=d["seeds"],
@@ -492,7 +565,7 @@ def parse_description(text: str, base_dir: Path) -> Description:
         lookahead=d.get("lookahead", True), drop_params=drop_params,
         dull_stops=tuple(n for n, _ in stops), stop_params={n: q for n, q in stops if q},
         analysis=d.get("analysis"), skip_rules=tuple(n for n, _ in skips),
-        skip_params={n: q for n, q in skips if q})
+        skip_params={n: q for n, q in skips if q}, stages=tuple(stages))
 
 
 def check_drop_runs(tests, metrics, where: str) -> None:
@@ -568,6 +641,14 @@ def _field_lines(f: Field, indent: str) -> list[str]:
         lines.append(f"{indent}{f.key}:")
         for sub in f.fields:
             lines += _field_lines(sub, indent + "  ")
+    elif f.item_fields:
+        lines.append(f"{indent}{f.key}:")
+        for k, sub in enumerate(f.item_fields):
+            sub_lines = _field_lines(sub, indent + "    ")
+            if k == 0:      # the item's dash on its first key (after that key's comment)
+                last = sub_lines[-1]
+                sub_lines[-1] = f"{indent}  - {last.lstrip()}"
+            lines += sub_lines
     elif f.alternatives:
         lines.append(f"{indent}{f.key}:")
         for alt in f.alternatives:
@@ -583,7 +664,10 @@ def _field_lines(f: Field, indent: str) -> list[str]:
 def template() -> str:
     lines = [TEMPLATE_HEADER]
     for f in DESCRIPTION:
-        lines += _field_lines(f, "")
+        got = _field_lines(f, "")
+        if not f.in_template and not f.alternatives:    # an optional key shown commented out
+            got = [line if line.startswith("#") else "# " + line for line in got]
+        lines += got
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
@@ -645,6 +729,54 @@ class Gap(ValueError):
     """An index that gives no run."""
 
 
+@dataclass(frozen=True)
+class Stage:
+    """A run stage after the first: entered by `when`, with its own slots."""
+    when: tuple[tuple[str, dict], ...]      # (run test, {parameter: value} given)
+    recipes: tuple[SpecRecipe, ...]
+    sizes: tuple[tuple[int, int], ...]
+    seeds: tuple[int, ...]
+    steps: int | None = None                # None: the protocol's steps
+
+    @property
+    def slots(self) -> int:
+        return len(self.recipes) * len(self.sizes) * len(self.seeds)
+
+    def to_json(self) -> dict:
+        return {"when": [{n: q} if q else n for n, q in self.when],
+                "recipes": [_recipe_json(r) for r in self.recipes],
+                "sizes": [list(x) for x in self.sizes], "seeds": list(self.seeds),
+                **({"steps": self.steps} if self.steps is not None else {})}
+
+    @staticmethod
+    def from_json(data: dict) -> Stage:
+        when = tuple((n, dict(q)) for n, q in
+                     (next(iter(x.items())) if isinstance(x, dict) else (x, {})
+                      for x in data["when"]))
+        return Stage(when=when, recipes=tuple(_recipe_from_json(r) for r in data["recipes"]),
+                     sizes=tuple(tuple(x) for x in data["sizes"]),
+                     seeds=tuple(data["seeds"]), steps=data.get("steps"))
+
+
+def _recipe_json(r: SpecRecipe) -> dict:
+    return {"id": r.id, "name": r.name, "state_counts": list(r.state_counts)}
+
+
+def _recipe_from_json(r: dict) -> SpecRecipe:
+    return SpecRecipe(r["id"], r["name"], tuple(r["state_counts"]))
+
+
+@dataclass(frozen=True)
+class SlotPlace:
+    """Where an index lies: rule slot, stage (1, 2, ...), and recipe, size and seed
+    positions within the stage."""
+    rule_slot: int
+    stage: int
+    recipe: int
+    size: int
+    seed: int
+
+
 @dataclass
 class ScanSpec:
     name: str
@@ -666,6 +798,7 @@ class ScanSpec:
     analysis: str | None = None         # stage 0 features in the per-rule table: full, cheap
     skip_rules: tuple[str, ...] = ()    # stage-0 skip tests (rule_table.SKIP_TESTS)
     skip_params: dict = field(default_factory=dict)     # test -> {parameter: value} given
+    stages: list[Stage] = field(default_factory=list)   # run stages after the first
     index_version: int = INDEX_VERSION
     _offsets: list[int] = field(default_factory=list, repr=False)
     _skipped: dict = field(default_factory=dict, repr=False, compare=False)  # code -> test
@@ -677,13 +810,21 @@ class ScanSpec:
             self._offsets.append(total)
             total += b.slots
         self.rule_slots = total
-        self.per_rule = len(self.recipes) * len(self.sizes) * len(self.seeds)
+        # Slots per rule of each run stage (stage 1 first), and where each begins.
+        self.stage_slots = [len(self.recipes) * len(self.sizes) * len(self.seeds)] + [
+            st.slots for st in self.stages]
+        self.stage_offsets = [sum(self.stage_slots[:k]) for k in range(len(self.stage_slots))]
+        self.per_rule = sum(self.stage_slots)
         self.total_slots = self.rule_slots * self.per_rule
         if self.total_slots >= MAX_SLOTS:
             raise ValueError(f"The scan has {self.total_slots} index slots; at most 2^63 - 1 "
                              f"(rules x recipes x sizes x seeds)")
         if self.unit_slots < 1:
             raise ValueError("unit_slots must be positive")
+        if self.stages and self.unit_slots % self.per_rule:
+            raise ValueError(f"With run stages a unit holds whole rules: unit_slots "
+                             f"({self.unit_slots}) must be a multiple of the slots per rule "
+                             f"({self.per_rule})")
 
     @property
     def canonical(self) -> bool:
@@ -696,12 +837,27 @@ class ScanSpec:
     def unit_range(self, unit: int) -> tuple[int, int]:
         return unit * self.unit_slots, min((unit + 1) * self.unit_slots, self.total_slots)
 
-    def decompose(self, index: int) -> tuple[int, int, int, int]:
-        """index -> (rule slot, recipe, size, seed) positions."""
-        rest, l = divmod(index, len(self.seeds))
-        rest, k = divmod(rest, len(self.sizes))
-        r, j = divmod(rest, len(self.recipes))
-        return r, j, k, l
+    def stage_layout(self, stage: int) -> tuple[tuple, tuple, tuple]:
+        """(recipes, sizes, seeds) of run stage 1, 2, ..."""
+        if stage == 1:
+            return tuple(self.recipes), tuple(self.sizes), tuple(self.seeds)
+        st = self.stages[stage - 2]
+        return st.recipes, st.sizes, st.seeds
+
+    def stage_steps(self, stage: int) -> int:
+        """Steps per run of run stage 1, 2, ..."""
+        steps = self.stages[stage - 2].steps if stage > 1 else None
+        return self.protocol.steps if steps is None else steps
+
+    def locate(self, index: int) -> SlotPlace:
+        """Where an index lies (rule slot, stage, recipe, size, seed)."""
+        r, s = divmod(index, self.per_rule)
+        stage = next(k for k in range(len(self.stage_slots), 0, -1)
+                     if self.stage_offsets[k - 1] <= s)
+        recipes, sizes, seeds = self.stage_layout(stage)
+        rest, l = divmod(s - self.stage_offsets[stage - 1], len(seeds))
+        j, k = divmod(rest, len(sizes))
+        return SlotPlace(r, stage, j, k, l)
 
     def rules(self, start: int, stop: int) -> list[tuple[int, Rule]]:
         """(rule slot, rule) for rule slots start..stop-1 that give a rule."""
@@ -714,8 +870,11 @@ class ScanSpec:
                                                       self.canonical)]
         return result
 
-    def runs(self, start: int, stop: int) -> list[tuple[int, RunSpec]]:
-        """(index, run) for the indices start..stop-1 that give a run, in index order."""
+    def runs(self, start: int, stop: int, stage: int | None = None
+             ) -> list[tuple[int, RunSpec]]:
+        """(index, run) for the indices start..stop-1 that give a run, in index order; only
+        those of run stage `stage` if given. Runs of every stage are listed whether the rule
+        enters the stage or not (that is decided by the earlier stages' outcomes)."""
         if start >= stop:
             return []
         r0, r1 = start // self.per_rule, (stop - 1) // self.per_rule + 1
@@ -724,17 +883,21 @@ class ScanSpec:
         if self.skip_rules:
             reasons = self.skip_reasons([rule.code for _, rule in rules])
             rules = [x for x, reason in zip(rules, reasons) if reason is None]
+        stages = range(1, len(self.stage_slots) + 1) if stage is None else [stage]
         for slot, rule in rules:
             n = core.parse_rule_code(rule.code)[0]
-            base = slot * self.per_rule
-            for index in range(max(start, base), min(stop, base + self.per_rule)):
-                _, j, k, l = self.decompose(index)
-                recipe = self.recipes[j]
-                if n not in recipe.state_counts:
-                    continue
-                width, height = self.sizes[k]
-                result.append((index, RunSpec(rule, recipe.id, recipe.name, width, height,
-                                              self.seeds[l])))
+            for st in stages:
+                recipes, sizes, seeds = self.stage_layout(st)
+                base = slot * self.per_rule + self.stage_offsets[st - 1]
+                for index in range(max(start, base), min(stop, base + self.stage_slots[st - 1])):
+                    rest, l = divmod(index - base, len(seeds))
+                    j, k = divmod(rest, len(sizes))
+                    recipe = recipes[j]
+                    if n not in recipe.state_counts:
+                        continue
+                    width, height = sizes[k]
+                    result.append((index, RunSpec(rule, recipe.id, recipe.name, width, height,
+                                                  seeds[l])))
         return result
 
     def run_at(self, index: int) -> RunSpec:
@@ -745,20 +908,53 @@ class ScanSpec:
         got = self.runs(index, index + 1)
         if got:
             return got[0][1]
-        r, j, _, _ = self.decompose(index)
+        place = self.locate(index)
+        r = place.rule_slot
         rule = self.rules(r, r + 1)
         if rule and self.skip_rules and (reason := self.skip_reasons([rule[0][1].code])[0]):
+            run = self._unfiltered_run(rule[0][1], place)
+            key = f"; its run, not made: trajectory {run.trajectory.key}" if run else ""
             raise Gap(f"Index {index} is a gap: rule slot {r} ({rule[0][1].code}) is skipped "
-                      f"by the stage-0 test {reason}")
+                      f"by the stage-0 test {reason}{key}")
         if not rule:
-            block, offset = next((b, o) for b, o in zip(self.blocks, self._offsets)
-                                 if o <= r < o + b.slots)
-            raise Gap(f"Index {index} is a gap: rule slot {r} is {block.family} index "
-                      f"{block.first + r - offset}, a non-canonical table (its twin runs "
-                      f"instead)")
-        recipe = self.recipes[j]
+            raise Gap(self._non_canonical_message(index, place))
+        recipes, _, _ = self.stage_layout(place.stage)
+        recipe = recipes[place.recipe]
         raise Gap(f"Index {index} is a gap: recipe {recipe.name or recipe.id[:12]} doesn't "
                   f"apply to the rule's state count")
+
+    def _unfiltered_run(self, rule: Rule, place: SlotPlace) -> RunSpec | None:
+        """The run of a slot for a rule, ignoring stage-0 skips (None if the recipe doesn't
+        apply to the rule)."""
+        recipes, sizes, seeds = self.stage_layout(place.stage)
+        recipe = recipes[place.recipe]
+        if core.parse_rule_code(rule.code)[0] not in recipe.state_counts:
+            return None
+        width, height = sizes[place.size]
+        return RunSpec(rule, recipe.id, recipe.name, width, height, seeds[place.seed])
+
+    def _non_canonical_message(self, index: int, place: SlotPlace) -> str:
+        """The gap message of a non-canonical enum table: its code, its twin's code, and the
+        twin's run of the same slot in this scan if the twin's index is in the scan."""
+        r = place.rule_slot
+        block, offset = next((b, o) for b, o in zip(self.blocks, self._offsets)
+                             if o <= r < o + b.slots)
+        family_index = block.first + r - offset
+        n, count_self = run_mod.parse_space(block.space)
+        code = core.family_rules(block.family, n, count_self, family_index, family_index,
+                                 False)["code"][0]
+        twin = core.canonical_rule(code)[0]
+        message = (f"Index {index} is a gap: rule slot {r} is {block.family} index "
+                   f"{family_index} ({code}), a non-canonical table; its twin {twin} runs "
+                   f"instead")
+        twin_index = core.enum_index(twin)
+        if block.first <= twin_index <= block.last:
+            twin_slot = offset + twin_index - block.first
+            twin_run = index + (twin_slot - r) * self.per_rule
+            message += f", at index {twin_run} (rule slot {twin_slot})"
+        else:
+            message += " (not in this scan)"
+        return message
 
     def skip_reasons(self, codes: list[str]) -> list[str | None]:
         """Per rule code, the stage-0 test that skips it, or None (cached)."""
@@ -770,18 +966,18 @@ class ScanSpec:
 
     def expected_runs(self, exact_limit: int = 1_000_000) -> tuple[int, bool]:
         """(runs, exact): the number of runs; enum blocks under canonical are counted
-        exactly up to exact_limit slots, estimated (half) beyond. With skip_rules, the runs
-        before skipping (an upper bound, not exact)."""
+        exactly up to exact_limit slots, estimated (half) beyond. With skip_rules or later
+        run stages, the runs if no rule is skipped and every rule enters every stage (an
+        upper bound, not exact)."""
+        def per_rule(n: int) -> int:     # slots of a rule of n states that give a run
+            return sum(sum(1 for r in self.stage_layout(st)[0] if n in r.state_counts)
+                       * len(self.stage_layout(st)[1]) * len(self.stage_layout(st)[2])
+                       for st in range(1, len(self.stage_slots) + 1))
         total, exact = 0, True
-        per_n = {}
-        for b in self.blocks:
-            for n in b.state_counts():
-                per_n[n] = sum(1 for r in self.recipes if n in r.state_counts)
-        ks = len(self.sizes) * len(self.seeds)
         for b in self.blocks:
             if b.kind == "list":
                 for code in b.codes:
-                    total += per_n[core.parse_rule_code(code)[0]] * ks
+                    total += per_rule(core.parse_rule_code(code)[0])
                 continue
             n = run_mod.parse_space(b.space)[0]
             if b.family == FAMILIES["enum"] and self.canonical:
@@ -791,8 +987,8 @@ class ScanSpec:
                     count, exact = b.slots // 2, False
             else:
                 count = b.slots
-            total += count * per_n[n] * ks
-        return total, exact and not self.skip_rules
+            total += count * per_rule(n)
+        return total, exact and not self.skip_rules and not self.stages
 
     # ---- JSON
 
@@ -804,8 +1000,7 @@ class ScanSpec:
             "description": self.description,
             "rule_blocks": [b.to_json() for b in self.blocks],
             "flip_sym": self.flip_sym,
-            "recipes": [{"id": r.id, "name": r.name, "state_counts": list(r.state_counts)}
-                        for r in self.recipes],
+            "recipes": [_recipe_json(r) for r in self.recipes],
             "sizes": [list(s) for s in self.sizes],
             "seeds": list(self.seeds),
             "protocol": self.protocol.to_json(),
@@ -822,6 +1017,8 @@ class ScanSpec:
             **({"analysis": self.analysis} if self.analysis else {}),
             **({"skip_rules": _json_items(self.skip_rules, self.skip_params)}
                if self.skip_rules else {}),
+            # Later run stages, only if any (hashes of one-stage specs stay).
+            **({"stages": [st.to_json() for st in self.stages]} if self.stages else {}),
         }
 
     @staticmethod
@@ -829,7 +1026,7 @@ class ScanSpec:
         keys = {"format", "index_version", "name", "description", "rule_blocks", "flip_sym",
                 "recipes", "sizes", "seeds", "protocol", "unit_slots", "source"}
         optional = {"drop_runs", "keep_dull", "lookahead", "dull_stops", "analysis",
-                    "skip_rules"}
+                    "skip_rules", "stages"}
         if not isinstance(data, dict) or not keys <= data.keys() <= keys | optional:
             raise ValueError(f"Not a scan spec: expected keys {', '.join(sorted(keys))} "
                              f"(and optionally {', '.join(sorted(optional))})")
@@ -840,8 +1037,7 @@ class ScanSpec:
             name=data["name"], description=data["description"],
             blocks=[RuleBlock.from_json(b) for b in data["rule_blocks"]],
             flip_sym=data["flip_sym"],
-            recipes=[SpecRecipe(r["id"], r["name"], tuple(r["state_counts"]))
-                     for r in data["recipes"]],
+            recipes=[_recipe_from_json(r) for r in data["recipes"]],
             sizes=[tuple(s) for s in data["sizes"]], seeds=list(data["seeds"]),
             protocol=Protocol.from_json(data["protocol"]), unit_slots=data["unit_slots"],
             source=data["source"], keep_dull=data.get("keep_dull", True),
@@ -849,7 +1045,8 @@ class ScanSpec:
             **_spec_items("drop_runs", "drop_params", data.get("drop_runs", [])),
             **_spec_items("dull_stops", "stop_params", data.get("dull_stops", [])),
             analysis=data.get("analysis"),
-            **_spec_items("skip_rules", "skip_params", data.get("skip_rules", [])))
+            **_spec_items("skip_rules", "skip_params", data.get("skip_rules", [])),
+            stages=[Stage.from_json(st) for st in data.get("stages", [])])
 
     def drop_tests(self) -> list:
         """The drop tests as for core.run_batch."""
@@ -891,9 +1088,31 @@ def resolve(desc: Description, store: RecipeStore, unit_slots: int = DEFAULT_UNI
             blocks.append(RuleBlock("family", family=family, space=space, first=first,
                                     last=last))
     state_counts = sorted(set().union(*(b.state_counts() for b in blocks)))
+    recipes = _resolve_recipes(desc.inits, desc.flip_sym, state_counts, store, warn)
+    stages = [Stage(when=st.when,
+                    recipes=tuple(_resolve_recipes(st.inits, desc.flip_sym, state_counts,
+                                                   store, warn)),
+                    sizes=tuple(st.sizes), seeds=tuple(st.seeds), steps=st.steps)
+              for st in desc.stages]
+    if stages:      # units hold whole rules
+        per_rule = len(recipes) * len(desc.sizes) * len(desc.seeds) + sum(
+            st.slots for st in stages)
+        unit_slots = max(1, unit_slots // per_rule) * per_rule
+    return ScanSpec(name=desc.name, description=desc.description, blocks=blocks,
+                    flip_sym=desc.flip_sym, recipes=recipes, sizes=list(desc.sizes),
+                    seeds=list(desc.seeds), protocol=desc.protocol, unit_slots=unit_slots,
+                    source=desc.source, drop_runs=desc.drop_runs, keep_dull=desc.keep_dull,
+                    lookahead=desc.lookahead, drop_params=desc.drop_params,
+                    dull_stops=desc.dull_stops, stop_params=desc.stop_params,
+                    analysis=desc.analysis, skip_rules=desc.skip_rules,
+                    skip_params=desc.skip_params, stages=stages)
 
-    refs = desc.inits
-    if desc.flip_sym == "cover":
+
+def _resolve_recipes(refs: list[str], flip_sym: str, state_counts: list[int],
+                     store: RecipeStore, warn: Callable[[str], None]) -> list[SpecRecipe]:
+    """Recipe ids of references (closed under the flip for cover), with the state counts
+    each applies to."""
+    if flip_sym == "cover":
         ids = run_mod.close_under_flip(refs, store, warn)
     else:
         ids = []
@@ -913,11 +1132,4 @@ def resolve(desc: Description, store: RecipeStore, unit_slots: int = DEFAULT_UNI
                 warn(f"Recipe {name or rid[:12]} doesn't apply to {n} states (skipped for "
                      f"them): {problem}")
         recipes.append(SpecRecipe(rid, name, tuple(ok)))
-    return ScanSpec(name=desc.name, description=desc.description, blocks=blocks,
-                    flip_sym=desc.flip_sym, recipes=recipes, sizes=list(desc.sizes),
-                    seeds=list(desc.seeds), protocol=desc.protocol, unit_slots=unit_slots,
-                    source=desc.source, drop_runs=desc.drop_runs, keep_dull=desc.keep_dull,
-                    lookahead=desc.lookahead, drop_params=desc.drop_params,
-                    dull_stops=desc.dull_stops, stop_params=desc.stop_params,
-                    analysis=desc.analysis, skip_rules=desc.skip_rules,
-                    skip_params=desc.skip_params)
+    return recipes
