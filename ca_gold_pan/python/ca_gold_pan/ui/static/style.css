@@ -116,7 +116,7 @@ button.seen.on { background: #2b3d2b; border-color: #4f8a4f; color: #b9e6b9; }
 .related { margin-top: 6px; }
 .marks-actions { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
 .marks-actions .dirty { color: #ffcb6b; }
-.spf-on { color: #ffcb6b; font-weight: bold; }
+.spf-on { color: #ffcb6b; }
 input.spf-on { border-color: #ffcb6b; }
 .dirty { color: #ffcb6b; }
 .charts { display: flex; flex-wrap: wrap; gap: 8px; }
