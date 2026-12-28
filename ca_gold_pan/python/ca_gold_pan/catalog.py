@@ -109,6 +109,16 @@ class Catalog:
         dull = (f"read_parquet({dull_glob}, union_by_name = true)"
                 if any(scans.glob("*/dull/u*.parquet"))
                 else _empty({**run_columns(), "dull_reason": "VARCHAR", "dull_step": "BIGINT"}))
+        rules_glob = sql_string(f"{scans}/*/rules/u*.parquet")
+        rules = (f"read_parquet({rules_glob}, union_by_name = true)"
+                 if any(scans.glob("*/rules/u*.parquet"))
+                 else _empty({"scan": "VARCHAR", "unit": "BIGINT", "rule_slot": "BIGINT",
+                              "rule": "VARCHAR", "rule_canonical": "VARCHAR",
+                              "rule_flipped": "BOOLEAN", "rule_family": "VARCHAR",
+                              "rule_index": "UBIGINT", "rule_origin": "VARCHAR",
+                              "runs": "BIGINT", "runs_kept": "BIGINT", "runs_dull": "BIGINT",
+                              "runs_stopped": "BIGINT", "analysis": "VARCHAR",
+                              "code_version": "VARCHAR"}))
         spec = (f"read_json({sql_string(f'{scans}/*/spec.json')}, filename = true, "
                 f"columns = {_struct(SPEC_COLUMNS)})" if has_specs
                 else _empty({"filename": "VARCHAR", **SPEC_COLUMNS}))
@@ -152,7 +162,7 @@ class Catalog:
             f"(aspect = {sql_string(a)} AND step IS NULL)))) AS \"{a}\"," for a in active)
 
         text = TEMPLATE_PATH.read_text()
-        for key, value in {"runs_source": runs, "dull_source": dull, "spec_source": spec, "log_source": log,
+        for key, value in {"runs_source": runs, "dull_source": dull, "rules_source": rules, "spec_source": spec, "log_source": log,
                            "units_source": units, "aspects_source": aspects_source,
                            "glossary_source": glossary_source,
                            "recipe_names_source": recipe_names_source,

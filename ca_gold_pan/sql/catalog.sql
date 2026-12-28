@@ -82,6 +82,26 @@ FROM {{dull_source}};
 CREATE OR REPLACE VIEW runs_all AS
 SELECT * FROM runs UNION ALL BY NAME SELECT * FROM runs_dull;
 
+-- ---- rules: the per-rule table (scans/<name>/rules/u*.parquet, rule_table.py), one row
+-- per scan and rule slot. A rule whose slots span two units has a row in each unit's file;
+-- here its counts (runs, runs_kept, runs_dull, runs_stopped, dull_<test>, stopped_<test>)
+-- are summed and the other columns taken from one of them. Plus state_count, count_self
+-- and nochange_share from the rule code, as in `runs`.
+
+CREATE OR REPLACE VIEW rules AS
+SELECT *,
+       CAST(regexp_extract(rule, '^(\d+)[ns]:', 1) AS INTEGER) AS state_count,
+       regexp_extract(rule, '^\d+([ns]):', 1) = 's' AS count_self,
+       nochange_share(rule) AS nochange_share
+FROM (
+    SELECT scan, rule_slot,
+           first(COLUMNS(lambda c: c NOT IN ('scan', 'rule_slot', 'unit')
+                                   AND NOT regexp_matches(c, '^(runs|dull_|stopped_)'))
+                 ORDER BY unit),
+           CAST(sum(COLUMNS('^(runs|dull_|stopped_)')) AS BIGINT)
+    FROM {{rules_source}}
+    GROUP BY scan, rule_slot);
+
 -- ---- scans: one row per scan, from spec.json, log.jsonl and the unit files
 
 CREATE OR REPLACE VIEW scans AS
@@ -100,7 +120,7 @@ log_summary AS (
            min(time) FILTER (event = 'start') AS created,
            max(time) AS last_event_time,
            -- the last event; times have whole seconds, so ties go to the later kind
-           arg_max(event, (time, event_rank)) AS last_event,
+           arg_max(event, (time, event_rank)) FILTER (event <> 'rules') AS last_event,
            coalesce(sum(runs) FILTER (event = 'unit'), 0) AS runs,
            sum(dull) FILTER (event = 'unit') AS runs_dull,
            list(DISTINCT code_version ORDER BY code_version)

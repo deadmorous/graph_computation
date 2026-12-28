@@ -181,6 +181,14 @@ def cmd_scan_info(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_scan_rules(args: argparse.Namespace) -> int:
+    scan = scan_mod.ScanDir(args.name)
+    n = scan_mod.fill_rules(scan, analysis=args.analysis, threads=args.threads,
+                            allow_dirty=args.allow_dirty)
+    print(f"{scan.name}: per-rule table of {n} units written to {scan.rules_dir}")
+    return 0
+
+
 def cmd_scan_template(args: argparse.Namespace) -> int:
     sys.stdout.write(scan_spec.template())
     return 0
@@ -815,6 +823,24 @@ def make_parser() -> argparse.ArgumentParser:
     q = ssub.add_parser("info", help="show a scan's spec, status and log")
     q.add_argument("name", help="the scan's name")
     q.set_defaults(func=cmd_scan_info)
+    q = ssub.add_parser(
+        "rules", help="write a scan's per-rule table from its files, with rule features",
+        description="Writes the per-rule table (rules/u*.parquet, catalog view `rules`) of "
+                    "every written unit of a scan from its files, without runs: per rule the "
+                    "counts of its runs (made, kept, dropped per test, stopped) and its "
+                    "features from the table alone (ca_gold_pan/doc/rule-features.md). "
+                    "Replaces the files there. Scans write the counts themselves; use this "
+                    "to add features, or for scans made before the table existed.")
+    q.add_argument("name", help="the scan's name")
+    q.add_argument("--analysis", choices=["full", "cheap", "none"], default="full",
+                   help="features: full (default), cheap (no tilings, no stability: about "
+                        "8 times faster), none (counts only)")
+    q.add_argument("-j", "--threads", type=int, default=0,
+                   help="threads (default: all hardware threads)")
+    q.add_argument("--allow-dirty", action="store_true",
+                   help="run even if graph_computation's tree has changes or differs from the "
+                        "build; logged as unclean")
+    q.set_defaults(func=cmd_scan_rules)
     q = ssub.add_parser("template",
                         help="print the annotated template of a scan description")
     q.set_defaults(func=cmd_scan_template)
@@ -955,7 +981,7 @@ def make_parser() -> argparse.ArgumentParser:
         "sql", help="query scans and marks with SQL (DuckDB)",
         description="Runs a query on the catalog's views (runs, runs_marked, scans, aspects, "
                     "marks, marks_log, marks_wide, tags_long, tag_vocabulary, glossary, comments, "
-                    "unscanned_trajectories, "
+                    "unscanned_trajectories, rules, "
                     "comments_log) and macros (tail_mean, head_mean, "
                     "series_trend, series_min/max/mean/std/first/last, von_neumann, "
                     "is_frozen, is_noise, memory_series, ...). Without a query: an "

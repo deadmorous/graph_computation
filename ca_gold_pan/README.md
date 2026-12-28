@@ -157,6 +157,7 @@ ca_gold_pan scan start my-scan.yaml               # run it (Ctrl+C stops it)
 ca_gold_pan scan resume my-scan                   # run what is missing
 ca_gold_pan scan list
 ca_gold_pan scan info my-scan                     # spec summary, status, log
+ca_gold_pan scan rules my-scan                    # per-rule table with rule features
 ca_gold_pan show --run my-scan:1234               # replay run 1234 of the scan
 ```
 
@@ -208,6 +209,16 @@ ca_gold_pan show --run my-scan:1234               # replay run 1234 of the scan
   dropped runs of tagged trajectories, which the scan prints at the end of each session. A
   dropped tagged run shows in `runs_marked` as an unscanned trajectory. Without `drop_runs`
   a spec is unchanged (same hash), and every run is kept.
+- **Per-rule table:** each unit also writes `rules/u<8 digits>.parquet`, a row per rule slot
+  that meets the unit: the rule (as in run rows), `runs` made, `runs_kept`, `runs_dull`,
+  `runs_stopped`, and per drop test `dull_<test>` and per stop `stopped_<test>`. The catalog
+  view `rules` has one row per scan and rule (a rule whose slots span two units is summed).
+  `scan rules <name>` rewrites the table of every written unit from the scan's files, without
+  runs, and adds the rule's features from its table alone (`--analysis full`, the default;
+  `cheap` skips tilings and stability, about 8 times faster; `none`); definitions in
+  [`doc/rule-features.md`](doc/rule-features.md). corpus1-5s: 30 000 rules in 17 s (full).
+  Use it for scans made before the table existed, or to add features; without `dull/` files
+  (`keep_dull: false`) the counts per test are NULL then. Columns: `python/ca_gold_pan/rule_table.py`.
 
 ### Marks (tags), comments and SQL
 

@@ -11,6 +11,11 @@ A scan directory (`$CA_GOLD_PAN_DATA/scans/<name>/`) holds:
                               unit's file; columns of metrics no drop test reads are null
                               (lookahead doesn't measure them), and all metric columns of
                               runs a dull stop ended (dull_step: their last step)
+    rules/u00000000.parquet   unit u's per-rule table: a row per rule slot meeting the unit,
+                              with the counts of its runs (made, kept, dropped per test,
+                              stopped) and optionally its features; written before the
+                              unit's file (rule_table.py); `scan rules` fills it for units
+                              written before it existed
 
 A unit file is written whole (a temporary file, then renamed), so a crash or Ctrl+C loses at
 most the unit in progress; `resume` runs the missing units. A row is a `run` record plus the
@@ -39,6 +44,7 @@ import _ca_gold_pan as core
 
 from ca_gold_pan import columns as columns_mod
 from ca_gold_pan import revision as revision_mod
+from ca_gold_pan import rule_table as rule_table_mod
 from ca_gold_pan import run as run_mod
 from ca_gold_pan.labels import Labels
 from ca_gold_pan.scan_spec import ScanSpec, read_description, resolve
@@ -115,6 +121,13 @@ class ScanDir:
 
     def dull_path(self, unit: int) -> Path:
         return self.dull_dir / f"u{unit:08d}.parquet"
+
+    @property
+    def rules_dir(self) -> Path:
+        return self.path / "rules"
+
+    def rules_path(self, unit: int) -> Path:
+        return self.rules_dir / f"u{unit:08d}.parquet"
 
     def done_units(self) -> set[int]:
         if not self.units_dir.exists():
@@ -311,6 +324,10 @@ def run_unit(scan: ScanDir, unit: int, store: RecipeStore, schema: pa.Schema, th
         drop_tests=spec.drop_tests(), lookahead=spec.lookahead, dull_stops=spec.stops()))
     table, codes, steps = unit_table(spec, runs, batches, schema, columns_mod.load())
     result = UnitResult(runs=len(runs))
+    indices = table.column("run_index").to_pylist()
+    outcomes = {i: (spec.drop_runs[c] if c >= 0 else None, bool(st >= 0))
+                for i, c, st in zip(indices, codes.tolist(), steps.tolist())}
+    _write(rule_table_mod.unit_table(spec, unit, outcomes), scan.rules_path(unit))
     if spec.drop_runs:
         dropped = codes >= 0
         result.dull = {t: int(np.count_nonzero(codes == k))
@@ -340,6 +357,42 @@ def run_unit(scan: ScanDir, unit: int, store: RecipeStore, schema: pa.Schema, th
         table = table.filter(pa.array(~dropped))
     _write(table, scan.unit_path(unit))
     return result
+
+
+def fill_rules(scan: ScanDir, analysis: str = "full", threads: int = 0,
+               allow_dirty: bool = False, show_progress: bool = True) -> int:
+    """Writes the per-rule table of every written unit from the unit's files (no runs),
+    replacing what is there; with features unless analysis is "none". Returns the number of
+    units written. Counts per drop test need the dull runs: without dull/ files
+    (keep_dull: false) they are NULL."""
+    spec = scan.spec
+    with scan.lock():
+        rev = revision_mod.require_clean(f"scan rules {spec.name}", allow_dirty)
+        units = sorted(scan.done_units())
+        known = spec.keep_dull or not spec.drop_runs
+        t0 = time.monotonic()
+        for k, unit in enumerate(units):
+            kept = pq.read_table(scan.unit_path(unit), columns=["run_index"])
+            outcomes = {i: (None, False) for i in kept.column("run_index").to_pylist()}
+            dull_path = scan.dull_path(unit)
+            if dull_path.exists():
+                dull = pq.read_table(dull_path, columns=["run_index", "dull_reason",
+                                                         "dull_step"]).to_pydict()
+                for i, reason, step in zip(dull["run_index"], dull["dull_reason"],
+                                           dull["dull_step"]):
+                    outcomes[i] = (reason, step is not None)
+            table = rule_table_mod.unit_table(spec, unit, outcomes, per_test_known=known,
+                                              analysis=analysis, threads=threads)
+            _write(table, scan.rules_path(unit))
+            if show_progress:
+                print(f"\r{spec.name}: rules of {k + 1}/{len(units)} units, "
+                      f"{time.monotonic() - t0:.0f} s", end="", file=sys.stderr, flush=True)
+        if show_progress and units:
+            print(file=sys.stderr)
+        # Not code_version: the catalog's scans view lists those of the runs.
+        scan.log("rules", **{f"features_{k}": v for k, v in rev.log_fields().items()},
+                 analysis=analysis, units=len(units))
+        return len(units)
 
 
 def _write(table: pa.Table, path: Path) -> None:

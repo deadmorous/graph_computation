@@ -416,6 +416,74 @@ def test_drop_runs_without_keeping_them(data_dir, tmp_path):
     assert n == 0
 
 
+def test_rule_table(data_dir, tmp_path):
+    """The per-rule table counts each rule's runs; a rule spanning two units is summed in
+    the view; `scan rules` rewrites the same counts from the files and adds features."""
+    store = RecipeStore()
+    path = dropping_description(tmp_path)
+    path.write_text(path.read_text() + "dull_stops: [vanished]\n")
+    scan = scan_mod.start(path, store, threads=2, unit_slots=40, show_progress=False)
+    spec = scan.spec
+    assert spec.unit_slots % spec.per_rule != 0     # some rules span two units
+    kept, dull = unit_rows(scan), dull_rows(scan)
+    con = Catalog().connect()
+
+    def view():
+        return {r["rule_slot"]: r for r in con.sql(
+            "SELECT * FROM rules WHERE scan = 'dropping'").to_arrow_table().to_pylist()}
+
+    rules = view()
+    assert sorted(rules) == [slot for slot, _ in spec.rules(0, spec.rule_slots)]
+    for slot, r in rules.items():
+        mine_kept = [x for x in kept if x["run_index"] // spec.per_rule == slot]
+        mine_dull = [x for x in dull if x["run_index"] // spec.per_rule == slot]
+        assert r["rule"] == (mine_kept or mine_dull)[0]["rule"]
+        assert r["runs"] == len(mine_kept) + len(mine_dull)
+        assert (r["runs_kept"], r["runs_dull"]) == (len(mine_kept), len(mine_dull))
+        for t in spec.drop_runs:
+            assert r[f"dull_{t}"] == sum(x["dull_reason"] == t for x in mine_dull)
+        assert r["runs_stopped"] == r["stopped_vanished"] == sum(
+            x["dull_step"] is not None for x in mine_dull)
+        assert r["analysis"] is None and "mf_memory_max" not in r
+        assert r["state_count"] == int(r["rule"][0])
+    assert sum(r["runs_stopped"] for r in rules.values()) > 0
+    (files,), = con.sql("SELECT count(DISTINCT unit) FROM read_parquet("
+                        f"'{scan.rules_dir}/*.parquet')").fetchall()
+    assert files == spec.units
+
+    assert scan_mod.fill_rules(scan, analysis="cheap", allow_dirty=True,
+                               show_progress=False) == spec.units
+    con = Catalog().connect()
+    filled = view()
+    counts = [c for c in rules[next(iter(rules))] if c.startswith(("runs", "dull_", "stopped_"))]
+    for slot, r in filled.items():
+        assert {c: r[c] for c in counts} == {c: rules[slot][c] for c in counts}
+        assert r["analysis"] == "cheap"
+        f = core.rule_features([r["rule"]], tile_budget=0, stability=False)
+        assert r["mf_memory_max"] == pytest.approx(f["mf_memory_max"][0])
+        assert r["tiles_still_share"] is None and r["tiles"] == 0
+    assert scan.events()[-1]["event"] == "rules"
+    assert "code_version" not in scan.events()[-1]
+
+
+def test_rule_table_without_dull_runs(data_dir, tmp_path):
+    store = RecipeStore()
+    scan = scan_mod.start(dropping_description(tmp_path, keep_dull=False), store, threads=2,
+                          unit_slots=40, show_progress=False)
+    con = Catalog().connect()
+    (made, kept, dull, known), = con.sql(
+        "SELECT sum(runs), sum(runs_kept), sum(runs_dull), count(dull_vanished) FROM rules"
+        ).fetchall()
+    assert (made, kept) == (sum(e["runs"] for e in scan.events() if e["event"] == "unit"),
+                            len(unit_rows(scan)))
+    assert dull == made - kept and known > 0
+    # Filled from the files: the dropped runs are not there, so per test unknown.
+    scan_mod.fill_rules(scan, analysis="none", allow_dirty=True, show_progress=False)
+    (made2, dull2, known2), = Catalog().connect().sql(
+        "SELECT sum(runs), sum(runs_dull), count(dull_vanished) FROM rules").fetchall()
+    assert (made2, dull2, known2) == (made, dull, 0)
+
+
 def core_dull(test: str, row: dict) -> bool:
     return core.dull_test(test, row, row["width"], row["height"])
 

@@ -573,3 +573,34 @@ Not now: ordering a scan by rank under a budget; adapting recipes to the feature
   cannot act at two states (cap 0.5) and hardly at three, where the mean field is least
   reliable. Decision: the skip test reads raw activity; `mf_activity_norm(_min)` stay as
   descriptive columns.
+
+### 3b as implemented (2026-12-28)
+
+- **Files.** Each unit writes `rules/u<unit>.parquet` before its unit file (module
+  `ca_gold_pan/python/ca_gold_pan/rule_table.py`, whose docstring lists the columns). One row
+  per rule slot whose index slots meet the unit. Unit boundaries are in run indices (65 536
+  per unit) and a rule has 9 or 27 runs in corpus1, so a rule can straddle two units and
+  then has a row in each, with the counts of that unit's runs.
+- **Columns.** The rule as in run rows; `runs` (runs made), `runs_kept` (not dropped by a drop
+  test), `runs_dull` (dropped), `runs_stopped` (dropped runs a dull stop ended early);
+  `dull_<test>` per drop test and `stopped_<test>` per dull stop of the scan; `analysis`
+  (`full`, `cheap` or NULL: which features the row has); `code_version` of the code that
+  wrote the row; then the features under their names in `rule-features.md`.
+- **View `rules`**: one row per scan and rule slot; counts summed over a straddling rule's
+  rows, other columns from its first unit's row; plus `state_count`, `count_self`,
+  `nochange_share` as in `runs`.
+- **`ca_gold_pan scan rules <name> [--analysis full|cheap|none]`** rewrites the table of every
+  written unit from the scan's own files (kept runs from `units/`, dropped ones with their
+  test and stop from `dull/`), without running anything, and adds features. Without `dull/`
+  (`keep_dull: false`) the per-test counts and `runs_stopped` are NULL. It logs an event
+  `rules` with `features_code_version` (not `code_version`, which the `scans` view lists as
+  the runs' code versions) and is ignored by the `scans` view's status.
+- **corpus1-5s** (on a copy): 30 000 rules, 17 s with full features, 9 MB; counts agree with
+  `runs_all` (270 000 runs, 8 837 kept). The data repository ignores `scans/*/rules/` like
+  `units/` and `dull/`.
+- **Found while checking**: `mf_memory_max` is 1 for a rule if any non-vertex start collapses
+  onto a vertex (a uniform field keeps every cell, so memory 1). Then it predicts a vanishing
+  field, not structure; the calibration's AUC was measured within rules whose mean field is
+  noise, where this does not happen. Noted in `rule-features.md`. A column that separates the
+  two (e.g. the number of non-vertex starts ending at a vertex) would make the ranking usable
+  on all rules; not added yet.

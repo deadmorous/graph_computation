@@ -3,8 +3,9 @@
 Features of a rule computed from its table alone, without running it (vibe 000013, rule
 pre-analysis): `ca::analysis::rule_features` in C++ (`ca/include/ca/rule_analysis.hpp`),
 `_ca_gold_pan.rule_features` and `ca_gold_pan.rule_features` in Python, and the command
-`ca_gold_pan rule CODE...`. They are planned as stage 0 of a scan's protocol (vibe 000011,
-milestone 4) and are not record columns yet.
+`ca_gold_pan rule CODE...`. They are columns of a scan's per-rule table (catalog view
+`rules`, written by `ca_gold_pan scan rules <name>`; see the README), not of run rows, and are
+planned as stage 0 of a scan's protocol (vibe 000011, milestone 4).
 
 Notation:
 - N is the number of states, v, u, w are states.
@@ -181,7 +182,14 @@ Over the non-vertex starts (near, far, centre, random): **`mf_memory_max`**,
 **`mf_activity_min`**, **`mf_activity_norm_min`** (NaN entries ignored). A low maximum memory
 and a high minimum activity say the mean field is noise from anywhere but the vertices. In
 the calibration (vibe 000013, milestone 2), `mf_memory_max` was the best single feature to
-rank rules whose mean field is noise by the chance of kept runs (AUC 0.74–0.82).
+rank rules whose mean field is noise by the chance of kept runs (AUC 0.74–0.82: the
+probability that a random rule with kept runs ranks above a random rule without).
+
+Caution: a series that collapses onto a vertex ends with memory 1 (a uniform field keeps
+every cell's state), so `mf_memory_max` is 1 whenever some non-vertex start collapses, a
+prediction of a vanishing field, not of structure. Rank by it only among rules whose
+non-vertex starts end away from the vertices (e.g. `mf_entropy` above a small value at every
+such start).
 
 The mean field is the dynamics without spatial structure. Where a run's measured activity and
 memory match it, the run is noise; where they depart, spatial correlations matter. Calibrating
