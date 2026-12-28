@@ -720,3 +720,121 @@ The stage machinery does not depend on how the rules were chosen.
 **Open questions** (in addition to those above): per-stage or global dull stops and drop
 tests; whether a stage may make runs at several sizes in sequence until a sign appears
 ("Bigger fields"), or each size is a stage.
+
+## Milestone 4 in detail: run stages and entry conditions (2026-12-28, approved)
+
+Of the order of work above, items 2 (the per-rule table) and 3 (stage 0) were done in vibe
+000013, milestone 3: `rules/u*.parquet`, the view `rules`, the description keys `analysis`
+and `skip_rules`. A stage-0 skip is already an entry condition of stage 1. What remains is
+more than one **run stage** (a set of runs per rule: recipes × sizes × seeds, made together
+as one batch per unit), and **entry conditions** for the stages after the first.
+
+### 4a. Stages in the description and the index layout
+
+- **Description**: the top-level `inits`, `sizes`, `seeds` stay as they are and are run
+  stage 1. A new optional key `stages` lists the later run stages, in order:
+
+  ```yaml
+  inits: [fill-uniform, fill-sparse, pixel-1, patch-5, disk-16]   # run stage 1
+  sizes: [64]
+  seeds: 1
+  stages:
+    - when: [{kept: {runs: 1}}]        # entry condition: named tests, any one enters
+      inits: [fill-uniform, fill-sparse]
+      sizes: [256]
+      seeds: 2
+      steps: 4000                      # optional; default: the protocol's steps
+  ```
+
+  (`when` as sketched here was revised in 4b: entry tests look at the earlier runs.)
+
+  Without `stages` the spec JSON and its hash are unchanged (as for `analysis`), so every
+  existing scan stays valid (the verbatim test).
+- **What stays global**: `protocol.time_bins` and `metrics` (they fix the record's columns),
+  the drop tests and the dull stops (their thresholds are normalized and do not depend on
+  the field size; the open question "per-stage or global" is answered "global" for now).
+  `steps` may differ per stage, since bigger fields need more steps.
+- **Indices**: `index = r * S + s`, S the sum of the stages' slots (recipes × sizes × seeds
+  of each stage), stage 1's slots first, in today's order. One stage gives today's indices.
+- **Units hold whole rules** when there are later stages: `unit_slots` is rounded down to a
+  multiple of S, so that a rule's stage 2 is judged in the same unit as its stage 1, and
+  units stay independent (resume per unit as today). Scans without `stages` keep 65 536.
+- **`run_at(index)`** gives the run of any slot, of any stage: the run is defined by the spec
+  alone, whether the rule entered the stage or not, so replay works for both. Whether it was
+  made is in the per-rule table (below).
+- **Index space**: `run_index` is a signed 64-bit integer (`i64`, DuckDB `BIGINT`), a run's
+  position in the scan, not an encoding of family index, recipe or seed (seeds are values in
+  the spec, labels attach to trajectory keys). Even 10^6 rules × (20 pixel pairs + 3 island
+  recipes × 1000 seeds) × 3 sizes ≈ 9·10^9 ≈ 2^33 leaves about 30 bits. A rarely entered
+  stage reserves its slots for every rule; gaps take no storage.
+- **Gap messages that say what to open** (side item, asked 2026-12-28): today a gap of a
+  non-canonical table reads "rule slot 47 is sum9-enum/v1 index 47, a non-canonical table
+  (its twin runs instead)", without the rule's code. The message names the rule's code, its
+  twin's code and the twin's run index; a gap of a rule skipped by stage 0 or of a stage not
+  entered names the trajectory key, which the UI opens with `#/view?key=…` (the run is
+  defined by the spec even if it was not made).
+
+### 4b. Entry conditions and judging per stage
+
+- **Entry tests look at the earlier runs** (revised 2026-12-28, for narrow stages): a
+  stage's `when` is a list of entries, any one of which enters the rule; an entry is a named
+  **run test** with parameters and `runs: k`, passing when at least k runs of the rule's
+  earlier stages pass the run test. Run tests are implemented once, in Python over the
+  batch's columns (vectorized), and documented with their parameters in TEMPLATE.yaml:
+  - `kept`: the run was not dropped by a drop test (the simplest entry: `{kept: {runs: 1}}`).
+  - `moving_quiet`: something moves rigidly over a quiet background (the signature "gliders
+    on a quiet background" of `metrics.md`): no global cycle (`cycle_period` 0), the most
+    common state covers at least `background` (0.85) of the last frame
+    (`dominant_state_frac_final`), and the best shifted match beats the unshifted one by at
+    least `margin` (0.3: `shift_match_final − shift_match_zero_final`). Only kept runs.
+    Caveat: it reads the last frame only and misses gliders among debris (57003 scores 0.38
+    against 0.41 unshifted).
+  - `late_settle`: the field first repeats after step `from_step` (500): `cycle_start` ≥
+    500, a long transient. Dropped runs count too (the vanished test needs the cycle, so the
+    column is there).
+  - Counts on corpus1 (rules with at least one passing run): `moving_quiet` 3 / 8 / 12 / 7 /
+    7 / 1 / 2 / 3 rules in 2n / 2s / 3n / 3s / 4n / 4s / 5n / 5s, `late_settle` 410 / 1295
+    / 874 / 738 / 279 / 204 / 65 / 71 (of 9 882 / 29 646 / 36 000 / 36 000 / 33 000 /
+    33 000 / 30 000 / 30 000 rules). The thresholds are checked again on corpus1 before the
+    experiment.
+  - Later, when wanted: tests over stage-0 features.
+- A run test needs the columns it reads in the stage's records: with `lookahead`, dropped
+  runs carry only the drop tests' metrics, so a test over a column they lack sees only kept
+  runs (stated per test).
+- **`run_unit`**: stage 1 of the unit's rules as one batch (as today), the counts per rule,
+  the entry tests, then stage 2 of the rules that entered it as one batch, and so on. Each
+  run goes to `units/` or `dull/` as today.
+- **No early promotion**: a rule's stage is always run whole; a stage begins after the
+  previous one is judged. This answers the open question "do stage 1's remaining runs still
+  run": yes, there are no remaining runs.
+- **Per-rule table**: today's totals stay (runs, runs_kept, runs_dull, …, over all stages);
+  new columns `stage_reached` (the last run stage the rule entered: 0 if stage 0 skipped it,
+  1 for no later stage entered) and per stage `runs_<k>`, `kept_<k>` for k ≥ 1 (runs made in
+  stage k, of them kept). Only with `stages`.
+- **Log**: per unit, the rules entering each stage.
+
+### 4c. A multi-stage experiment on one corpus
+
+There are no new recipes yet (milestone 5) and no "bigger field" signs (milestone 6), so the
+experiment uses what exists: bigger fields and more seeds.
+
+A bright, narrow experiment (user, 2026-12-28): aim at non-trivial dynamics, with an
+aggressive entry test passing for a narrow set.
+
+- Rules: all of corpus1-5s (30 000). Stage 1 as corpus1-5s (5 recipes and flips, 64 × 64,
+  seed 1, 1000 steps, the same drop tests and dull stops); stage 2 entered by
+  `moving_quiet {runs: 1}` or `late_settle {runs: 1}`: fill-uniform and fill-sparse at
+  256 × 256, seeds 1–2, 4000 steps. The rationale for a bigger field: worms die at 64² and
+  live at 512²; fir dies to one 2×2 square at 64² and grows at 500².
+- Cost: about 70 rules expected to enter; a stage-2 run costs about 64 corpus1 runs (16 × the
+  area, 4 × the steps), so stage 2 adds about 18 000 run equivalents to stage 1's 270 000.
+- Measured: rules entering stage 2, and what they do at 256² that they did not at 64² (kept
+  at 256², longer transients, cycle start against the side); a preset listing them to look
+  at. Tagged runs are not used as evidence.
+- If this finds no non-trivial dynamics, other metrics and initial states are a separate
+  topic.
+
+### Not in milestone 4
+
+Adaptation (stage parameters from stage-0 features), several sizes in sequence within a
+stage, early promotion, per-stage drop tests and dull stops.
