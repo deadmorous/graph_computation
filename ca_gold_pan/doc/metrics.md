@@ -309,6 +309,7 @@ Defined in `catalog.sql`; usable in `sql`, in presets, and (the reductions) in U
 | `von_neumann(xs)` | The sum of squared successive differences ÷ the sum of squared deviations from the mean (UI filter name `vn`). About 2 for an uncorrelated series, near 0 for a smooth trend, near 4 for values that alternate. Null for a constant series. 16/15 ≈ 1.07 is a series that drops once to 0 and stays there (a run that dies early). |
 | `activity_band(x)` | `'0'`, `'<0.01'`, `'<0.05'`, `'<0.2'`, `'>=0.2'`, used for stratified review. |
 | `is_frozen(activity)` | Nothing changes in the last quarter. |
+| `memory_series(temporal_mi_lag1, state_entropy)` | Memory per bin, as the `chaotic` dull test reads it: `temporal_mi_lag1` / `state_entropy` (1 where the entropy is 0). Reduce it like any series, e.g. `series_max(series_tail(memory_series(temporal_mi_lag1, state_entropy), 1 / 3))`. |
 | `is_noise(state_entropy, spatial_corr_d1)` | Last quarter: states nearly equally frequent (entropy > 0.9) and neighbours uncorrelated (abs(corr) < 0.05). This is a first guess, to be tuned against marks. |
 
 ## Dull tests

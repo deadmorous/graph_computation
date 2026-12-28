@@ -42,6 +42,12 @@ CREATE OR REPLACE MACRO nochange_share(rule) AS
 CREATE OR REPLACE MACRO activity_band(x) AS
     CASE WHEN x IS NULL THEN NULL WHEN x = 0 THEN '0' WHEN x < 0.01 THEN '<0.01'
          WHEN x < 0.05 THEN '<0.05' WHEN x < 0.2 THEN '<0.2' ELSE '>=0.2' END;
+-- Memory per bin, as the chaotic dull test reads it: temporal_mi_lag1 / state_entropy, the
+-- share of a cell's entropy its previous state predicts; 1 where the entropy is 0. NULL for
+-- runs without these metrics (ended by a dull stop).
+CREATE OR REPLACE MACRO memory_series(temporal_mi_lag1, state_entropy) AS
+    list_transform(list_zip(temporal_mi_lag1, state_entropy),
+                   lambda z: CASE WHEN z[2] > 0 THEN z[1] / z[2] ELSE 1 END);
 -- First guesses, to be tuned against marks (M6):
 -- nothing changes in the last quarter of the run.
 CREATE OR REPLACE MACRO is_frozen(activity) AS list_max(series_tail(activity, 0.25)) = 0;

@@ -958,7 +958,7 @@ def make_parser() -> argparse.ArgumentParser:
                     "unscanned_trajectories, "
                     "comments_log) and macros (tail_mean, head_mean, "
                     "series_trend, series_min/max/mean/std/first/last, von_neumann, "
-                    "is_frozen, is_noise, ...). Without a query: an "
+                    "is_frozen, is_noise, memory_series, ...). Without a query: an "
                     "interactive prompt. Pages need a stable order: add ORDER BY or "
                     "--order-by when paging.")
     p.add_argument("query", nargs="?", help="the SQL query")

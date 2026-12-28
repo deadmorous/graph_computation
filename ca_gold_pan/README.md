@@ -316,7 +316,7 @@ ca_gold_pan catalog --db catalog.duckdb           # a database file with the vie
   over the sum of squared deviations from the mean: about 2 for noise, near 0 for a smooth
   trend, near 4 for alternating values; note that one drop in 16 bins already gives
   16/15), `activity_band(x)` (`0`, `<0.01`, `<0.05`, `<0.2`, `>=0.2`), `nochange_share(rule)`,
-  `is_frozen(activity)`, `is_noise(state_entropy, spatial_corr_d1)`
+  `is_frozen(activity)`, `is_noise(state_entropy, spatial_corr_d1)`, `memory_series(temporal_mi_lag1, state_entropy)`
   (first guesses). Your own views and macros go in `$CA_GOLD_PAN_DATA/local.sql`, appended
   to the catalog.
 - **Pages:** `--page`, `--page-size` (0: all); the total row count goes to stderr, or into
