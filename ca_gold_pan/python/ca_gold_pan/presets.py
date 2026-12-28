@@ -141,7 +141,27 @@ BUILTIN = [
            "  AND NOT is_frozen(activity) AND NOT is_noise(state_entropy, spatial_corr_d1)"),
     Preset("most-active", "Most active",
            "SELECT * FROM runs_marked WHERE scan IN $scans\nORDER BY activity_mean DESC"),
-    Preset("rules", "One row per rule (summary)",
+    Preset("rules", "Rules: run counts, tags, features (per-rule table; a row lists its runs)",
+           "-- The per-rule table (view rules): what happened to each rule's runs, the tags of\n"
+           "-- its runs, and some features from its table alone (all: SELECT * FROM rules;\n"
+           "-- features appear after `ca_gold_pan scan rules <scan>`; see doc/rule-features.md)\n"
+           "SELECT scan, rule,\n"
+           "       COLUMNS(lambda c: c IN ('runs', 'runs_kept', 'runs_dull', 'runs_stopped')\n"
+           "                         OR c LIKE 'dull\\_%' ESCAPE '\\'),\n"
+           "       t.tags,\n"
+           "       COLUMNS(lambda c: c IN ('analysis', 'rule_nochange', 'rule_monotone', 'uniform_fixed',\n"
+           "                               'uniform_period_lcm', 'mf_memory_max', 'mf_activity_min',\n"
+           "                               'mf_activity_norm_min', 'tiles_still_share',\n"
+           "                               'tiles_periodic_share')),\n"
+           "       state_count, count_self, rule_slot\n"
+           "FROM rules r\n"
+           "LEFT JOIN (SELECT rule AS tag_rule,\n"
+           "                  nullif(list_sort(list_distinct(flatten(list(tags)))), []) AS tags\n"
+           "           FROM runs_marked WHERE scan IN $scans OR scan IS NULL GROUP BY rule) t\n"
+           "  ON t.tag_rule = r.rule\n"
+           "WHERE scan IN $scans\n"
+           "ORDER BY scan, rule_slot"),
+    Preset("rules-from-runs", "One row per rule, from its stored runs (a row lists its runs)",
            "SELECT rule, any_value(rule_origin) AS origin, count(*) AS runs,\n"
            "       max(activity_mean) AS max_activity,\n"
            "       list_sort(list_distinct(flatten(list(tags)))) AS tags\n"

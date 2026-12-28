@@ -604,3 +604,9 @@ Not now: ordering a scan by rank under a budget; adapting recipes to the feature
   noise, where this does not happen. Noted in `rule-features.md`. A column that separates the
   two (e.g. the number of non-vertex starts ending at a vertex) would make the ranking usable
   on all rules; not added yet.
+- **In the web UI** (user asked how to see the table): the built-in preset `rules` now reads
+  the view (run counts, the tags of the rule's runs, a few features; `SELECT * FROM rules` for
+  all columns); the older preset of that name, a summary from stored runs, is now
+  `rules-from-runs`. A row with a `rule` column and no run opens, in a new tab, all the rule's
+  runs from `runs_all` (dropped ones too, with `dull_reason` and `dull_step`) with their
+  marks; the run view replays a dropped run (it has no stored metrics row).

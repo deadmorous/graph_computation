@@ -83,6 +83,20 @@ export function rowTarget(names, value, pos) {
 }
 const OPEN_COLUMNS = "scan and run_index, run (SCAN:INDEX), trajectory or target";
 
+// The query of a rule's runs, for a row with a `rule` column but no run (the per-rule table,
+// the rules presets): its runs in the row's scan, or in every scan if the row has none;
+// dropped runs too (runs_all: dull_reason says which test dropped one), with their marks.
+export function ruleRunsSql(names, value) {
+  const has = n => names.includes(n) && value(n) !== null && value(n) !== "";
+  if (!has("rule")) return null;
+  const q = v => "'" + String(v).replaceAll("'", "''") + "'";
+  const where = (has("scan") ? `a.scan = ${q(value("scan"))} AND ` : "") + `a.rule = ${q(value("rule"))}`;
+  return "SELECT a.scan, a.run_index, a.init_name, a.dull_reason, a.dull_step, w.* EXCLUDE (target),\n" +
+    "       a.* EXCLUDE (scan, run_index, init_name, dull_reason, dull_step)\n" +
+    "FROM runs_all a LEFT JOIN marks_wide w ON w.target = a.trajectory\n" +
+    `WHERE ${where}\nORDER BY a.scan, a.run_index`;
+}
+
 // The page stays alive while runs are viewed (app.js hides it): coming back shows the same
 // table at once, with the last viewed run highlighted. Returns {show, hide, destroy, shows}.
 export async function renderRuns(root, params) {
@@ -190,6 +204,7 @@ export async function renderRuns(root, params) {
     const canOpen = ["run_index", "run", "trajectory", "target"].some(n => names.includes(n));
     status.textContent = `${probe.total} rows` + (canOpen ? " · click a row to open the run"
       : names.includes("tag") ? " · click a row to see all runs with the tag (a new tab)"
+      : names.includes("rule") ? " · click a row to see the rule's runs (a new tab)"
       : ` · to open runs, the result needs the columns ${OPEN_COLUMNS}`);
     status.className = "status-line dim";
     const pageSize = +(localStorage.getItem("pageSize") ?? 50);
@@ -263,6 +278,12 @@ export async function renderRuns(root, params) {
       const tag = !t && names.includes("tag") ? d["c" + names.indexOf("tag")] : null;
       if (tag) {
         window.open("/" + runsHash("SELECT * FROM runs_marked", [`tags = ${tag}`]), "_blank");
+        return;
+      }
+      // A row of a rule without a run (the per-rule table): the rule's runs, in a new tab.
+      const ruleSql = !t ? ruleRunsSql(names, n => d["c" + names.indexOf(n)]) : null;
+      if (ruleSql) {
+        window.open("/" + runsHash(ruleSql), "_blank");
         return;
       }
       const nav = JSON.parse(sessionStorage.getItem("nav") ?? "{}");
