@@ -64,6 +64,14 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
   const spfInput = el("input", { type: "number", min: 1, max: 100000,
                                  value: localStorage.getItem("stepsPerFrame") ?? 1,
                                  title: "Steps per update ([ halves, ] doubles)" });
+  // Highlighted when not 1, so that viewing every k-th step is not mistaken for every step.
+  const spfLabel = el("label", { title: spfInput.title }, "steps/update ");
+  const markSpf = () => {
+    const on = +spfInput.value !== 1;
+    spfLabel.classList.toggle("spf-on", on);
+    spfInput.classList.toggle("spf-on", on);
+  };
+  markSpf();
   // Playback speed as in gc_visual: an interval between updates, in milliseconds (default
   // 40 ms = 25 updates/s); 0: every display frame (as fast as the display refreshes).
   const intervalInput = el("input", { type: "number", min: 0, max: 10000, step: 5,
@@ -135,6 +143,7 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
   function setSpf(v) {
     spfInput.value = Math.max(1, Math.min(100000, Math.round(v)));
     localStorage.setItem("stepsPerFrame", spfInput.value);
+    markSpf();
   }
   spfInput.onchange = () => setSpf(+spfInput.value || 1);
   function setInterval_(v) {
@@ -612,7 +621,7 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
              el("button", { onclick: reset, title: "Back to step 0" + keyHint({ key: "r" }) }, "Reset"),
              el("span", { class: "sep" }),
              el("label", { title: intervalInput.title }, "interval ms "), intervalInput,
-             el("label", { title: spfInput.title }, "steps/update "), spfInput,
+             spfLabel, spfInput,
              el("span", { class: "sep" }),
              gotoInput, el("button", { onclick: goTo, title: "Step to this step without drawing" + keyHint({ key: "g" }) }, "Go to step"),
              el("span", { class: "sep" }),

@@ -1,6 +1,7 @@
 # Rule pre-analysis: what a rule table tells before any run
 
-Created 2026-12-27. Design proposal (milestones only). From a discussion after the threshold
+Created 2026-12-27. **Closed 2026-12-28**: milestones 1–3 done, milestone 4 covered by the
+run view's steps per update (see the end). Started as a design proposal (milestones only). From a discussion after the threshold
 review of vibe 000011 (staged scans), where this analysis becomes stage 0 of a scan's
 protocol (milestone 4 there). Experiment `2026-12-27_rule-table-spatial` in the data
 repository (the spatial features below, on tagged runs).
@@ -175,9 +176,10 @@ recipe's second.
    "Milestone 2: additions to the analysis" below.
 3. **Stage 0 of the protocol** (vibe 000011, milestone 4): features in the per-rule table,
    named skip tests with parameters, adaptations as parameters of later stages.
-4. **Background-relative view** in the web UI viewer for rules whose background cycles (each
+4. ~~**Background-relative view** in the web UI viewer for rules whose background cycles (each
    frame against the known background, or every k-th frame), if milestone 2 finds them
-   common.
+   common.~~ Closed 2026-12-28: covered by the run view's "Steps per update"; see
+   "Milestone 4: closed" below.
 
 ## Open questions
 
@@ -671,3 +673,26 @@ with stage 0, so the difference is within the noise.
   where runs of skipped rules are expensive: without dull stops, on bigger fields (vibe
   000011, milestone 6), or with many seeds per rule. The features in the per-rule table
   (`analysis`) are the part with use now.
+
+## Milestone 4: closed (2026-12-28)
+
+The run view of the web UI already has "Steps per update" (keys `[` and `]` halve and double
+it): set to a background's period, every frame shows the background in the same phase, which
+is the "every k-th frame" half of the milestone. Two additions were considered and dropped
+(user's decision, for clarity and simplicity):
+
+1. **Default steps per update from the rule's background period** (`uniform_period_lcm`).
+   There is no single right value: a rule can have several background cycles with different
+   periods (e.g. 0 → 1 → 2 → 0 and 3 → 4 → 3, periods 3 and 2); a run can show a blinking
+   background next to a still one (0 → 3 → 0 and 3 → 3 in trajectory
+   `5n:30-00240332-43--222301-30-0243110|35a65bfd…|64x64|1`), or a still zebra pattern
+   with no still uniform field, where one step per update is what you want. The setting has
+   other uses that a background period would not fit: oscillating moving objects over a still
+   background (`5n:31222011014343-201343133332012-2-|bacb2970…|64x64|1`), many oscillators
+   with different periods, fast-forwarding long runs (`4n:000000001033300300310----|2f42e867…|512x512|1`
+   and its comment).
+2. **A difference view** (each frame drawn against the uniform background's state at that
+   step): too complicated for its use; revisit if a good argument comes up.
+
+Done instead: the "steps/update" label and field turn yellow when the value is not 1, so that
+viewing every k-th step is not mistaken for viewing every step.
