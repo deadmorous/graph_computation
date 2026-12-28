@@ -238,7 +238,7 @@ rule worth a column.
    analysis of vibe 000013, run stages entered by named tests over the rule's outcome so far;
    judging per unit and stage; the per-rule table; the verbatim test (a one-stage rescan
    equals corpus1); a multi-stage experiment on one corpus: time saved, tagged runs and
-   recipe-dependent rules lost.
+   recipe-dependent rules lost. (4a–4c done 2026-12-28; the experiment became a narrow sieve, see "4c result".)
 5. **Initial states**: pixel A on B for all pairs; symmetric random islands; seed-independent
    recipes run once (stage 2 material).
 6. **Bigger fields** as stage 2 material: the signs above checked on tagged runs (worms
@@ -895,6 +895,32 @@ aggressive entry test passing for a narrow set.
   `scan rules` rewrites the same table), `test_staged_scan_with_drop_tests` (`kept {runs: 7}`
   over kept runs only; rules ending in stages 1, 2 and 3), `test_run_tests_on_columns`
   (the run tests on hand-made columns, including a run ended by the vanished stop).
+
+### 4c result (2026-12-28)
+
+Data repository: experiment `2026-12-28_stages-5s` (README, queries, `results.txt`), preset
+`queries/stages-5s-stage2.yaml`; scans `stages-5s` (3 min 45 s on 32 threads) and the
+comparison `stages-5s-all` (the stage-2 runs for each of rules 0..2999 with no entry test;
+18 000 runs, 11 min).
+
+- **Entry**: 84 of 30 000 rules entered stage 2 (82 by `late_settle`, 3 by `moving_quiet`,
+  one by both). The stage-1 runs passing `late_settle` are mostly from seeded recipes
+  (disk-16, patch-5, pixel-1), while stage 2 runs only fill recipes.
+- **At 256 × 256** a rule is put in a class by its six runs. Class 1: a kept run with no
+  global cycle (period ≤ 64) after 4000 steps and at least 5 % of cells not periodic in place
+  (periods 1..8). Class 2: otherwise a kept run with no global cycle. Class 3: every kept run
+  cycles, one from step 1000 or later. Class 4: all cycle before step 1000. The 84 rules:
+  20 / 33 / 13 / 18. Class 1 are the rules whose settling at 64 × 64 is a finite-size
+  effect; class 2 is practically settled (activity < 1 %).
+- **What the entry misses** (rules 0..2999): 64 are class 1 without an entry test, 2 of them
+  entered. The 62 others are busier (median activity 0.36, 94 % of cells aperiodic, against
+  0.12 and 35 % for the 20 entered) and were already kept without a cycle at 64 × 64, so
+  `late_settle` cannot pass them: active at every size, nothing the bigger field adds. All 3
+  class-3 rules of the sample entered. 2875 of the 3000 rules have all 256 × 256 runs
+  dropped, nearly all as chaotic.
+- Whether a class-1 rule shows non-trivial dynamics is for viewing; the metrics only say
+  "active, not chaotic by the test, not periodic". Idea: a stage 2 with the recipe that
+  passed the entry (e.g. pixel-1 at 256 × 256) would ask the question the entry asked.
 
 ### Not in milestone 4
 
