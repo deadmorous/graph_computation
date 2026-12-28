@@ -83,10 +83,10 @@ def test_template_is_generated():
         "`ca_gold_pan scan template > ca_gold_pan/scans/TEMPLATE.yaml`")
 
 
-@pytest.mark.parametrize("name", ["TEMPLATE", "example-rules", "2n-exhaustive", "3n-uniform",
-                                  "example-stage0"])
+@pytest.mark.parametrize("name", sorted(str(p.relative_to(SCANS))
+                                         for p in SCANS.rglob("*.yaml")))
 def test_descriptions_resolve(data_dir, name):
-    desc = scan_spec.read_description(SCANS / f"{name}.yaml")
+    desc = scan_spec.read_description(SCANS / name)
     spec = scan_spec.resolve(desc, RecipeStore())
     runs, exact = spec.expected_runs()
     assert runs > 0 and (exact or spec.skip_rules)     # with skips: an upper bound

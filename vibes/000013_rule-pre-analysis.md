@@ -638,7 +638,7 @@ Not now: ordering a scan by rank under a budget; adapting recipes to the feature
   (`expected_exact` false).
 - **Hashes.** Both keys go into `spec.json` only when given, so specs without them keep their
   hashes and files (the verbatim test stands).
-- **Example**: `ca_gold_pan/scans/example-stage0.yaml`, the first 1000 rules of corpus1-5s
+- **Example**: `ca_gold_pan/scans/examples/example-stage0.yaml` (moved there later), the first 1000 rules of corpus1-5s
   with corpus1's drop tests and stops, `analysis: cheap`, `skip_rules: [chaotic]`.
 - Not done: several run stages and entry conditions over earlier run stages (vibe 000011,
   milestone 4); a per-rule summary of kept runs' metrics (proposed 2026-12-28, for ranking

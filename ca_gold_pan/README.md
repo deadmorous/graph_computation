@@ -164,9 +164,12 @@ ca_gold_pan show --run my-scan:1234               # replay run 1234 of the scan
 - **Descriptions:** the keys are documented in [`scans/TEMPLATE.yaml`](scans/TEMPLATE.yaml),
   generated from the schema in `python/ca_gold_pan/scan_spec.py` (a test keeps them equal; after
   changing the schema, `ca_gold_pan scan template > ca_gold_pan/scans/TEMPLATE.yaml`).
-  Examples: [`scans/example-rules.yaml`](scans/example-rules.yaml) (all example rules),
-  [`scans/2n-exhaustive.yaml`](scans/2n-exhaustive.yaml),
-  [`scans/3n-uniform.yaml`](scans/3n-uniform.yaml). Every key is required except
+  The descriptions of the first corpus are in [`scans/corpus1/`](scans/corpus1/), the others in
+  [`scans/examples/`](scans/examples/), e.g.
+  [`example-rules.yaml`](scans/examples/example-rules.yaml) (all example rules),
+  [`2n-exhaustive.yaml`](scans/examples/2n-exhaustive.yaml),
+  [`3n-uniform.yaml`](scans/examples/3n-uniform.yaml); a test resolves every description under
+  `scans/`. Every key is required except
   `description`; unknown keys are errors.
 - **Frozen spec:** `scan start` resolves the description into `spec.json` (rule codes read
   from `.rul` files, recipe ids after flip closure, which state counts each recipe applies to,
@@ -225,7 +228,7 @@ ca_gold_pan show --run my-scan:1234               # replay run 1234 of the scan
   holds: their slots are gaps whose reason names the test, `skipped_by` in the per-rule table
   names it, unit events count `rules_skipped`. Tests: `TEMPLATE.yaml` and
   [`doc/rule-features.md`](doc/rule-features.md). A skip trades runs for time per
-  experiment; see [`scans/example-stage0.yaml`](scans/example-stage0.yaml). Without these
+  experiment; see [`scans/examples/example-stage0.yaml`](scans/examples/example-stage0.yaml). Without these
   keys a spec is unchanged (same hash).
 - **Run stages** (vibe 000011, milestone 4):
   `inits`, `sizes` and `seeds` are run stage 1; `stages:` lists later stages, each with its
