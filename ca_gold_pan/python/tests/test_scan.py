@@ -89,7 +89,7 @@ def test_descriptions_resolve(data_dir, name):
     desc = scan_spec.read_description(SCANS / name)
     spec = scan_spec.resolve(desc, RecipeStore())
     runs, exact = spec.expected_runs()
-    assert runs > 0 and (exact or spec.skip_rules)     # with skips: an upper bound
+    assert runs > 0 and (exact or spec.skip_rules or spec.stages)  # else an upper bound
     assert spec.total_slots < scan_spec.MAX_SLOTS
 
 

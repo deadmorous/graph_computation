@@ -1,0 +1,20 @@
+# Vibe 000011, milestone 4c: the comparison for stages-5s.yaml. The runs of its stage 2
+# (fill-uniform and fill-sparse with its flip, 256x256, seeds 1 and 2, 4000 steps, the same
+# drop tests and dull stops) for every one of the first 3000 rules of corpus1-5s, whether or
+# not the rule passes the entry test. It shows what the entry test lets through and what it
+# misses among these rules. One stage-2 run costs about 64 corpus1 runs, so this is about
+# 1.2 million corpus1-run equivalents; all 30 000 rules would be ten times that.
+name: stages-5s-all
+description: First 3000 rules of corpus1-5s at 256x256 for 4000 steps, no entry test.
+rules:
+  - uniform: 5s:0..2999
+flip_sym: cover
+inits: [fill-uniform, fill-sparse]
+sizes: [256]
+seeds: 1..2
+protocol:
+  steps: 4000
+  time_bins: 16
+  metrics: all
+drop_runs: [{vanished: {period: 64, cells: 64}}, {chaotic: {memory: 0.3}}]
+dull_stops: [vanished, {chaotic: {memory: 0.1}}]

@@ -1,0 +1,27 @@
+# Vibe 000011, milestone 4c: a two-stage scan of all of corpus1-5s. Stage 1 is corpus1-5s
+# (5 recipes and their flips, 64x64, seed 1, 1000 steps). A rule enters stage 2 if at least
+# one of its stage-1 runs passes moving_quiet (something moves rigidly over a quiet
+# background) or late_settle (the field first repeats at step 500 or later). Stage 2 looks at
+# those rules on a bigger field for longer: fill-uniform and fill-sparse (and its flip) at
+# 256x256, seeds 1 and 2, 4000 steps. Compare with stages-5s-all.yaml, which makes the
+# stage-2 runs for every rule of a sample, entry or not.
+name: stages-5s
+description: corpus1-5s, then 256x256 for 4000 steps where moving_quiet or late_settle passed.
+rules:
+  - uniform: 5s:0..29999
+flip_sym: cover
+inits: [fill-uniform, fill-sparse, pixel-1, patch-5, disk-16]
+sizes: [64]
+seeds: 1
+protocol:
+  steps: 1000
+  time_bins: 16
+  metrics: all
+drop_runs: [{vanished: {period: 64, cells: 64}}, {chaotic: {memory: 0.3}}]
+dull_stops: [vanished, {chaotic: {memory: 0.1}}]
+stages:
+  - when: [moving_quiet, late_settle]
+    inits: [fill-uniform, fill-sparse]
+    sizes: [256]
+    seeds: 1..2
+    steps: 4000

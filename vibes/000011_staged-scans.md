@@ -833,6 +833,11 @@ aggressive entry test passing for a narrow set.
   at. Tagged runs are not used as evidence.
 - If this finds no non-trivial dynamics, other metrics and initial states are a separate
   topic.
+- Descriptions (2026-12-28): `ca_gold_pan/scans/examples/stages-5s.yaml` (the two-stage scan;
+  dry run: 15 slots per rule, stage 1 about 4 min on 32 threads) and
+  `stages-5s-all.yaml`, the comparison: the stage-2 runs for each of the first 3000 rules,
+  with no entry test (18 000 runs, about 10 min), to see what the entry test lets through and
+  what it misses among these rules.
 
 ### 4a as implemented (2026-12-28)
 
