@@ -25,6 +25,7 @@ columns `scan` and `run_index`. See vibes/000003_scanner-plan.md, "M3 in detail"
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime
 import fcntl
 import json
@@ -46,8 +47,10 @@ from ca_gold_pan import columns as columns_mod
 from ca_gold_pan import revision as revision_mod
 from ca_gold_pan import rule_table as rule_table_mod
 from ca_gold_pan import run as run_mod
+from ca_gold_pan import run_tests as run_tests_mod
 from ca_gold_pan.labels import Labels
 from ca_gold_pan.scan_spec import ScanSpec, read_description, resolve
+from ca_gold_pan.spec import Protocol
 from ca_gold_pan.store import RecipeStore, data_dir
 
 COMPRESSION = "zstd"
@@ -205,6 +208,7 @@ class UnitResult:
     stopped: dict[str, int] = field(default_factory=dict)    # per stop: runs it ended
     dropped_tagged: list[list] = field(default_factory=list)  # [run index, test] of tagged ones
     skipped: dict[str, int] = field(default_factory=dict)    # per skip test: rules it skipped
+    entered: dict[str, int] = field(default_factory=dict)    # per later stage: rules entering
 
 
 def _arrow(values: np.ndarray, typ: pa.DataType,
@@ -232,10 +236,13 @@ def judged_metrics(drop_runs) -> set[str]:
 
 def unit_table(spec: ScanSpec, runs: list[tuple[int, run_mod.RunSpec]],
                batches: list[run_mod.BatchResult], schema: pa.Schema,
-               registry: columns_mod.Registry) -> tuple[pa.Table, np.ndarray, np.ndarray]:
+               registry: columns_mod.Registry, protocol: Protocol | None = None
+               ) -> tuple[pa.Table, np.ndarray, np.ndarray]:
     """The rows of a unit's runs in index order; per row the index into spec.drop_runs of
     the test that dropped it, or -1; and the step at which a stop ended it, or -1. Built
-    from the batches' columns directly."""
+    from the batches' columns directly. `protocol`: the one the runs were made with (a
+    stage's steps), default the spec's."""
+    protocol = protocol or spec.protocol
     version = core.code_version()
     spec_names = set(SCAN_COLUMNS) | set(RECORD_SPEC_COLUMNS) - {"init_hash"}
     judged = judged_metrics(spec.drop_runs)
@@ -252,7 +259,6 @@ def unit_table(spec: ScanSpec, runs: list[tuple[int, run_mod.RunSpec]],
             raise ValueError(f"Columns of a batch differ from the scan's schema: "
                              f"{sorted(names ^ set(schema.names))}")
         chosen = [runs[i] for i in batch.positions]
-        protocol = spec.protocol
         values = {
             "scan": [spec.name] * len(chosen),
             "run_index": [index for index, _ in chosen],
@@ -317,21 +323,19 @@ def run_unit(scan: ScanDir, unit: int, store: RecipeStore, schema: pa.Schema, th
     """Runs one unit and writes its file (and its dull/ file, if runs are dropped and kept);
     returns what happened."""
     spec = scan.spec
-    start, stop = spec.unit_range(unit)
-    runs = spec.runs(start, stop)
-    batches = list(run_mod.run_batches(
-        [r for _, r in runs], spec.protocol, store, threads,
-        progress=(lambda d, t: progress(d)) if progress else None,
-        drop_tests=spec.drop_tests(), lookahead=spec.lookahead, dull_stops=spec.stops()))
-    table, codes, steps = unit_table(spec, runs, batches, schema, columns_mod.load())
-    result = UnitResult(runs=len(runs))
+    table, codes, steps, reached = run_stages(spec, unit, store, schema, threads, progress)
+    result = UnitResult(runs=table.num_rows)
     indices = table.column("run_index").to_pylist()
     outcomes = {i: (spec.drop_runs[c] if c >= 0 else None, bool(st >= 0))
                 for i, c, st in zip(indices, codes.tolist(), steps.tolist())}
     rules = rule_table_mod.unit_table(spec, unit, outcomes, analysis=spec.analysis or "none",
-                                      threads=threads)
+                                      threads=threads, reached=reached)
+    if spec.stages:
+        result.entered = {str(k): sum(1 for r in reached.values() if r >= k)
+                          for k in range(2, len(spec.stage_slots) + 1)}
     _write(rules, scan.rules_path(unit))
     if spec.skip_rules:
+        start = spec.unit_range(unit)[0]
         # Rules whose first slot is in this unit (a rule straddling two units counts once).
         reasons = [reason for slot, reason in zip(rules.column("rule_slot").to_pylist(),
                                                   rules.column("skipped_by").to_pylist())
@@ -368,6 +372,60 @@ def run_unit(scan: ScanDir, unit: int, store: RecipeStore, schema: pa.Schema, th
     return result
 
 
+def run_stages(spec: ScanSpec, unit: int, store: RecipeStore, schema: pa.Schema,
+               threads: int, progress: Callable[[int], None] | None = None
+               ) -> tuple[pa.Table, np.ndarray, np.ndarray, dict[int, int]]:
+    """Runs a unit's run stages in order, each as batches over the rules that entered it,
+    judging the entry of the next stage over the runs made so far (vibe 000011, milestone
+    4). Returns the rows, drop codes and stop steps as unit_table does, over all stages, and
+    per rule slot the last stage it entered (rules skipped by stage 0 are absent)."""
+    registry = columns_mod.load()
+    start, stop = spec.unit_range(unit)
+    rules = spec.rules(start // spec.per_rule, (stop - 1) // spec.per_rule + 1)
+    if spec.skip_rules:
+        reasons = spec.skip_reasons([rule.code for _, rule in rules])
+        rules = [x for x, reason in zip(rules, reasons) if reason is None]
+    entered = {slot for slot, _ in rules}
+    reached = {slot: 1 for slot in entered}
+    tables, codes, steps = [], [], []
+    done = 0
+    for k in range(1, len(spec.stage_slots) + 1):
+        if k > 1:
+            table = pa.concat_tables(tables)
+            columns = {c: table.column(c).cast(pa.float64()).fill_null(np.nan).to_numpy()
+                       for t in spec.stages[k - 2].when
+                       for c in run_tests_mod.RUN_TESTS[t[0]].columns}
+            all_codes = np.concatenate(codes)
+            columns["dull_reason"] = [spec.drop_runs[c] if c >= 0 else None
+                                      for c in all_codes.tolist()]
+            columns["dull_step"] = np.concatenate(steps)
+            slots = table.column("run_index").to_numpy() // spec.per_rule
+            entered = run_tests_mod.entering(spec.stages[k - 2].when, slots, columns,
+                                             entered)
+            for slot in entered:
+                reached[slot] = k
+        runs = [(i, r) for i, r in spec.runs(start, stop, stage=k)
+                if i // spec.per_rule in entered]
+        protocol = dataclasses.replace(spec.protocol, steps=spec.stage_steps(k))
+
+        def stage_progress(d: int, t: int, base: int = done) -> None:
+            progress(base + d)
+
+        batches = list(run_mod.run_batches(
+            [r for _, r in runs], protocol, store, threads,
+            progress=stage_progress if progress else None,
+            drop_tests=spec.drop_tests(), lookahead=spec.lookahead, dull_stops=spec.stops()))
+        t, c, st = unit_table(spec, runs, batches, schema, registry, protocol)
+        tables.append(t)
+        codes.append(c)
+        steps.append(st)
+        done += len(runs)
+    table = pa.concat_tables(tables)
+    all_codes, all_steps = np.concatenate(codes), np.concatenate(steps)
+    order = np.argsort(table.column("run_index").to_numpy(), kind="stable")
+    return table.take(order), all_codes[order], all_steps[order], reached
+
+
 def fill_rules(scan: ScanDir, analysis: str = "full", threads: int = 0,
                allow_dirty: bool = False, show_progress: bool = True) -> int:
     """Writes the per-rule table of every written unit from the unit's files (no runs),
@@ -390,7 +448,13 @@ def fill_rules(scan: ScanDir, analysis: str = "full", threads: int = 0,
                 for i, reason, step in zip(dull["run_index"], dull["dull_reason"],
                                            dull["dull_step"]):
                     outcomes[i] = (reason, step is not None)
+            reached = None
+            if spec.stages:     # the stages entered, as the scan recorded them
+                old = pq.read_table(scan.rules_path(unit),
+                                    columns=["rule_slot", "stage_reached"]).to_pydict()
+                reached = {s: r for s, r in zip(old["rule_slot"], old["stage_reached"]) if r}
             table = rule_table_mod.unit_table(spec, unit, outcomes, per_test_known=known,
+                                              reached=reached,
                                               analysis=analysis, threads=threads)
             _write(table, scan.rules_path(unit))
             if show_progress:
@@ -419,9 +483,6 @@ def execute(scan: ScanDir, store: RecipeStore, threads: int, event: str,
     Refuses an unclean revision, or one other than the scan's first session's, unless
     allow_dirty (see revision.py)."""
     spec = scan.spec
-    if spec.stages:
-        raise ValueError("Run stages after the first are not run yet (vibe 000011, "
-                         "milestone 4b)")
     with scan.lock():
         events = scan.events()
         starts = [e for e in events if e["event"] == "start"]
@@ -470,6 +531,8 @@ def execute(scan: ScanDir, store: RecipeStore, threads: int, event: str,
                     fields["dropped_tagged"] = result.dropped_tagged
                 if spec.skip_rules:
                     fields["rules_skipped"] = result.skipped
+                if spec.stages:
+                    fields["rules_entered"] = result.entered
                 scan.log("unit", unit=unit, runs=n, **fields,
                          seconds=round(time.monotonic() - t0, 3))
                 progress.units_done += 1
@@ -528,9 +591,6 @@ def start(description: Path, store: RecipeStore, threads: int, dry_run: bool = F
     kwargs = {"unit_slots": unit_slots} if unit_slots else {}
     spec = resolve(desc, store, warn=warn, **kwargs)
     if not dry_run:     # before writing the scan's directory
-        if spec.stages:
-            raise ValueError("Run stages after the first are not run yet (vibe 000011, "
-                             "milestone 4b)")
         revision_mod.require_clean(f"scan {desc.name}", allow_dirty)
     if dry_run:
         print_summary(spec, sys.stdout)

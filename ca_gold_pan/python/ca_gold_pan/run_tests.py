@@ -25,6 +25,7 @@ class RunTest:
     params: dict[str, float]        # parameter -> default
     doc: str
     metrics: tuple[str, ...]        # the metrics whose columns it reads
+    columns: tuple[str, ...]        # the record columns it reads
     # (columns, parameters) -> bool per run. `columns` holds the record columns it reads
     # (scalars as float arrays, NaN where missing) and `dull_reason` (None if kept),
     # `dull_step` (-1 if no dull stop ended the run).
@@ -55,7 +56,7 @@ def _late_settle(c, q):
 
 RUN_TESTS: dict[str, RunTest] = {
     "kept": RunTest(
-        {}, "the run was kept (no drop test dropped it)", (), _kept),
+        {}, "the run was kept (no drop test dropped it)", (), (), _kept),
     "moving_quiet": RunTest(
         {"background": 0.85, "margin": 0.3},
         "something moves rigidly over a quiet background (metrics.md, \"Reading the metrics "
@@ -63,13 +64,15 @@ RUN_TESTS: dict[str, RunTest] = {
         "on at least `background` of the last frame (dominant_state_frac_final), and the best "
         "shifted match at least `margin` above the unshifted one (shift_match_final - "
         "shift_match_zero_final); reads the last frame only",
-        ("global_cycle", "state_entropy", "shift_matching"), _moving_quiet),
+        ("global_cycle", "state_entropy", "shift_matching"),
+        ("cycle_period", "dominant_state_frac_final", "shift_match_final",
+         "shift_match_zero_final"), _moving_quiet),
     "late_settle": RunTest(
         {"from_step": 500.0},
         "a long transient: the field first repeats at step `from_step` or later "
         "(cycle_start); dropped runs count too (a run ended by the vanished stop at its "
         "dull_step)",
-        ("global_cycle",), _late_settle),
+        ("global_cycle",), ("cycle_start",), _late_settle),
 }
 
 
@@ -94,3 +97,19 @@ def entry_doc() -> str:
         params = ", ".join(f"{k} {v:g}" for k, v in t.params.items())
         return f"{name}{f' ({params})' if params else ''}: {t.doc}"
     return "; ".join(one(n, t) for n, t in RUN_TESTS.items())
+
+
+def entering(when, slots: np.ndarray, columns: dict, candidates: set[int]) -> set[int]:
+    """The rule slots among `candidates` that pass a stage's entry: for any one entry, at
+    least `runs` of the rule's runs pass the run test. `slots`: the rule slot of each run (of
+    the earlier stages); `columns`: as for RunTest.passes, over the same runs."""
+    result: set[int] = set()
+    for name, params in when:
+        test = RUN_TESTS[name]
+        q = {**test.params, **params}
+        need = int(q.pop(ENTRY_KEY, 1))
+        passed = slots[test.passes(columns, q)]
+        found, counts = np.unique(passed, return_counts=True)
+        result |= {int(s) for s, n in zip(found, counts) if n >= need and int(s) in candidates}
+    return result
+

@@ -121,24 +121,36 @@ def features(codes: list[str], mode: str, threads: int = 0) -> dict[str, pa.Arra
 
 def unit_table(spec: ScanSpec, unit: int, outcomes: dict[int, tuple[str | None, bool]],
                per_test_known: bool = True, analysis: str = "none",
-               threads: int = 0) -> pa.Table:
+               threads: int = 0, reached: dict[int, int] | None = None) -> pa.Table:
     """The per-rule rows of a unit. `outcomes`: run index -> (the drop test that dropped the
     run or None if kept, whether a dull stop ended it), for the unit's runs; runs of the unit
     missing from it count as dull with the test unknown (then per_test_known must be false).
+    With run stages, `reached`: rule slot -> the last run stage the rule entered (absent:
+    skipped by stage 0); only runs of stages a rule entered count.
     """
     start, stop = spec.unit_range(unit)
     runs = spec.runs(start, stop)
     r0, r1 = start // spec.per_rule, (stop - 1) // spec.per_rule + 1
     rules = spec.rules(r0, r1)
+    stage_count = len(spec.stage_slots)
+    if spec.stages and reached is None:
+        raise ValueError("A scan with run stages needs the stages each rule reached")
     made, kept, dull, stopped = Counter(), Counter(), Counter(), Counter()
+    stage_made = [Counter() for _ in range(stage_count + 1)]
+    stage_kept = [Counter() for _ in range(stage_count + 1)]
     by_test = {t: Counter() for t in spec.drop_runs}
     stops = {t: Counter() for t in spec.dull_stops}
     for index, _ in runs:
         slot = index // spec.per_rule
+        stage = spec.locate(index).stage if spec.stages else 1
+        if spec.stages and stage > reached.get(slot, 0):
+            continue        # a stage the rule did not enter
         made[slot] += 1
+        stage_made[stage][slot] += 1
         reason, was_stopped = outcomes.get(index, ("", False))
         if reason is None:
             kept[slot] += 1
+            stage_kept[stage][slot] += 1
             continue
         dull[slot] += 1
         if reason:
@@ -176,6 +188,11 @@ def unit_table(spec: ScanSpec, unit: int, outcomes: dict[int, tuple[str | None, 
     for t, counts in stops.items():
         values[f"stopped_{t}"] = pa.array([counts[s] if per_test_known else None
                                            for s in slots], pa.int64())
+    if spec.stages:
+        values["stage_reached"] = pa.array([reached.get(s, 0) for s in slots], pa.int64())
+        for k in range(1, stage_count + 1):
+            values[f"stage{k}_runs"] = pa.array([stage_made[k][s] for s in slots], pa.int64())
+            values[f"stage{k}_kept"] = pa.array([stage_kept[k][s] for s in slots], pa.int64())
     values["skipped_by"] = pa.array(
         spec.skip_reasons([r.code for _, r in rules]) if spec.skip_rules else [None] * len(rules),
         pa.string())

@@ -855,7 +855,7 @@ aggressive entry test passing for a narrow set.
   `expected_runs` with stages: every rule entering every stage (an upper bound); the
   dry run's time estimate is of stage 1 only.
 - **Not run yet**: `scan start` refuses a description with `stages` before writing anything
-  (milestone 4b).
+  (milestone 4b, done).
 - **Gap messages**: corpus1-2s:1295 now reads "rule slot 47 is sum9-enum/v1 index 47
   (2s:-0-1000000), a non-canonical table; its twin 2s:1111110-1- runs instead, at index
   1367981 (rule slot 50665)" ("(not in this scan)" when the twin's family index is outside
@@ -865,6 +865,31 @@ aggressive entry test passing for a narrow set.
   stages, moved to the new bases; every index's place, run or gap; JSON round trip),
   `test_stages_not_run_yet`, `test_template_stages_parse`, `test_stages_description_errors`,
   `test_stage_run_test_needs_its_metrics`, `test_gap_messages_say_what_to_open`.
+
+### 4b as implemented (2026-12-28)
+
+- **`scan.run_stages`** (called by `run_unit`): stage 1 over the unit's rules not skipped by
+  stage 0; before each later stage, the entry over all runs made so far (kept and dropped,
+  the columns as written: dropped runs have the drop tests' metrics, stopped runs none);
+  candidates are the rules that entered the previous stage. Each stage runs as batches with
+  its own steps (`steps` column per run). Rows of all stages are written together, in index
+  order, to `units/` and `dull/` as before. A scan without `stages` runs exactly as before.
+- **`run_tests.entering`**: per entry, the run test's parameters (defaults, then those
+  given) and `runs`; a rule enters when its count of passing runs reaches `runs` for any
+  entry.
+- **Per-rule table**, only with stages: `stage_reached` (0 skipped by stage 0, else the last
+  run stage entered), `stage<k>_runs`, `stage<k>_kept` for every run stage k (names chosen so
+  that the view `rules` does not sum them: units hold whole rules, nothing straddles). The
+  totals (`runs`, `runs_kept`, …) count only runs of stages entered.
+- **Log**: unit events get `rules_entered` {stage: rules}.
+- **`scan rules`** on a staged scan reads `stage_reached` from the existing per-rule table
+  (which stages ran is a fact of the scan, not recomputable from kept runs alone when dull
+  runs are not stored).
+- Tests: `test_staged_scan` (stage 1 equal to the scan without stages; stage-2 entry
+  recomputed from the stage-1 rows; steps per stage; per-stage counts; `rules_entered`;
+  `scan rules` rewrites the same table), `test_staged_scan_with_drop_tests` (`kept {runs: 7}`
+  over kept runs only; rules ending in stages 1, 2 and 3), `test_run_tests_on_columns`
+  (the run tests on hand-made columns, including a run ended by the vanished stop).
 
 ### Not in milestone 4
 

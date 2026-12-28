@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 import duckdb
+import numpy as np
 import pyarrow.parquet as pq
 import pytest
 
@@ -605,11 +606,97 @@ def test_stages_index_layout(data_dir, tmp_path, flip_sym):
     assert "stages" not in plain.to_json()
 
 
-def test_stages_not_run_yet(data_dir, tmp_path):
-    with pytest.raises(ValueError, match="not run yet"):
-        scan_mod.start(staged_description(tmp_path), RecipeStore(), threads=2,
-                       show_progress=False)
-    assert not (data_dir / "scans" / "staged").exists()
+def test_staged_scan(data_dir, tmp_path):
+    """A scan with run stages: stage 1 as without stages; a rule enters stage 2 when one of
+    its stage-1 runs passes moving_quiet or late_settle, stage 3 when one of its runs so far is
+    kept (no drop tests: every run is kept); runs carry their stage's steps; the per-rule
+    table counts per stage; scan rules rewrites the same table."""
+    store = RecipeStore()
+    plain = scan_mod.start(small_description(tmp_path), store, threads=2, unit_slots=40,
+                           show_progress=False, root=tmp_path / "a")
+    scan = scan_mod.start(staged_description(tmp_path), store, threads=2,
+                          show_progress=False)
+    spec = scan.spec
+    s1 = plain.spec.per_rule
+    rows = unit_rows(scan)
+    by_stage = {k: [r for r in rows if spec.locate(r["run_index"]).stage == k]
+                for k in (1, 2, 3)}
+
+    # Stage 1 equals the scan without stages (indices moved to the new layout).
+    def moved(row):
+        r, s = divmod(row["run_index"], s1)
+        return {**row, "run_index": r * spec.per_rule + s}
+    assert without(by_stage[1], "scan") == without([moved(r) for r in unit_rows(plain)],
+                                                    "scan")
+
+    # Entry of stage 2 recomputed from the stage-1 rows.
+    def late(r):
+        return r["cycle_start"] is not None and r["cycle_start"] >= 20
+
+    def moving(r):
+        return (r["cycle_period"] == 0 and r["dominant_state_frac_final"] >= 0.85
+                and r["shift_match_final"] - r["shift_match_zero_final"] >= 0.3)
+    slot = {id(r): r["run_index"] // spec.per_rule for r in rows}
+    entered2 = {slot[id(r)] for r in by_stage[1] if late(r) or moving(r)}
+    assert entered2 and entered2 != {slot[id(r)] for r in by_stage[1]}
+    assert {slot[id(r)] for r in by_stage[2]} <= entered2
+    expected2 = [(i, run) for i, run in spec.runs(0, spec.total_slots, stage=2)
+                 if i // spec.per_rule in entered2]
+    assert [r["run_index"] for r in by_stage[2]] == [i for i, _ in expected2]
+    for r, (_, run) in zip(by_stage[2], expected2):
+        assert (r["rule"], r["init_recipe"], r["width"], r["height"], r["seed"]) == (
+            run.rule.code, run.recipe_id, run.width, run.height, run.seed)
+        assert r["steps"] == 60
+    assert {r["steps"] for r in by_stage[1] + by_stage[3]} == {30}
+    # Stage 3: rules that entered stage 2 and have a kept run (all of them, no drop tests).
+    assert {slot[id(r)] for r in by_stage[3]} == {
+        i // spec.per_rule for i, _ in spec.runs(0, spec.total_slots, stage=3)} & entered2
+
+    rules = Catalog().connect().sql(
+        "SELECT * FROM rules WHERE scan = 'staged' ORDER BY rule_slot"
+    ).to_arrow_table().to_pylist()
+    for r in rules:
+        s = r["rule_slot"]
+        assert r["stage_reached"] == (3 if s in entered2 else 1)
+        for k in (1, 2, 3):
+            assert r[f"stage{k}_runs"] == sum(1 for x in by_stage[k] if slot[id(x)] == s)
+            assert r[f"stage{k}_kept"] == r[f"stage{k}_runs"]
+        assert r["runs"] == r["stage1_runs"] + r["stage2_runs"] + r["stage3_runs"]
+    units = [e for e in scan.events() if e["event"] == "unit"]
+    assert sum(e["rules_entered"]["2"] for e in units) == len(entered2)
+    assert sum(e["runs"] for e in units) == len(rows)
+
+    before = [pq.read_table(scan.rules_path(u)).drop(["code_version"]) for u in
+              range(spec.units)]
+    scan_mod.fill_rules(scan, analysis="none", allow_dirty=True, show_progress=False)
+    after = [pq.read_table(scan.rules_path(u)).drop(["code_version"]) for u in
+             range(spec.units)]
+    assert after == before
+
+
+def test_staged_scan_with_drop_tests(data_dir, tmp_path):
+    """Entry over dropped runs: with drop tests, `kept` counts only kept runs (at least 7 of
+    stages 1 and 2 to enter stage 3)."""
+    path = staged_description(tmp_path)
+    path.write_text(path.read_text().replace(
+        "  - when: [kept]", "  - when: [{kept: {runs: 7}}]")
+        + "drop_runs: [vanished, chaotic]\n")
+    scan = scan_mod.start(path, RecipeStore(), threads=2, show_progress=False)
+    spec = scan.spec
+    rows = unit_rows(scan) + dull_rows(scan)
+    rules = Catalog().connect().sql(
+        "SELECT * FROM rules WHERE scan = 'staged'").to_arrow_table().to_pylist()
+    for r in rules:
+        s = r["rule_slot"]
+        mine = [x for x in rows if x["run_index"] // spec.per_rule == s]
+        kept_12 = sum(1 for x in mine if spec.locate(x["run_index"]).stage <= 2
+                      and x.get("dull_reason") is None)
+        if r["stage_reached"] >= 2:
+            assert (r["stage_reached"] == 3) == (kept_12 >= 7)
+        assert r["runs"] == len(mine)
+        assert r["runs_kept"] == sum(1 for x in mine if x.get("dull_reason") is None)
+    # Some rules stay in stage 1, one stops after stage 2, one goes on to stage 3.
+    assert {r["stage_reached"] for r in rules} == {1, 2, 3}
 
 
 def test_template_stages_parse(tmp_path):
@@ -779,3 +866,29 @@ def test_cli_scan_and_replay_by_run_id(data_dir, tmp_path, capsys):
 def test_cli_template(capsys):
     assert main(["scan", "template"]) == 0
     assert capsys.readouterr().out == scan_spec.template()
+
+
+def test_run_tests_on_columns():
+    """The run tests over hand-made columns, and entry counting per rule."""
+    from ca_gold_pan import run_tests
+    nan = np.nan
+    c = {"cycle_period": np.array([0, 0, 2, 0, nan]),
+         "cycle_start": np.array([-1, 600, 40, nan, nan]),
+         "dominant_state_frac_final": np.array([0.9, 0.9, 0.9, 0.5, nan]),
+         "shift_match_final": np.array([1.0, 0.5, 1.0, 1.0, nan]),
+         "shift_match_zero_final": np.array([0.2, 0.4, 0.2, 0.2, nan]),
+         "dull_reason": [None, None, None, "chaotic", "vanished"],
+         "dull_step": np.array([-1, -1, -1, -1, 700])}
+    q = {"background": 0.85, "margin": 0.3}
+    assert run_tests.RUN_TESTS["moving_quiet"].passes(c, q).tolist() == [
+        True, False, False, False, False]
+    # A run ended by the vanished stop at step 700 is in a cycle by then.
+    assert run_tests.RUN_TESTS["late_settle"].passes(c, {"from_step": 500}).tolist() == [
+        False, True, False, False, True]
+    assert run_tests.RUN_TESTS["kept"].passes(c, {}).tolist() == [
+        True, True, True, False, False]
+    slots = np.array([7, 7, 8, 8, 9])
+    assert run_tests.entering([("kept", {"runs": 2})], slots, c, {7, 8, 9}) == {7}
+    assert run_tests.entering([("kept", {"runs": 1})], slots, c, {8, 9}) == {8}
+    assert run_tests.entering([("moving_quiet", {}), ("late_settle", {"from_step": 500})],
+                              slots, c, {7, 8, 9}) == {7, 9}
