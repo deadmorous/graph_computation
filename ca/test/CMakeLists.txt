@@ -10,6 +10,7 @@ add_executable(
     test_context_entropy.cpp
     test_damage_growth.cpp
     test_dull.cpp
+    test_init_islands.cpp
     test_initial_state.cpp
     test_periods.cpp
     test_record.cpp

@@ -347,7 +347,7 @@ the smarter choice of initial states first (track A, which replaces milestone 5 
 
 **A. Choosing initial states and runs**
 
-1. **Islands and exact pre-runs** in `ca`: the enumeration of islands per state count (up to
+1. **Islands and exact pre-runs** (done 2026-12-30, see "A1 result") in `ca`: the enumeration of islands per state count (up to
    the 8 symmetries, offsets from the background), the exact pre-run on a field fitted to
    the light cone, the outcomes above with the cycling background read every k-th frame,
    merging by the symmetry-free hash, the profiles `movers` and `fillers` with their
@@ -471,3 +471,44 @@ that reruns **the kept islands of an earlier stage on a bigger size** (an init m
 
 **Not in A1**: scans (A2), opening an island in the UI (A2's island recipe), reduction by
 metrics (A3).
+
+### A1 result (2026-12-30)
+
+Implemented as planned: `ca::init_islands` (`ca/include/ca/init_islands.hpp`), the binding
+functions `enumerate_islands` and `pre_run_islands`, `ca_gold_pan islands`
+(`init_islands.py`), definitions in `ca_gold_pan/doc/init-islands.md`, C++ and Python tests
+(the island counts of the table above, ordinals not depending on the limits, codes,
+exactness against `ca::step` on a large torus with fixed and blinking backgrounds, Life's
+block, blinker, glider, lightweight spaceship and R-pentomino, merging, profiles).
+
+Changes against the plan, from the check on the example rules (data repo, experiment
+`2026-12-30_init-islands`):
+
+- **Still interior** is "at most `still_share` (0.05) of the interior's cells changed over
+  the background's period", not "none changed": fractal fills keep changing a few interior
+  cells while their holes fill (measured: fractal fillers 0–0.07, mostly below 0.03; chaotic
+  growth 0.13–0.6). With "none", `fillers` found nothing in the Sierpinski rules. The share
+  is a column, `interior_change`.
+- **`max_speed` default 0.75**, not just below 1: chaotic growth is at 0.8–1 (most of it at
+  0.9–1), Life's methuselahs at about 0.2–0.3.
+- **Repeats are looked for from step 0**, not after t₀: a repeat at any step is exact (the
+  evolution is deterministic), so t₀ matters only for growth.
+- **Merging is checked on frames of at most `merge_cells` (1024) box cells**: hashing every
+  frame of large patterns was most of the cost; islands meet early, while small (merges on
+  the class-1 rule: 396 against 397 with every frame hashed). Repeats within an island are
+  still found on every frame: a cheap invariant (background, box sides, count per offset)
+  first, then the hash, then the cells.
+- The hash is Zobrist-style (random keys per value and position, added up over the cells
+  of each of the 8 views); with column sums in the stepping this took the worst example rule
+  from 6.4 s to 1.0 s per 1000 islands.
+
+What the check showed (details in the experiment's README):
+
+- Spaceships among the kept islands in 7 of 11 glider rules (the class-1 rule
+  5s:123413111…: p1 (1, 0) and p8 (8, 0); hv_gliders: p6 (1, 0); …). Fillers in 8 of 10
+  fractal rules.
+- The blind spot: behaviour that comes out of chaotic growth. In 3 glider rules and 1
+  fractal rule almost every island grows chaotically at the light speed and is dropped.
+  Random fills stay needed for such rules; staged scans can combine both (A2).
+- Many similar islands kept in some rules (up to 518 fillers, 303 movers): A3.
+- Cost: 0.01–1.06 s per rule for 1000 islands on one thread.

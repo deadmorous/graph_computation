@@ -117,6 +117,7 @@ ca_gold_pan recipe list
 ca_gold_pan recipe prune [--apply] [--named] [--scratch]   # recipes nothing refers to
 ca_gold_pan columns --doc                         # the column registry
 ca_gold_pan rule 2n:00-100000 [--json]           # what a rule table tells before any run
+ca_gold_pan islands 2n:00-100000 --budget 400 [--profile fillers]   # pre-runs of islands
 ca_gold_pan metrics
 ca_gold_pan version
 ```
@@ -145,6 +146,16 @@ frame, mean-field series from several starts with activity, memory and stability
 ends, and still or periodic tilings. Definitions: [doc/rule-features.md](doc/rule-features.md).
 `ca_gold_pan.rule_features.features(codes)` gives them for many rules (all 237 528 corpus1
 rules in about 7 s); they are planned as stage 0 of a scan's protocol.
+
+`islands` pre-runs the first islands of the rule's state count (vibe 000014, milestone A1):
+small patterns on a uniform background, enumerated up to the symmetries of the square,
+simplest first (ordinals and island codes such as `B0:2x2:10/21`); each is run exactly for T
+steps and classified (vanished, periodic, spaceship with its period and shift, bounded
+aperiodic, line growth, growth in all directions with a still or active interior), islands
+reaching a frame of an earlier one are merged into it, and a profile (`movers`, `fillers`)
+says which go on to full runs. The budget (number of islands) is mandatory: it sets the
+cost. Definitions: [doc/init-islands.md](doc/init-islands.md). Scans don't use islands yet
+(milestone A2).
 
 ### Scans
 

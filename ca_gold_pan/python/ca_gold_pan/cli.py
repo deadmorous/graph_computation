@@ -156,6 +156,27 @@ def cmd_rule(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_islands(args: argparse.Namespace) -> int:
+    from ca_gold_pan import init_islands
+    params = init_islands.PreRunParams(
+        steps=args.steps, transient=args.transient, growth=args.growth,
+        interior_depth=args.depth, still_share=args.still_share,
+        merge_cells=args.merge_cells, profile=args.profile, max_speed=args.max_speed,
+        keep_spaceships=args.keep_spaceships)
+    box = init_islands.parse_box(args.box) if args.box else None
+    report = init_islands.pre_run(args.code, args.budget, box, params)
+    if args.json:
+        for row in report.rows(kept_only=not args.all):
+            print(json.dumps({"rule": report.rule, **init_islands.json_safe(row)},
+                             allow_nan=False))
+    else:
+        print(init_islands.format_report(report))
+        if args.all:
+            for row in report.rows():
+                print(json.dumps(init_islands.json_safe(row), allow_nan=False))
+    return 0
+
+
 def cmd_scan_start(args: argparse.Namespace) -> int:
     scan_mod.start(Path(args.description), RecipeStore(), args.threads, dry_run=args.dry_run,
                    unit_slots=args.unit_slots, max_units=args.max_units, warn=warn,
@@ -863,6 +884,45 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--steps", type=int, default=100, help="length of each mean-field series")
     p.add_argument("--json", action="store_true", help="one JSON object per rule")
     p.set_defaults(func=cmd_rule)
+
+    p = sub.add_parser(
+        "islands", help="pre-run the first islands of a rule's state count",
+        description="Islands as initial states (vibe 000014, A1): enumerates the first "
+                    "islands of the rule's state count (small patterns on a uniform "
+                    "background, up to the symmetries of the square, simplest first), "
+                    "pre-runs each exactly for T steps, merges islands that reach a frame "
+                    "of an earlier one, and says which outcomes the profile keeps. "
+                    "Definitions: ca_gold_pan/doc/init-islands.md.")
+    p.add_argument("code", metavar="CODE", help="rule code, e.g. 2n:00-100000")
+    p.add_argument("--budget", type=int, required=True,
+                   help="most islands to pre-run (mandatory: it sets the cost)")
+    p.add_argument("--box", metavar="WxH",
+                   help="stop after this box in the enumeration order (by area, squarer "
+                        "first), e.g. 3x3")
+    p.add_argument("--profile", choices=("movers", "fillers"), default="movers",
+                   help="which outcomes are kept (default movers)")
+    p.add_argument("--max-speed", type=float, default=0.75,
+                   help="movers: growth in all directions with an active interior is kept "
+                        "below this growth speed (1 is the light speed; default 0.75)")
+    p.add_argument("--keep-spaceships", action="store_true", help="fillers: keep spaceships")
+    p.add_argument("--steps", type=int, default=64, help="T, steps of each pre-run (64)")
+    p.add_argument("--transient", type=int, default=10,
+                   help="t0: growth is measured from this step to T (10)")
+    p.add_argument("--growth", type=int, default=8,
+                   help="G: growth of the box's width or height that counts (8)")
+    p.add_argument("--depth", type=int, default=4,
+                   help="d: interior cells are at least d cells from the box edge (4)")
+    p.add_argument("--still-share", type=float, default=0.05,
+                   help="the interior is still if at most this share of it changed over "
+                        "the background's period (0.05)")
+    p.add_argument("--merge-cells", type=int, default=1024,
+                   help="merging is checked on frames whose box has at most this many "
+                        "cells (1024)")
+    p.add_argument("--all", action="store_true",
+                   help="also list every island (JSON lines), not only the kept ones")
+    p.add_argument("--json", action="store_true",
+                   help="the kept islands (all with --all) as JSON lines")
+    p.set_defaults(func=cmd_islands)
 
     p = sub.add_parser(
         "gc", help="write a gc_visual file replaying a run",

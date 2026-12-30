@@ -16,6 +16,7 @@
 #include "gc_app/types/cell2d_rules.hpp"
 
 #include "ca/dull.hpp"
+#include "ca/init_islands.hpp"
 #include "ca/metrics/basic.hpp"
 #include "ca/metrics/metric.hpp"
 #include "ca/rule_analysis.hpp"
@@ -362,6 +363,95 @@ auto family_rules(
 auto enum_index(std::string_view code) -> uint64_t
 { return ca_gold_pan::enum_index(ca::parse_rule_code(code)); }
 
+// The first islands of N states (ca::init_islands::enumerate): their codes, in
+// ordinal order, and the last complete box.
+auto enumerate_islands(uint8_t state_count, uint64_t budget,
+                       std::optional<std::tuple<uint32_t, uint32_t>> last_box)
+    -> std::tuple<std::vector<std::string>, std::tuple<uint32_t, uint32_t>>
+{
+    namespace ii = ca::init_islands;
+    auto box = std::optional<ii::Box>{};
+    if (last_box)
+        box = ii::Box{std::get<0>(*last_box), std::get<1>(*last_box)};
+    auto e = ii::enumerate(state_count, budget, box);
+    auto codes = std::vector<std::string>{};
+    codes.reserve(e.islands.size());
+    for (const auto& island : e.islands)
+        codes.push_back(ii::island_code(island, state_count));
+    return {std::move(codes), {e.last_complete_box.width, e.last_complete_box.height}};
+}
+
+// Pre-runs of islands given by their codes (ca::init_islands::pre_run) and whether
+// the profile keeps each: a dict of columns, one entry per island.
+auto pre_run_islands(std::string_view code, const std::vector<std::string>& islands,
+                     uint32_t steps, uint32_t transient, uint32_t growth,
+                     uint32_t interior_depth, double still_share, uint32_t merge_cells,
+                     std::string_view profile, double max_speed,
+                     bool keep_spaceships) -> nb::dict
+{
+    namespace ii = ca::init_islands;
+    auto rule = ca::parse_rule_code(code);
+    auto parsed = std::vector<ii::Island>{};
+    parsed.reserve(islands.size());
+    for (const auto& c : islands)
+        parsed.push_back(ii::parse_island_code(c, rule.state_count));
+    auto p = ii::Profile{.max_speed = max_speed, .keep_spaceships = keep_spaceships};
+    if (profile == "movers")
+        p.kind = ii::Profile::Kind::Movers;
+    else if (profile == "fillers")
+        p.kind = ii::Profile::Kind::Fillers;
+    else
+        throw std::invalid_argument(std::format(
+            "unknown island profile '{}' (movers, fillers)", profile));
+    auto options = ii::PreRunOptions{.steps = steps, .transient = transient,
+                                     .growth = growth, .interior_depth = interior_depth,
+                                     .still_share = still_share, .merge_cells = merge_cells};
+    auto results = std::vector<ii::PreRunResult>{};
+    {
+        auto no_gil = nb::gil_scoped_release{};
+        results = ii::pre_run(rule, parsed, options);
+    }
+    auto outcome = nb::list{};
+    auto kept = nb::list{};
+    auto period = nb::list{}, dx = nb::list{}, dy = nb::list{}, found = nb::list{};
+    auto into = nb::list{}, root = nb::list{}, width = nb::list{}, height = nb::list{};
+    auto cells = nb::list{}, speed = nb::list{}, interior = nb::list{};
+    auto steps_run = nb::list{};
+    for (const auto& r : results)
+    {
+        outcome.append(std::string{ii::outcome_name(r.outcome)});
+        kept.append(ii::kept(p, r));
+        period.append(r.period);
+        dx.append(r.dx);
+        dy.append(r.dy);
+        found.append(r.found_step);
+        into.append(r.merged_into);
+        root.append(r.merged_root);
+        width.append(r.width);
+        height.append(r.height);
+        cells.append(r.cells);
+        speed.append(r.growth_speed);
+        interior.append(r.interior_change);
+        steps_run.append(r.steps_run);
+    }
+    auto result = nb::dict{};
+    result["outcome"] = outcome;
+    result["kept"] = kept;
+    result["period"] = period;
+    result["dx"] = dx;
+    result["dy"] = dy;
+    result["found_step"] = found;
+    result["merged_into"] = into;
+    result["merged_root"] = root;
+    result["width"] = width;
+    result["height"] = height;
+    result["cells"] = cells;
+    result["growth_speed"] = speed;
+    result["interior_change"] = interior;
+    result["steps_run"] = steps_run;
+    return result;
+}
+
 } // anonymous namespace
 
 
@@ -524,6 +614,17 @@ released while running; Ctrl+C stops the batch.)");
     m.def("enum_space_size", &ca_gold_pan::enum_space_size, "state_count"_a, "count_self"_a,
           "Number of sum9-enum/v1 rules, or None if not below 2^64.");
     m.def("enum_index", &enum_index, "code"_a, "The sum9-enum/v1 index of a rule.");
+    m.def("enumerate_islands", &enumerate_islands, "state_count"_a, "budget"_a,
+          "last_box"_a = nb::none(),
+          "Codes of the first islands of N states in ordinal order (at most budget, none "
+          "past box last_box (width, height)), and the last complete box.");
+    m.def("pre_run_islands", &pre_run_islands, "code"_a, "islands"_a, "steps"_a = 64,
+          "transient"_a = 10, "growth"_a = 8, "interior_depth"_a = 4,
+          "still_share"_a = 0.05, "merge_cells"_a = 1024, "profile"_a = "movers",
+          "max_speed"_a = 0.75, "keep_spaceships"_a = false,
+          "Exact pre-runs of islands (codes) under a rule, with merging: a dict of "
+          "columns (outcome, kept, period, dx, dy, found_step, merged_into, merged_root, "
+          "width, height, cells, growth_speed, interior_change, steps_run).");
     m.def("read_rule_file", &read_rule_file, "path"_a,
           "The rule code of a .rul file (count_self is not stored there: false).");
 }
