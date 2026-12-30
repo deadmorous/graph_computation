@@ -377,3 +377,97 @@ the smarter choice of initial states first (track A, which replaces milestone 5 
    family on the same budget.
 5. **Guided search** (novelty search over the metrics), designed after B1–B4, with vibe
    000012.
+
+### A1 in detail (plan, approved by the user 2026-12-30)
+
+**Where.** Namespace `ca::init_islands` in `ca/include/ca/init_islands.hpp` and
+`ca/src/init_islands.cpp`: pure C++ without `gc`, like `ca::analysis`. The name says
+"islands as initial states" (user: islands may later be used in another context). Its
+definitions in `ca_gold_pan/doc/init-islands.md`. Python binding, and a command
+`ca_gold_pan islands`. Scans are untouched until A2.
+
+**1. Enumeration for a state count N.**
+
+- An **island** is a background state B plus a pattern in a minimal bounding box w × h:
+  cells hold offsets from B (offset k is state (B + k) mod N); the first and last row and
+  column each hold a non-background cell (offset ≠ 0).
+- **One per symmetry class**: a pattern appears once up to the 8 symmetries of the square
+  (sum rules do not tell its rotated or mirrored copies apart).
+- **Order, simplest first**: by box (area, then squarer first), then fewer non-background
+  cells, then more symmetric, then lexicographic; the background is innermost. Every
+  candidate up to a limit is pre-run, so the order only decides which island is the
+  representative when islands merge.
+- **Identity**: the position in this order (N, ordinal), and a readable **island code**
+  `B<background>:<w>x<h>:<rows>`, rows separated by `/`, each row the offsets without
+  separators, as in rule codes: `B0:2x2:10/21`. At more than 10 states each offset is
+  written with the same number of digits (zero-padded).
+- **Check**: the island counts of the table in "The question raised by initial islands"
+  become a test.
+
+**2. Exact pre-run of one island.**
+
+- **Field**: a torus of side w + 2T + 2 (the light cone makes the run exact); only the
+  active box plus a margin of one cell is stepped, so islands that vanish or stay small
+  cost almost nothing (worst case about 1 s per rule for 845 islands that all grow).
+- **Background**: g^t(B) at step t from the uniform-field map; with a background cycle of
+  period k the criteria read every k-th frame once the background is on its cycle, with
+  the same field and T.
+- **Pattern per frame**: the bounding box of the cells that differ from the background at
+  that step, and its contents.
+- **Outcomes**, read after t₀ (an island that vanishes before t₀ is vanished at once):
+  vanished; still life or oscillator (period p); spaceship (dx, dy, p; a repeat up to a
+  symmetry counts too, like the glider of Life, which returns mirrored after 2 steps);
+  bounded aperiodic; grows in at most two directions (only the width or only the height
+  grows by at least G cells between t₀ and T); grows in all directions, with a still
+  interior of at least 2 states or an active interior (interior: cells at least d from the
+  box edge, compared over the last frames).
+- **Growth speed**: the mean expansion of the box per side and step between t₀ and T; the
+  light speed is 1 (one cell per side per step).
+- **Per island**: outcome, period, shift, the step the outcome was first seen at, the final
+  box, the final count of non-background cells, the growth speed.
+
+**3. Merging within a rule.** A 128-bit hash per frame of the pattern, made free of
+position and symmetry (the minimum over the 8 symmetries), together with the background
+state at that frame (an island on B can meet an island on g(B) one step later). An island
+whose frame matches a frame an earlier island went through is "merged into island j at
+step t", and its pre-run ends there. The hash stands in for comparing the cells (storing
+every frame of every island costs too much memory); a collision is practically impossible.
+
+**4. Profiles.** `movers` and `fillers` as in the table of "Choosing runs", with one change
+(user, 2026-12-30): **methuselahs** (Life's R-pentomino grows chaotically for over 1000
+steps) look at T = 64 like "grows in all directions, active interior"; `movers` keeps that
+outcome when its growth speed is below a parameter `max_speed`, default just below the
+light speed (the experiment of A1 sets the default). Parameters: T = 64, t₀ = 10, G, d,
+`max_speed`, and for `fillers` whether spaceships are kept. A profile is named with its
+parameters, like drop tests. Per island: kept or dropped, and the outcome; merged islands
+are dropped and counted.
+
+**5. Budget.** The number of islands pre-run is a **mandatory** parameter (user: to keep
+people aware of what it costs), e.g. `--budget 1000`; an optional box limit stops earlier.
+The output says where the enumeration stopped (the last box completed).
+
+**6. Command.** `ca_gold_pan islands RULE --budget N [--box 3x3] [--profile movers]
+[--steps 64]` prints counts per outcome (merged included) and a table of the kept islands
+(ordinal, code, outcome, period, shift, final box, growth speed); `--json` for data.
+
+**7. Tests** (C++ and Python): enumeration counts and stable ordinals; island codes round
+trip; exactness (a pre-run equals a run on a much larger field); Life: block still, blinker
+period 2, glider spaceship (1, 1) with period 4 (or 2 with the mirror), R-pentomino kept by
+`movers` as a methuselah; a rule with a blinking background; merging (two different islands
+that reach the same pattern).
+
+**8. Check on the example rules** (gliders, fractal fillers, fat worms): do their tagged
+behaviours appear among the kept islands? A short experiment note in the data repo.
+
+**Fit with other initial states (for A2 and later).** A1 adds a library and a command and
+changes no recipe or scan. In A2 the island stage is one more kind of stage: its slots are
+island ordinals instead of seeds, and the full runs of its kept islands use the stage's
+`sizes` (the island centred on its background). Stages with other inits (random uniform,
+sparse, other sizes) come before or after it, with or without `when`, as now; an island
+stage gated by `when` after a random-fill stage, or a random-fill stage after an island
+stage, are both plain descriptions. Not needed at once (user: low priority): a later stage
+that reruns **the kept islands of an earlier stage on a bigger size** (an init meaning
+"islands kept by stage k", with that stage's ordinals as slots).
+
+**Not in A1**: scans (A2), opening an island in the UI (A2's island recipe), reduction by
+metrics (A3).
