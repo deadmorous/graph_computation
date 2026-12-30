@@ -1,0 +1,379 @@
+# Random sampling or purposeful search: how to choose rules and initial states
+
+Created 2026-12-29. **Open question / brainstorm**, started by the user while planning
+milestone 5 of vibe 000011 (staged scans: new initial states), aiming to promote purposeful
+search for, or construction of, rules.
+
+## Why this note
+
+Until now the project has sampled: random rules (corpus1: uniform draws from a rule space),
+a fixed product of recipes × sizes × seeds per rule, then sieves (drop tests, dull stops,
+run stages) to throw away what is dull. Vibe 000013 (rule pre-analysis) said directed
+search "may come later" and is orthogonal: a search would use the analysis, not the other
+way round.
+
+The design of initial states (vibe 000011, milestone 5) depends on which approach is
+chosen, so it is paused until this note settles it.
+
+## The question raised by initial islands (2026-12-29)
+
+**Island**: a small pattern on a uniform background B, placed in the middle of the field;
+its bounding box minimal (its first and last row and column each have a cell other than B;
+cells inside may equal B).
+
+A proposal discussed for milestone 5 (by the user, then worked out): one recipe that maps an
+**ordinal number** (given as the seed) to an island, in an order fixed by the state count N
+alone, so that seeds 0 .. budget−1 give a sensible selection that grows towards exhaustive
+with the budget:
+
+- islands counted once up to the 8 symmetries of the square (the rules, sums over the 8
+  neighbours, are invariant under them); not up to permutations of states (no symmetry of a
+  rule);
+- cells as offsets from the background (offset k is state (B + k) mod N), so one pattern
+  serves every background; the first ordinals are single pixels of every state on every
+  background;
+- ordered by bounding box (smaller area first, squarer first), then by symmetry (patterns
+  invariant under all 8 symmetries first), then a fixed pseudo-random order, the background
+  innermost.
+
+Islands per bounding box, over all N backgrounds, up to the 8 symmetries (brute-force
+count):
+
+| box | N=2 | N=3 | N=4 | N=5 |
+|---|---|---|---|---|
+| 1×1 | 2 | 6 | 12 | 20 |
+| 1×2 | 2 | 9 | 24 | 50 |
+| 1×3 | 4 | 27 | 96 | 250 |
+| 2×2 | 6 | 45 | 180 | 525 |
+| 1×4 | 6 | 63 | 312 | 1 050 |
+| 1×5 | 12 | 189 | 1 248 | 5 250 |
+| 2×3 | 24 | 486 | 3 840 | 18 750 |
+| 3×3 | 132 | 7 452 | 131 520 | 1 222 500 |
+
+**The user's objection** (2026-12-29):
+
+- There are many distinct islands: even with two states, over 100 up to 3×3.
+- Looking at many of them for every rule is wasteful: 100 distinct islands are not expected
+  to give 100 distinct run outcomes.
+- A reasonable choice could probably be made from rule analysis. If so, encoding every
+  island into its ordinal does not fit: it supports random sampling or enumeration up to a
+  budget, not a choice made for the rule.
+
+So the design of initial islands follows from the approach: an ordinal enumeration serves
+sampling; a choice per rule serves purposeful search.
+
+## Questions for this note
+
+- Random sampling against purposeful search for rules: what each is good for, and what the
+  project should do next.
+- Purposeful search, or construction, of rules: aiming at a behaviour (e.g. gliders,
+  growth that freezes into a pattern) instead of finding it among random rules.
+- Initial states chosen per rule, from rule analysis (vibe 000013: uniform-field map, seed
+  gates, mean-field series), instead of a fixed set for every rule.
+- What happens to milestones 5 and 6 of vibe 000011 (initial states, bigger fields) under
+  the chosen approach.
+
+## Why random sampling may miss most interesting rules (user, 2026-12-30)
+
+- With more than two cell states, random sampling may find only a very small fraction of the
+  really interesting automata: interesting rules may follow a few common patterns that a
+  random draw has very little chance to hit.
+- **Monotonicity** is an example. (Monotone, as meant here: the next state as a function of
+  the neighbour sum never decreases as the sum grows, or never increases. Entries that keep
+  the state, `-` in a rule code, are not covered; the definition can be generalized to
+  them.) A random draw is
+  almost never monotone, yet monotonicity plays a huge role in behaviour:
+  - monotonically increasing: averaging, partitioning;
+  - monotonically decreasing: similar, but blinking;
+  - a monotone rule disturbed by outliers in its table: something interesting may happen,
+    or it may fall into chaos.
+- The fraction of monotone rules is tiny, and so may be the fraction of interesting rules
+  near them. There are probably more patterns like this one.
+- This suggests limiting the set of rules to look into, or starting from a simple trivial
+  rule and seeing what happens when a single entry of the table is changed. This is how the
+  user found their own examples.
+
+## The user's path through cellular automata (user, 2026-12-30)
+
+Years back, in this order:
+
+- 2 states, rules 2n and 2s (sum of the 8 neighbours, without and with the cell itself),
+  given explicitly as tables.
+- N states, Nn and Ns for small N, up to 5, also given explicitly.
+- Nn and Ns with N = 255, rules given by formulas of the sum (the `.gen` files in
+  `examples/cell_aut/gen-rules/` of this repository). Qualitatively new things appeared,
+  e.g. the birth of a whirl, never seen at lower state counts (which does not make it
+  impossible there). More importantly, with many states the evolution can be read as the
+  numerical integration of an initial value problem for a PDE, second order in space and
+  first order in time, with the integer states as approximations of real numbers, scaled to
+  use the available integer range.
+- Then second order in time: the state at step k depends on the states at steps k−1 and
+  k−2, with rules that can in principle approximate the wave equation, and more fun from
+  extra terms in the formulas.
+
+A search over rules with many states may be wanted, and it should not be completely random
+sampling.
+
+## Can a first-order CA, watched every second step, model the wave equation? (2026-12-30)
+
+**Question (user).** A first-order CA (the state at step k+1 depends only on step k) can
+blink: cells alternate between states at consecutive steps. Watched at even steps only, it
+is a CA with a more complicated rule (the two-step rule). Can such a case model the wave
+equation, as a second-order CA can?
+
+**Assessment (Claude)** (the checkerboard way checked afterwards, below):
+
+- **One number per cell, linear, the same rule everywhere: no.** Linearize the rule around a
+  uniform field: δu′ = Σ c_d δu(x + d). A Fourier mode e^{i k·x} is multiplied by
+  λ(k) = Σ c_d e^{i k·d} at each step: one multiplier per wave vector. Sums over the
+  neighbours are symmetric (c_d = c_−d), so λ(k) is real. A wave needs two modes per wave
+  vector, e^{±iωt}, i.e. complex multipliers of modulus 1. Watching every second step only
+  squares λ: still one real multiplier. The wave equation needs two numbers per point (the
+  value and its rate of change); a first-order field with one number per cell carries one.
+- **Uniform blinking gives diffusion, not waves.** A monotonically decreasing rule near a
+  linear one, u′ = C − u − εΔu (Δ the discrete Laplacian), written as
+  u_k = C/2 + (−1)^k v_k, gives v_{k+1} = v_k + εΔv_k: the heat equation for the envelope v.
+  This matches "similar to averaging, but blinking".
+- **Two numbers per point make it possible**, and they can come from three places:
+  - **In the state**: a second-order rule s_{k+1} = f(s_k, s_{k−1}) is a first-order rule on
+    pairs (s_k, s_{k−1}), with N² states per cell. Lattice gases (HPP, FHP) are first-order
+    CAs whose states hold particle directions; their large-scale behaviour has sound waves.
+  - **In space, a two-sublattice pattern** (staggered grids, the leapfrog scheme). With the
+    5-point Laplacian and c² = 1/2, the leapfrog step
+    u^{k+1} = 2u^k − u^{k−1} + c²Δu^k loses its centre term:
+    u^{k+1}(x) = ½ Σ (4 neighbours of x) u^k − u^{k−1}(x). On a checkerboard in space and
+    time, a cell that updates needs its 4 side neighbours at step k (the other colour) and
+    its own value at step k−1. So a first-order CA in which the two colours take turns,
+    one updating while the other keeps its value, is exactly this wave scheme. A rule the
+    same everywhere must then know a cell's colour, e.g. from the state (two ranges of
+    states, a cell moving between them at each step: blinking).
+  - **A blinking checkerboard background**, emerging from the rule itself: perturbations
+    over a pattern of period 2 in space and time see a different rule on the two colours,
+    so they have two modes per wave vector, and wave-like propagation becomes possible in
+    principle.
+- **Obstacles**:
+  - Rules of the sum of the 8 neighbours cannot tell side neighbours from diagonal ones; on
+    a checkerboard the diagonal neighbours have the cell's own colour, so the clean scheme
+    above does not fit Nn / Ns rules directly. A background whose two colours are told
+    apart by their state ranges might work around it, untested.
+  - Undamped waves need a two-step map of determinant 1 (reversible, like leapfrog);
+    integer rounding and typical rules damp or blow up. Slowly damped waves are more
+    likely than exact ones.
+- **Related**: `volt.gen` (255 states) is meant to be watched every 4 frames; the second-order
+  technique and the Margolus neighbourhood (Toffoli and Margolus, *Cellular Automata
+  Machines*, 1987) are the classic ways to get reversibility and phase-dependent updates
+  from first-order CAs.
+
+**Checked (2026-12-30)**: experiment `2026-12-30_blinking-wave` in the data repository. The
+checkerboard rule (a cell's state: a colour bit and a value; an "old" cell becomes "fresh"
+with ½ · (sum of its 4 side neighbours) − its own value, a "fresh" cell becomes "old",
+keeping its value) equals the leapfrog wave scheme cell for cell, with wave speed 0.70
+cells/step (theory 0.707). In integers it is exactly reversible, but rounding of the half
+makes the mean run away (a uniform field growing linearly solves the wave equation); a small
+mass term (Klein–Gordon) bounds it. With 256 states the wave is visible but noisy; with
+16-bit values it is clean. It needs the side neighbours apart from the diagonal ones, so it
+is outside the Nn / Ns families.
+
+**Decision (user, 2026-12-30)**: not pursued. It is a smart way to pack two time steps into
+one, but it needs an alternating checkerboard and a special rule, and adds nothing to what a
+second-order automaton does naturally.
+
+## Numbers on the chance (2026-12-30)
+
+**Rule spaces.** An Nn rule has 8(N − 1) + 1 entries (one per sum of the 8 neighbours), an
+Ns rule 9(N − 1) + 1 (the sum includes the cell); each entry is a state or "keep" (`-`), so
+there are (N + 1)^entries rules. **Monotone** here: non-decreasing, with no keep entries:
+C(entries + N − 1, N − 1) rules (non-increasing doubles it). "Within 1 change": a monotone
+rule with one entry set to another value (an upper bound).
+
+| space | entries | rules (log₁₀) | share monotone (log₁₀) | share within 1 change of monotone (log₁₀) |
+|---|---|---|---|---|
+| 2n | 9 | 4.3 | −3.3 | −2.0 |
+| 2s | 10 | 4.8 | −3.7 | −2.4 |
+| 3n | 17 | 10.2 | −8.0 | −6.3 |
+| 3s | 19 | 11.4 | −9.1 | −7.4 |
+| 4n | 25 | 17.5 | −14.0 | −12.0 |
+| 4s | 28 | 19.6 | −15.9 | −13.9 |
+| 5n | 33 | 25.7 | −20.9 | −18.6 |
+| 5s | 37 | 28.8 | −23.8 | −21.5 |
+
+**What random sampling yields**: the share of corpus1 rules with at least one kept run (the
+others have all runs dropped as dull, mostly chaotic): 2n 74 %, 2s 70 %, 3n 42 %, 3s 41 %,
+4n 17 %, 4s 16 %, 5n 5.6 %, 5s 5.3 %.
+
+**The user's example rules are near monotone.** Outliers of a rule: the fewest entries to
+change so that its non-keep entries are monotone (increasing or decreasing), i.e. their
+count minus the longest monotone subsequence. Example rules (`examples/cell_aut/rules/`)
+against 20 000 random rules of the same space:
+
+| space | example rules (outliers) | random: median / 1st percentile / minimum |
+|---|---|---|
+| 2n (20 rules) | 10 at 0, 9 at 1, 1 at 2 | 1 / 0 / 0 |
+| 3n (25 rules) | 6 at 0, 12 at ≤ 2; median 3 | 5 / 2 / 0 |
+| 4n (8 rules) | 6 at ≤ 3; fat_worms 7, all_way_transfer 8 | 9 / 5 / 2 |
+| 5n (4 rules) | rectangles-1..3 at 0; dynamic_partition 12 | 15 / 10 / 6 |
+
+Caveats: the measure skips keep entries, so rules with many of them come out near monotone
+almost by construction (t1..t4_4, noop_4 in 4n). The example rules are not a random sample
+of interesting rules: they show where the user looked, found by small changes to simple
+rules. Still, random sampling would practically never reach them: at 5 states a sample of
+30 000 rules has a chance of about 10⁻¹⁴ to contain one rule within one change of monotone.
+
+## Purposeful search: an approach (discussion, 2026-12-30)
+
+**User's proposal**: reduce the dimension of the rule space by limiting rules to certain
+representations, as Ritz's method turns a functional into a function: e.g. a few "Fourier
+harmonics" plus a few outliers, far fewer parameters than table entries; then sample the
+representations at random, or search their space in a smarter way. Other representations,
+or none, may serve better; numbers on the chance should help decide.
+
+**Assessment (Claude)**: in favour, in three steps, each a new rule source of the scanner
+(everything else, stages, per-rule table, presets, stays):
+
+1. **Families of rules, sampled at random.** A family is a rule space with a deterministic
+   index → rule map (like `sum9-uniform/v1`), so runs keep their indices and scans stay
+   reproducible. Families:
+   - **monotone + k outliers** (increasing or decreasing; k a parameter): the best
+     supported by the numbers above;
+   - **placement of keep entries** as a separate part (keep on a few intervals of the sum):
+     the 2n and 3n example rules have many;
+   - **smooth + outliers** (the Ritz idea): a few coefficients of a smooth function of the
+     sum, rounded to states. At N ≤ 5 rounding turns a smooth function into a step function
+     with few steps, close to "a few breakpoints"; cosines or polynomials rather than a
+     periodic Fourier series, which would force f(0) ≈ f(max). Harmonics pay off at large N
+     (the user's 255-state formulas are one- or two-parameter forms), beyond the 10 states
+     of rule codes in `ca`.
+2. **Neighbourhoods of good rules (mutants)**: every rule within 1 or 2 changes of a seed
+   rule (the example rules, the class-1 rules of the stages-5s experiment, monotone
+   rules). One change of a 5n rule: 33 × 5 = 165 rules, a tiny scan. A sweep over k
+   (monotone, 1, 2, 4, … outliers) shows where order turns into chaos: the user's intuition
+   puts interesting rules near that edge, and the sweep would measure it.
+3. **Guided search**, later: climbing a single score is hard, "interesting" is not a number.
+   **Novelty search** (rewarding rules whose metric vector is unlike those seen so far)
+   fits better, with an archive of behaviours (vibe 000012, feature atlas) and the per-rule
+   table.
+
+Steps 1 and 2 first: representations make sampling better, mutants are a smart local search
+without an objective to define.
+
+## Choosing runs (discussion, 2026-12-30)
+
+The steps above choose rules. Equally needed: which runs of a rule are made, and which go
+into the scan's output.
+
+**Aim (user)**: a minimal representative set of runs of a rule, none of them dull: if two
+islands give similar runs, keep one. End runs as early as possible, best at stage 0.
+
+**Decisions (user, 2026-12-30)**:
+
+- Still lifes and oscillators grown from islands are dull; spaceships and aperiodic
+  outcomes are kept (but see the fillers profile below).
+- "Similar" only within one rule for now: comparing across rules would make parallel scans
+  hard.
+- Dropped runs are kept as counts only (per outcome, in the per-rule table), not as rows.
+
+**Exact pre-runs of islands** (a run stage 0 for islands). In a rule over the 8 neighbours
+a change spreads at most one cell per step (a fact, not a criterion): an island of side w
+fills at most a box of side w + 2t at step t, so a run on a field of side w + 2T + 2 is exact
+for T steps (no wrap around the torus), and cheap (T = 64: about 140 × 140 at most, for
+small islands). It shows whatever can happen in the first T steps. Outcomes, after a
+transient of t₀ steps (t₀ = 10), from the bounding box of the cells that differ from the
+background, their count, and the pattern compared exactly up to shifts and the 8 symmetries
+of the square:
+
+- **vanished**: the field is uniform (the background);
+- **still life or oscillator**: the pattern repeats in place, with period p;
+- **spaceship**: the pattern repeats shifted (velocity, period): exact glider detection;
+- **bounded, aperiodic**: the box stays bounded (it may move), no repetition;
+- **grows in at most two directions** (puffers, line growers): the box's width or height
+  grows, not both. "Grows" is a size that increases; a box shifting at constant size is
+  movement (a diagonal glider moves two sides of its box);
+- **grows in all directions**: width and height grow; the interior behind the front (cells
+  at least d from the box edge, d a parameter) either stops changing, in at least two
+  states, or keeps changing.
+
+**Criteria as named profiles** with parameters, frozen in the description like drop tests;
+which outcomes go on to full runs:
+
+| outcome after t₀ | `movers` | `fillers` |
+|---|---|---|
+| vanished | drop | drop |
+| still life, oscillator | drop | drop |
+| spaceship | keep | drop (or keep: a parameter) |
+| bounded, aperiodic | keep | drop |
+| grows in at most two directions | keep | drop |
+| grows in all directions, still interior of ≥ 2 states (fractal fillers) | drop | keep |
+| grows in all directions, active interior | drop | drop |
+
+More profiles may follow. Late events (slow puffers, growth after T) count as bounded and
+aperiodic, so they are kept: the safe side.
+
+**Cycling background.** A uniform background B evolves as B → g(B) → g(g(B)) → … (g the
+uniform-field map of vibe 000013), exactly uniform in a pre-run, so its period k (1 still, 2
+blinking, at most N) and the step its cycle starts at are known from the table. Cells
+"differ from the background" against g^t(B), the background's state at step t. The criteria
+read every k-th frame once the background is on its cycle, with the same field and the same
+T steps (user: no k-times larger fields and longer runs, whose cost grows as k³): T / k
+frames (at least 12 for T = 64 at 5 states), at the price of coarser detection (the longest
+period confirmed drops from about T/2 to about T/(2k) steps). T can be raised in the
+profile's parameters.
+
+**Exact merging.** Different islands often become the same pattern after a few steps, with
+identical futures from then on. A hash of the pattern that ignores position and the 8
+symmetries, at every pre-run step, finds it: an island reaching a pattern that an earlier
+island already went through adds nothing, and its run ends there (a count, "merged").
+
+**Reduction by metrics**, for the islands that go on to full runs: in island order
+(simplest first), a run is kept only if its metric vector is farther than δ from every kept
+run of the rule. To calibrate on tagged runs (runs with different tags must not merge):
+which metrics, normalized how, δ. End-of-run summaries miss transients (the gliders of
+5s:1-230214… in the stages-5s experiment), so the time-binned series should take part.
+
+**Per rule, then**: stage 0 (the table) → exact pre-runs of the candidate islands (outcome
+counts, merging) → full runs for the islands the profile keeps → reduction by metrics →
+the runs in the output and counts in the per-rule table. The outcome counts are themselves
+a rule feature (how many islands give spaceships, fillers, …).
+
+**Candidate islands** come from an enumeration fixed by the state count (the order of "The
+question raised by initial islands": by box, symmetric first, the background innermost).
+Its position numbers serve as the slots of the island stage in the run index, not as seeds:
+an island the pre-run drops is a slot without a run, like the gaps of today.
+
+## Milestones (proposal, 2026-12-30; priority set by the user)
+
+Milestones only; each is detailed before it is implemented. **Priority (user, 2026-12-30)**:
+the smarter choice of initial states first (track A, which replaces milestone 5 of vibe
+000011), the choice of rules after it (track B).
+
+**A. Choosing initial states and runs**
+
+1. **Islands and exact pre-runs** in `ca`: the enumeration of islands per state count (up to
+   the 8 symmetries, offsets from the background), the exact pre-run on a field fitted to
+   the light cone, the outcomes above with the cycling background read every k-th frame,
+   merging by the symmetry-free hash, the profiles `movers` and `fillers` with their
+   parameters. Python binding and a command to pre-run the islands of one rule and list the
+   outcomes. Check on the example rules: the tagged behaviours (gliders, fillers, worms)
+   appear among the kept islands.
+2. **An island stage in scans**: a stage whose slots are the enumerated islands up to a
+   given box, with a profile; dropped islands as counts per outcome in the per-rule table,
+   kept islands as full runs, replayable and open in the UI (an island recipe given by the
+   island's pattern). Experiment: the example rules and the stages-5s class-1 rules.
+3. **Reduction of similar runs** within a rule by metrics, calibrated on tagged runs;
+   counts only.
+
+**B. Choosing rules**
+
+1. **Distance to monotone as a rule feature**: the outliers count (and the number of keep
+   entries) in the per-rule table and in `ca_gold_pan rule`, so existing scans can be read
+   by it (corpus1: share of kept runs and of class-like outcomes against the distance).
+2. **Family "monotone + k outliers"** as a rule source of descriptions (increasing,
+   decreasing; k; keep entries none or on intervals), an indexed space with its own
+   version. Experiment: a sweep over k at 3, 4 and 5 states, what kind of runs (kept,
+   dropped as vanished or chaotic, the stage-2 classes) against k.
+3. **Mutants** as a rule source: all rules within distance 1 (or a sample within 2) of
+   given seed rules, with the parent and the changed entries in the per-rule table.
+   Experiment: the neighbourhoods of the example rules and of the stages-5s class-1 rules.
+4. **Family "smooth + outliers"** (the Ritz idea) and keep placement, compared with B2's
+   family on the same budget.
+5. **Guided search** (novelty search over the metrics), designed after B1–B4, with vibe
+   000012.

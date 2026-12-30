@@ -240,7 +240,9 @@ rule worth a column.
    equals corpus1); a multi-stage experiment on one corpus: time saved, tagged runs and
    recipe-dependent rules lost. (4a–4c done 2026-12-28; the experiment became a narrow sieve, see "4c result".)
 5. **Initial states**: pixel A on B for all pairs; symmetric random islands; seed-independent
-   recipes run once (stage 2 material).
+   recipes run once (stage 2 material). (Paused 2026-12-29: the choice of initial states depends on
+   sampling against purposeful search, vibe 000014; replaced 2026-12-30 by track A of vibe
+   000014: islands chosen per rule by exact pre-runs.)
 6. **Bigger fields** as stage 2 material: the signs above checked on tagged runs (worms
    first).
 
