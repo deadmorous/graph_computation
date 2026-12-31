@@ -11,6 +11,7 @@
 #include "gc_app/computation_node_registry.hpp"
 
 #include "gc_app/nodes/cell_aut/ca_initial_state.hpp"
+#include "gc_app/nodes/cell_aut/ca_island_state.hpp"
 #include "gc_app/nodes/cell_aut/cell2d.hpp"
 #include "gc_app/nodes/cell_aut/clamp_states.hpp"
 #include "gc_app/nodes/cell_aut/flip_states.hpp"
@@ -47,6 +48,7 @@ auto populate_node_registry(gc::ComputationNodeRegistry& result)
     result.register_value(#name, gc_app::ns::make_##name)
 
     GC_APP_REGISTER(cell_aut, ca_initial_state);
+    GC_APP_REGISTER(cell_aut, ca_island_state);
     GC_APP_REGISTER(cell_aut, cell2d);
     GC_APP_REGISTER(cell_aut, clamp_states);
     GC_APP_REGISTER(cell_aut, flip_states);

@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import functools
 import math
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -16,16 +18,20 @@ PROFILES = ("movers", "fillers")
 
 @dataclass
 class PreRunParams:
-    """Parameters of the pre-run (T, t0, G, d) and of the profile."""
+    """Parameters of the pre-run (T, t0, G, d, the early stop) and of the profiles (an
+    island is kept if any of them keeps it)."""
     steps: int = 64
     transient: int = 10
     growth: int = 8
     interior_depth: int = 4
     still_share: float = 0.05
     merge_cells: int = 1024
-    profile: str = "movers"
+    profiles: tuple[str, ...] = ("movers",)
     max_speed: float = 0.75
     keep_spaceships: bool = False
+    early_step: int = 24
+    early_speed: float | None = None   # None: max_speed
+    early_share: float = 0.25
 
 
 @dataclass
@@ -65,22 +71,34 @@ def parse_box(text: str) -> tuple[int, int]:
     raise ValueError(f"a box is WIDTHxHEIGHT, e.g. 3x3, not {text!r}")
 
 
+def check_profiles(profiles) -> None:
+    if not profiles:
+        raise ValueError(f"no profile given ({', '.join(PROFILES)})")
+    for p in profiles:
+        if p not in PROFILES:
+            raise ValueError(f"unknown profile {p!r} ({', '.join(PROFILES)})")
+    if len(set(profiles)) != len(profiles):
+        raise ValueError(f"profiles repeat: {', '.join(profiles)}")
+
+
+def profiles_text(p: PreRunParams) -> str:
+    parts = []
+    for name in p.profiles:
+        parts.append(f"movers (max_speed {p.max_speed})" if name == "movers"
+                     else f"fillers (keep_spaceships {str(p.keep_spaceships).lower()})")
+    return ", ".join(parts)
+
+
 def pre_run(rule: str, budget: int, box: tuple[int, int] | None = None,
             params: PreRunParams | None = None) -> IslandReport:
     """Pre-runs the first `budget` islands (none past `box`) under `rule`."""
     params = params or PreRunParams()
     if budget <= 0:
         raise ValueError(f"the budget must be positive, not {budget}")
-    if params.profile not in PROFILES:
-        raise ValueError(f"unknown profile {params.profile!r} ({', '.join(PROFILES)})")
     state_count, _, _ = core.parse_rule_code(rule)
     start = time.perf_counter()
     codes, last = core.enumerate_islands(state_count, budget, box)
-    columns = core.pre_run_islands(
-        rule, codes, steps=params.steps, transient=params.transient, growth=params.growth,
-        interior_depth=params.interior_depth, still_share=params.still_share,
-        merge_cells=params.merge_cells, profile=params.profile,
-        max_speed=params.max_speed, keep_spaceships=params.keep_spaceships)
+    columns = pre_run_codes(rule, codes, params)
     seconds = time.perf_counter() - start
     counts = {o: 0 for o in OUTCOMES}
     for o in columns["outcome"]:
@@ -96,8 +114,10 @@ def _box_text(box: tuple[int, int]) -> str:
 
 def format_report(report: IslandReport) -> str:
     p = report.params
-    profile = (f"{p.profile} (max_speed {p.max_speed})" if p.profile == "movers"
-               else f"{p.profile} (keep_spaceships {str(p.keep_spaceships).lower()})")
+    early = (f"early stop at {p.early_step} from speed "
+             f"{p.max_speed if p.early_speed is None else p.early_speed} and interior "
+             f"change above {p.early_share}"
+             if p.early_step else "no early stop")
     n = len(report.codes)
     kept = report.rows(kept_only=True)
     lines = [
@@ -106,8 +126,8 @@ def format_report(report: IslandReport) -> str:
         + (f", box limit {_box_text(report.box)}" if report.box else "")
         + f"; boxes complete up to {_box_text(report.last_complete_box)})",
         f"  pre-run T={p.steps} t0={p.transient} G={p.growth} d={p.interior_depth} "
-        f"still_share={p.still_share} merge_cells={p.merge_cells}, "
-        f"profile {profile}: {len(kept)} kept; {report.seconds:.3f} s",
+        f"still_share={p.still_share} merge_cells={p.merge_cells}, {early}",
+        f"  profiles {profiles_text(p)}: {len(kept)} kept; {report.seconds:.3f} s",
         "",
         f"  {'outcome':24} {'islands':>8} {'kept':>6}",
     ]
@@ -127,3 +147,61 @@ def format_report(report: IslandReport) -> str:
             lines.append(f"  {r['ordinal']:7}  {r['island']:{width}}  {r['outcome']:22} "
                          f"{period:>6} {shift:>8} {box:>8} {r['growth_speed']:6.3f}")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------------------------
+# Island stages of scans (vibe 000014, A2).
+
+# Pre-run parameters a scan description may give (keys as in PreRunParams).
+PARAM_KEYS = ("steps", "transient", "growth", "interior_depth", "still_share", "merge_cells",
+              "max_speed", "keep_spaceships", "early_step", "early_speed", "early_share")
+
+
+@functools.lru_cache(maxsize=64)
+def complete_box_codes(state_count: int, budget: int,
+                       box: tuple[int, int] | None = None) -> tuple[str, ...]:
+    """The codes of the islands of the complete boxes within the budget (and up to `box`):
+    the slots of an island stage. Such a set holds the flip of each of its islands (the flip
+    keeps the box), so flip_sym cover needs no flipped recipe."""
+    _, last = core.enumerate_islands(state_count, budget, box)
+    last = tuple(last)
+    if last[0] == 0:
+        return ()
+    codes, _ = core.enumerate_islands(state_count, budget, last)
+    return tuple(codes)
+
+
+def pre_run_codes(rule: str, codes, params: PreRunParams) -> dict[str, list]:
+    """The pre-run columns (as core.pre_run_islands) of the given islands under a rule."""
+    check_profiles(params.profiles)
+    return core.pre_run_islands(
+        rule, list(codes), steps=params.steps, transient=params.transient,
+        growth=params.growth, interior_depth=params.interior_depth,
+        still_share=params.still_share, merge_cells=params.merge_cells,
+        profiles=list(params.profiles), max_speed=params.max_speed,
+        keep_spaceships=params.keep_spaceships, early_step=params.early_step,
+        early_speed=params.early_speed, early_share=params.early_share)
+
+
+ISLAND_CODE_RE = re.compile(r"^B[0-9]+:[1-9][0-9]*x[1-9][0-9]*:[0-9]+(/[0-9]+)*$")
+
+
+def island_recipe_text(code: str) -> str:
+    """The text of the recipe of one island: the preset `islands` with input island set
+    to `code` and without `flip: self` (one island is not flip-symmetric)."""
+    if not ISLAND_CODE_RE.match(code):
+        raise ValueError(f"not an island code (B<background>:<w>x<h>:<rows>): {code!r}")
+    from ca_gold_pan.store import PRESETS_DIR
+    text = (PRESETS_DIR / "islands.gc").read_text()
+    body = text[text.index("graph:"):]
+    old = """      type: String
+      value: ""
+"""
+    if old not in body:
+        raise RuntimeError("the preset islands.gc has no empty island input")
+    body = body.replace(old, f"""      type: String
+      value: "{code}"
+""")
+    return (f"# Initial state recipe: the island {code} on its uniform background, its box "
+            f"centred\n# (made by `ca_gold_pan recipe island` from the preset islands).\n"
+            + body)

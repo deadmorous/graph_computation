@@ -1,0 +1,34 @@
+# Initial state recipe "islands": an island on a uniform background (ca::init_islands;
+# ca_gold_pan/doc/init-islands.md), its box centred. The seed is the island's ordinal in
+# the enumeration of the rule's state count: seed 0 is B0:1x1:1, the first island. Set
+# input island to a code (e.g. B0:2x2:10/21) to have that island, whatever the seed.
+# The runner sets the inputs seed, size and state_count, and takes the state from the
+# output of node initial_state.
+# Flip-symmetric as a set: the flip (states i and N-1-i swapped) turns an island into
+# another island of the same box, so the islands of complete boxes (the slots of an
+# island stage) hold the flips of all their islands and --flip-sym cover adds no
+# flipped variant. Seeds that cut a box short do not have this property.
+recipe:
+  flip: self
+graph:
+  nodes:
+    - name: initial_state
+      type: ca_island_state
+  edges: []
+  inputs:
+    - name: island
+      type: String
+      value: ""
+      destinations: [initial_state.island]
+    - name: seed
+      type: U64
+      value: 0
+      destinations: [initial_state.seed]
+    - name: size
+      type: UintSize
+      value: {width: 64, height: 64}
+      destinations: [initial_state.size]
+    - name: state_count
+      type: U8
+      value: 2
+      destinations: [initial_state.state_count]

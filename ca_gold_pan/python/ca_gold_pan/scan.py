@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import concurrent.futures
 import datetime
 import fcntl
 import json
@@ -44,6 +45,7 @@ import pyarrow.parquet as pq
 import _ca_gold_pan as core
 
 from ca_gold_pan import columns as columns_mod
+from ca_gold_pan import init_islands as islands_mod
 from ca_gold_pan import revision as revision_mod
 from ca_gold_pan import rule_table as rule_table_mod
 from ca_gold_pan import run as run_mod
@@ -63,6 +65,10 @@ SCAN_COLUMNS = ("scan", "run_index")
 RECORD_SPEC_COLUMNS = ("rule", "rule_canonical", "rule_flipped", "rule_family", "rule_index",
                        "rule_origin", "init_recipe", "init_name", "seed", "width", "height",
                        "steps", "time_bins", "code_version", "init_hash")
+# Columns of the runs of island stages (null in other runs), after the run-spec columns, in
+# scans with an island stage: the island and its pre-run.
+ISLAND_COLUMNS = ("island", "island_outcome", "island_period", "island_dx", "island_dy",
+                  "island_speed")
 
 
 def scans_dir() -> Path:
@@ -76,7 +82,8 @@ def _now() -> str:
 def arrow_schema(spec: ScanSpec, registry: columns_mod.Registry) -> pa.Schema:
     """The columns of every unit file of a scan, in order."""
     metrics = set(spec.protocol.metrics)
-    names = list(SCAN_COLUMNS) + list(RECORD_SPEC_COLUMNS) + [
+    names = list(SCAN_COLUMNS) + list(RECORD_SPEC_COLUMNS) + (
+        list(ISLAND_COLUMNS) if spec.island_stages() else []) + [
         c.name for c in registry.columns if c.status == "active" and c.metric in metrics]
     fields = []
     for name in names:
@@ -209,6 +216,60 @@ class UnitResult:
     dropped_tagged: list[list] = field(default_factory=list)  # [run index, test] of tagged ones
     skipped: dict[str, int] = field(default_factory=dict)    # per skip test: rules it skipped
     entered: dict[str, int] = field(default_factory=dict)    # per later stage: rules entering
+    islands_kept: dict[str, int] = field(default_factory=dict)  # per island stage: islands kept
+
+
+@dataclass
+class IslandOutcomes:
+    """The pre-runs of a unit's island stages."""
+    # Run index -> (island code, outcome, period, dx, dy, growth speed) of the runs made.
+    info: dict[int, tuple] = field(default_factory=dict)
+    # (rule slot, stage) -> islands per pre-run outcome, and "kept".
+    counts: dict[tuple[int, int], dict[str, int]] = field(default_factory=dict)
+    # Indices of island runs not made (their island dropped by the pre-run).
+    not_made: set[int] = field(default_factory=set)
+
+
+def island_pre_runs(spec: ScanSpec, stage: int, runs: list[tuple[int, run_mod.RunSpec]],
+                    threads: int, out: IslandOutcomes) -> list[tuple[int, run_mod.RunSpec]]:
+    """Pre-runs the islands of an island stage for the rules of `runs` (the stage's runs of
+    the rules that entered it; the seed is the island's ordinal), records the outcomes in
+    `out`, and returns the runs whose island a profile keeps."""
+    islands = spec.stage_islands(stage)
+    by_slot: dict[int, list] = {}
+    for i, r in runs:
+        by_slot.setdefault(i // spec.per_rule, []).append((i, r))
+
+    def pre_run(slot: int):
+        code = by_slot[slot][0][1].rule.code
+        n = core.parse_rule_code(code)[0]
+        return islands.codes(n), islands_mod.pre_run_codes(code, islands.codes(n),
+                                                           islands.params)
+
+    workers = max(1, min(threads or os.cpu_count() or 1, len(by_slot)))
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:    # the GIL is released
+        results = dict(zip(by_slot, pool.map(pre_run, by_slot)))
+    made = []
+    growth = {"bounded_aperiodic", "grows_line", "grows_still_interior",
+              "grows_active_interior"}
+    for slot, (codes, cols) in results.items():
+        counts = {o: 0 for o in islands_mod.OUTCOMES}
+        for o in cols["outcome"]:
+            counts[o] += 1
+        counts["kept"] = sum(cols["kept"])
+        out.counts[(slot, stage)] = counts
+        for i, r in by_slot[slot]:
+            o = r.seed
+            if not cols["kept"][o]:
+                out.not_made.add(i)
+                continue
+            outcome = cols["outcome"][o]
+            moves = outcome in ("periodic", "spaceship")
+            out.info[i] = (codes[o], outcome, cols["period"][o] if moves else None,
+                           cols["dx"][o] if moves else None, cols["dy"][o] if moves else None,
+                           cols["growth_speed"][o] if outcome in growth else None)
+            made.append((i, r))
+    return made
 
 
 def _arrow(values: np.ndarray, typ: pa.DataType,
@@ -236,15 +297,20 @@ def judged_metrics(drop_runs) -> set[str]:
 
 def unit_table(spec: ScanSpec, runs: list[tuple[int, run_mod.RunSpec]],
                batches: list[run_mod.BatchResult], schema: pa.Schema,
-               registry: columns_mod.Registry, protocol: Protocol | None = None
+               registry: columns_mod.Registry, protocol: Protocol | None = None,
+               islands: IslandOutcomes | None = None
                ) -> tuple[pa.Table, np.ndarray, np.ndarray]:
     """The rows of a unit's runs in index order; per row the index into spec.drop_runs of
     the test that dropped it, or -1; and the step at which a stop ended it, or -1. Built
     from the batches' columns directly. `protocol`: the one the runs were made with (a
-    stage's steps), default the spec's."""
+    stage's steps), default the spec's. `islands`: the pre-runs of island runs (the island
+    columns of other runs are null)."""
     protocol = protocol or spec.protocol
     version = core.code_version()
     spec_names = set(SCAN_COLUMNS) | set(RECORD_SPEC_COLUMNS) - {"init_hash"}
+    if spec.island_stages():
+        spec_names |= set(ISLAND_COLUMNS)
+    info = islands.info if islands else {}
     judged = judged_metrics(spec.drop_runs)
     tables, dull, stopped = [], [], []
     for batch in batches:
@@ -277,6 +343,11 @@ def unit_table(spec: ScanSpec, runs: list[tuple[int, run_mod.RunSpec]],
             "time_bins": [protocol.time_bins] * len(chosen),
             "code_version": [version] * len(chosen),
         }
+        if spec.island_stages():
+            none = (None,) * len(ISLAND_COLUMNS)
+            rows = [info.get(index, none) for index, _ in chosen]
+            for k, name in enumerate(ISLAND_COLUMNS):
+                values[name] = [row[k] for row in rows]
         # Rows of dull runs: null in the columns of metrics no drop test reads (whether or
         # not they were measured, so that lookahead changes nothing in the files); rows of
         # stopped runs: null in every metric column.
@@ -323,13 +394,17 @@ def run_unit(scan: ScanDir, unit: int, store: RecipeStore, schema: pa.Schema, th
     """Runs one unit and writes its file (and its dull/ file, if runs are dropped and kept);
     returns what happened."""
     spec = scan.spec
-    table, codes, steps, reached = run_stages(spec, unit, store, schema, threads, progress)
+    table, codes, steps, reached, islands = run_stages(spec, unit, store, schema, threads,
+                                                       progress)
     result = UnitResult(runs=table.num_rows)
     indices = table.column("run_index").to_pylist()
     outcomes = {i: (spec.drop_runs[c] if c >= 0 else None, bool(st >= 0))
                 for i, c, st in zip(indices, codes.tolist(), steps.tolist())}
     rules = rule_table_mod.unit_table(spec, unit, outcomes, analysis=spec.analysis or "none",
-                                      threads=threads, reached=reached)
+                                      threads=threads, reached=reached, islands=islands)
+    for k in spec.island_stages():
+        result.islands_kept[str(k)] = sum(c["kept"] for (_, st), c in islands.counts.items()
+                                          if st == k)
     if spec.stages:
         result.entered = {str(k): sum(1 for r in reached.values() if r >= k)
                           for k in range(2, len(spec.stage_slots) + 1)}
@@ -374,11 +449,12 @@ def run_unit(scan: ScanDir, unit: int, store: RecipeStore, schema: pa.Schema, th
 
 def run_stages(spec: ScanSpec, unit: int, store: RecipeStore, schema: pa.Schema,
                threads: int, progress: Callable[[int], None] | None = None
-               ) -> tuple[pa.Table, np.ndarray, np.ndarray, dict[int, int]]:
+               ) -> tuple[pa.Table, np.ndarray, np.ndarray, dict[int, int], IslandOutcomes]:
     """Runs a unit's run stages in order, each as batches over the rules that entered it,
     judging the entry of the next stage over the runs made so far (vibe 000011, milestone
     4). Returns the rows, drop codes and stop steps as unit_table does, over all stages, and
-    per rule slot the last stage it entered (rules skipped by stage 0 are absent)."""
+    per rule slot the last stage it entered (rules skipped by stage 0 are absent), and the
+    pre-runs of island stages (vibe 000014, A2): only the runs of kept islands are made."""
     registry = columns_mod.load()
     start, stop = spec.unit_range(unit)
     rules = spec.rules(start // spec.per_rule, (stop - 1) // spec.per_rule + 1)
@@ -388,6 +464,7 @@ def run_stages(spec: ScanSpec, unit: int, store: RecipeStore, schema: pa.Schema,
     entered = {slot for slot, _ in rules}
     reached = {slot: 1 for slot in entered}
     tables, codes, steps = [], [], []
+    islands = IslandOutcomes()
     done = 0
     for k in range(1, len(spec.stage_slots) + 1):
         if k > 1:
@@ -406,6 +483,8 @@ def run_stages(spec: ScanSpec, unit: int, store: RecipeStore, schema: pa.Schema,
                 reached[slot] = k
         runs = [(i, r) for i, r in spec.runs(start, stop, stage=k)
                 if i // spec.per_rule in entered]
+        if spec.stage_islands(k):
+            runs = island_pre_runs(spec, k, runs, threads, islands)
         protocol = dataclasses.replace(spec.protocol, steps=spec.stage_steps(k))
 
         def stage_progress(d: int, t: int, base: int = done) -> None:
@@ -415,7 +494,7 @@ def run_stages(spec: ScanSpec, unit: int, store: RecipeStore, schema: pa.Schema,
             [r for _, r in runs], protocol, store, threads,
             progress=stage_progress if progress else None,
             drop_tests=spec.drop_tests(), lookahead=spec.lookahead, dull_stops=spec.stops()))
-        t, c, st = unit_table(spec, runs, batches, schema, registry, protocol)
+        t, c, st = unit_table(spec, runs, batches, schema, registry, protocol, islands)
         tables.append(t)
         codes.append(c)
         steps.append(st)
@@ -423,7 +502,7 @@ def run_stages(spec: ScanSpec, unit: int, store: RecipeStore, schema: pa.Schema,
     table = pa.concat_tables(tables)
     all_codes, all_steps = np.concatenate(codes), np.concatenate(steps)
     order = np.argsort(table.column("run_index").to_numpy(), kind="stable")
-    return table.take(order), all_codes[order], all_steps[order], reached
+    return table.take(order), all_codes[order], all_steps[order], reached, islands
 
 
 def fill_rules(scan: ScanDir, analysis: str = "full", threads: int = 0,
@@ -453,8 +532,16 @@ def fill_rules(scan: ScanDir, analysis: str = "full", threads: int = 0,
                 old = pq.read_table(scan.rules_path(unit),
                                     columns=["rule_slot", "stage_reached"]).to_pydict()
                 reached = {s: r for s, r in zip(old["rule_slot"], old["stage_reached"]) if r}
+            islands = None
+            if spec.island_stages():    # the pre-runs again (exact, so the same outcomes)
+                islands = IslandOutcomes()
+                start, stop = spec.unit_range(unit)
+                for st in spec.island_stages():
+                    runs = [(i, r) for i, r in spec.runs(start, stop, stage=st)
+                            if reached is None or reached.get(i // spec.per_rule, 0) >= st]
+                    island_pre_runs(spec, st, runs, threads, islands)
             table = rule_table_mod.unit_table(spec, unit, outcomes, per_test_known=known,
-                                              reached=reached,
+                                              reached=reached, islands=islands,
                                               analysis=analysis, threads=threads)
             _write(table, scan.rules_path(unit))
             if show_progress:
@@ -533,6 +620,8 @@ def execute(scan: ScanDir, store: RecipeStore, threads: int, event: str,
                     fields["rules_skipped"] = result.skipped
                 if spec.stages:
                     fields["rules_entered"] = result.entered
+                if result.islands_kept:
+                    fields["islands_kept"] = result.islands_kept
                 scan.log("unit", unit=unit, runs=n, **fields,
                          seconds=round(time.monotonic() - t0, 3))
                 progress.units_done += 1
@@ -634,21 +723,25 @@ def print_summary(spec: ScanSpec, out) -> None:
     for r in spec.recipes:
         print(f"  recipe {r.name or ''} {r.id[:12]}, for state counts "
               f"{', '.join(map(str, r.state_counts)) or 'none'}", file=out)
-    print(f"  sizes: {', '.join(f'{w}x{h}' for w, h in spec.sizes)}; seeds: "
-          f"{len(spec.seeds)}; steps {spec.protocol.steps}, time bins "
-          f"{spec.protocol.time_bins}, {len(spec.protocol.metrics)} metrics", file=out)
+    seeds = (island_text(spec.islands) if spec.islands else f"seeds: {len(spec.seeds)}")
+    print(f"  sizes: {', '.join(f'{w}x{h}' for w, h in spec.sizes)}; {seeds}; steps "
+          f"{spec.protocol.steps}, time bins {spec.protocol.time_bins}, "
+          f"{len(spec.protocol.metrics)} metrics", file=out)
     for k, st in enumerate(spec.stages, start=2):
         when = ", ".join(n + (" (" + ", ".join(f"{p} {v:g}" for p, v in q.items()) + ")"
                               if q else "") for n, q in st.when)
         names = ", ".join(r.name or r.id[:12] for r in st.recipes)
         print(f"  stage {k}, entered by any of: {when}; recipes {names}; sizes "
-              f"{', '.join(f'{w}x{h}' for w, h in st.sizes)}; seeds {len(st.seeds)}; steps "
+              f"{', '.join(f'{w}x{h}' for w, h in st.sizes)}; "
+              f"{island_text(st.islands) if st.islands else f'seeds {len(st.seeds)}'}; steps "
               f"{spec.stage_steps(k)}", file=out)
     print(f"  index slots: {spec.total_slots}"
-          f"{f' ({spec.per_rule} per rule)' if spec.stages else ''}; units: {spec.units} of "
-          f"{spec.unit_slots} slots", file=out)
-    print(f"  runs: {'' if exact else '~'}{runs}"
-          f"{' if every rule entered every stage' if spec.stages else ''}", file=out)
+          f"{f' ({spec.per_rule} per rule)' if spec.whole_rules else ''}; units: "
+          f"{spec.units} of {spec.unit_slots} slots", file=out)
+    upper = [w for w, on in ((" every rule entered every stage", spec.stages),
+                             (" every island were kept", spec.island_stages())) if on]
+    print(f"  runs: {'' if exact or upper else '~'}{runs}"
+          f"{' at most: if' + ' and'.join(upper) if upper else ''}", file=out)
     if spec.drop_runs:
         def named(names, params):
             return ", ".join(n + (" (" + ", ".join(f"{k} {v:g}" for k, v in params[n].items())
@@ -658,6 +751,15 @@ def print_summary(spec: ScanSpec, out) -> None:
               f"{'; judged first (lookahead)' if spec.lookahead else ''}", file=out)
         if spec.dull_stops:
             print(f"  dull_stops: {named(spec.dull_stops, spec.stop_params)}", file=out)
+
+
+def island_text(islands) -> str:
+    p = islands.params
+    box = f", box {islands.box[0]}x{islands.box[1]}" if islands.box else ""
+    counts = ", ".join(f"{c} at {n} states" for n, c in islands.counts)
+    return (f"islands: budget {islands.budget}{box}, slots {counts}; pre-run T={p.steps} "
+            f"t0={p.transient}, early stop at {p.early_step or 'never'}; profiles "
+            f"{islands_mod.profiles_text(p)}")
 
 
 def estimate_time(spec: ScanSpec, store: RecipeStore, threads: int, out) -> None:
@@ -671,6 +773,9 @@ def estimate_time(spec: ScanSpec, store: RecipeStore, threads: int, out) -> None
     runs = runs[:want]
     if not runs:
         print("  no runs", file=out)
+        return
+    if spec.islands:
+        estimate_islands(spec, store, threads, out)
         return
     t0 = time.monotonic()
     for _ in run_mod.run_batches(runs, spec.protocol, store, threads,
@@ -687,6 +792,35 @@ def estimate_time(spec: ScanSpec, store: RecipeStore, threads: int, out) -> None
     seconds = round(total / rate)
     print(f"  timing batch: {len(runs)} runs, {rate:.0f} runs/s; estimated time{what} "
           f"{'' if exact else '~'}{datetime.timedelta(seconds=seconds)}", file=out)
+
+
+def estimate_islands(spec: ScanSpec, store: RecipeStore, threads: int, out) -> None:
+    """The estimate for an island stage 1: pre-runs of the first rules, then their kept
+    islands' runs timed."""
+    want = 2 * (threads or os.cpu_count() or 1)
+    runs, start = [], 0
+    while start < spec.total_slots:
+        stop = min(spec.total_slots, start + spec.unit_slots)
+        runs += [(i, r) for i, r in spec.runs(start, stop, stage=1)]
+        start = stop
+        if len({i // spec.per_rule for i, _ in runs}) >= want:
+            break
+    slots = sorted({i // spec.per_rule for i, _ in runs})[:want]
+    runs = [(i, r) for i, r in runs if i // spec.per_rule in set(slots)]
+    t0 = time.monotonic()
+    kept = island_pre_runs(spec, 1, runs, threads, IslandOutcomes())
+    pre = (time.monotonic() - t0) / len(slots)
+    t0 = time.monotonic()
+    if kept:
+        for _ in run_mod.run_batches([r for _, r in kept], spec.protocol, store, threads,
+                                     drop_tests=spec.drop_tests(), lookahead=spec.lookahead,
+                                     dull_stops=spec.stops()):
+            pass
+    per_rule = pre + (time.monotonic() - t0) / len(slots)
+    rules = spec.rule_slots
+    print(f"  timing batch: pre-runs of {len(slots)} rules, {pre:.3f} s per rule, "
+          f"{len(kept) / len(slots):.1f} kept runs per rule; estimated time of stage 1 "
+          f"~{datetime.timedelta(seconds=round(per_rule * rules))}", file=out)
 
 
 def status(scan: ScanDir) -> tuple[str, int, int]:

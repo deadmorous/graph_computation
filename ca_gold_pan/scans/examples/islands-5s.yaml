@@ -1,0 +1,21 @@
+# Vibe 000014, milestone A2, experiment (b): the rules and run protocol of stages-5s (stage
+# 1: corpus1-5s), with islands instead of the random and seeded recipes. Each rule's first
+# islands (the complete boxes within the budget) are pre-run exactly; those the profiles
+# movers or fillers keep run on 64x64 for 1000 steps, with the drop tests and dull stops of
+# stages-5s. Compare with stages-5s: which rules keep island runs, against the rules that
+# entered its stage 2 and its class-1 rules; the cost.
+name: islands-5s
+description: The rules of stages-5s from islands (budget 1000, movers and fillers), 64x64.
+rules:
+  - uniform: 5s:0..29999
+flip_sym: cover
+islands:
+  budget: 1000
+  profiles: [movers, fillers]
+sizes: [64]
+protocol:
+  steps: 1000
+  time_bins: 16
+  metrics: all
+drop_runs: [{vanished: {period: 64, cells: 64}}, {chaotic: {memory: 0.3}}]
+dull_stops: [vanished, {chaotic: {memory: 0.1}}]

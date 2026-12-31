@@ -43,12 +43,12 @@ def test_explicit_islands():
     with pytest.raises(ValueError):
         core.pre_run_islands(LIFE, ["B0:2x2:10/00"])
     with pytest.raises(ValueError):
-        core.pre_run_islands(LIFE, ["B0:1x1:1"], profile="rovers")
+        core.pre_run_islands(LIFE, ["B0:1x1:1"], profiles=["rovers"])
 
 
 def test_fillers():
     # A Sierpinski-like filler: growth at the light speed, the interior settles.
-    params = init_islands.PreRunParams(profile="fillers")
+    params = init_islands.PreRunParams(profiles=("fillers",))
     report = init_islands.pre_run("2n:-----1-0-", 100, params=params)
     kept = report.rows(kept_only=True)
     assert kept and all(r["outcome"] == "grows_still_interior" for r in kept)
@@ -73,3 +73,23 @@ def test_islands_command(capsys):
     assert rows[0]["outcome"] == "vanished" and rows[0]["interior_change"] is None
     with pytest.raises(SystemExit):
         cli.main(["islands", LIFE])   # the budget is mandatory
+
+
+def test_island_recipe(tmp_path, monkeypatch, capsys):
+    """`recipe island CODE` stores a recipe giving the field of the preset islands at that
+    island's ordinal (the seed), whatever its own seed."""
+    monkeypatch.setenv("CA_GOLD_PAN_DATA", str(tmp_path / "data"))
+    codes, _ = core.enumerate_islands(3, 40)
+    ordinal = 37
+    assert cli.main(["recipe", "island", codes[ordinal], "--name", "one"]) == 0
+    capsys.readouterr()
+    hashes = {}
+    for init, seed in (("one", 5), ("islands", ordinal)):
+        out = tmp_path / f"{init}.jsonl"
+        assert cli.main(["run", "--rule", "3n:00-100-20-0000000", "--init", init,
+                         "--size", "24", "--seeds", str(seed), "--steps", "5", "--time-bins", "5",
+                         "--metrics", "activity", "--flip-sym", "off", "-o", str(out)]) == 0
+        hashes[init] = json.loads(out.read_text().splitlines()[0])["init_hash"]
+    assert hashes["one"] == hashes["islands"]
+    with pytest.raises(ValueError, match="not an island code"):
+        init_islands.island_recipe_text("B0:2x2:1,0/2,1")

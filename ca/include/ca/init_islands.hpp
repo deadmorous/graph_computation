@@ -133,6 +133,22 @@ struct PreRunOptions final
     /// (islands meet early, while small; hashing every frame of large patterns
     /// would be most of the cost).
     uint32_t merge_cells{1024};
+
+    /// The early stop: at this step (0: never; it applies only strictly between
+    /// t0 and T) an island growing in all directions at least at early_speed
+    /// (measured from t0 as at T) whose interior changed by more than
+    /// early_share (measured as at T) ends as GrowsActiveInterior, with
+    /// steps_run equal to this step. Such chaotic growth is most of the cost of
+    /// pre-runs (the box grows as t, the work as t^3). early_share is well above
+    /// still_share: fractal fills may still change up to about a third of their
+    /// interior at step 24, chaotic growth mostly half or more.
+    uint32_t early_step{24};
+
+    /// The growth speed from which the early stop applies.
+    double early_speed{0.75};
+
+    /// The share of changed interior cells above which the early stop applies.
+    double early_share{0.25};
 };
 
 /// The result of the pre-run of one island.

@@ -1,0 +1,18 @@
+# Vibe 000014, milestone A2, experiment (a): the example rules from islands instead of random
+# fills. Each rule's first islands (the complete boxes within the budget) are pre-run
+# exactly; those the profiles movers or fillers keep run on a 128x128 field for 1000 steps,
+# for viewing: do the tagged behaviours (gliders, worms, fractal fills) show up?
+#   ca_gold_pan scan start ca_gold_pan/scans/examples/islands-examples.yaml
+name: islands-examples
+description: All example rules from islands (budget 1000, movers and fillers), 128x128.
+rules:
+  - dir: ../../../examples/cell_aut/rules
+flip_sym: cover
+islands:
+  budget: 1000
+  profiles: [movers, fillers]
+sizes: [128]
+protocol:
+  steps: 1000
+  time_bins: 16
+  metrics: all

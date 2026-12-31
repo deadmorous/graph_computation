@@ -22,6 +22,7 @@ See vibes/000003_scanner-plan.md, "M3 in detail".
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -35,6 +36,7 @@ import yaml
 
 import _ca_gold_pan as core
 
+from ca_gold_pan import init_islands as islands_mod
 from ca_gold_pan import rule_table as rule_table_mod
 from ca_gold_pan import run as run_mod
 from ca_gold_pan import run_tests as run_tests_mod
@@ -47,6 +49,7 @@ DEFAULT_UNIT_SLOTS = 65536
 MAX_SLOTS = 2**63
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
 FAMILIES = {"enum": "sum9-enum/v1", "uniform": "sum9-uniform/v1"}
+ISLAND_RECIPE = "islands"       # the preset recipe of island stages (ca_island_state)
 
 
 class DescriptionError(ValueError):
@@ -248,6 +251,44 @@ def _parse_str_choice(value, where, base):
     return _str(value, where)
 
 
+def _parse_count0(value, where, base):
+    return _int(value, where, 0, 2**32 - 1)
+
+
+def _float(value: Any, where: str, low: float, high: float, low_open: bool = False) -> float:
+    ok = (not isinstance(value, bool) and isinstance(value, (int, float))
+          and (low < value if low_open else low <= value) and value <= high)
+    if not ok:
+        raise _fail(where, f"expected a number in {'(' if low_open else '['}{low:g}, {high:g}], "
+                           f"got {value!r}")
+    return float(value)
+
+
+def _parse_share(value, where, base):
+    return _float(value, where, 0.0, 1.0)
+
+
+def _parse_speed(value, where, base):
+    return _float(value, where, 0.0, 1.0, low_open=True)
+
+
+def _parse_box(value, where, base):
+    text = _str(value, where)
+    try:
+        return islands_mod.parse_box(text)
+    except ValueError as e:
+        raise _fail(where, str(e)) from None
+
+
+def _parse_profiles(value, where, base):
+    names = [_str(x, f"{where}[{k}]") for k, x in enumerate(_list(value, where))]
+    try:
+        islands_mod.check_profiles(names)
+    except ValueError as e:
+        raise _fail(where, str(e)) from None
+    return names
+
+
 def _parse_bool(value, where, base):
     if not isinstance(value, bool):
         raise _fail(where, f"expected true or false, got {value!r}")
@@ -361,18 +402,72 @@ PROTOCOL = (
           _parse_metrics),
 )
 
+ISLANDS = (
+    Field("budget", "integer >= 1",
+          "Most islands per state count; mandatory, as it sets the cost (pre-runs: about 0.1 s "
+          "per 1000 islands of 5 states on one thread). The slots are the islands of the "
+          "complete boxes within it (1x1, 2x1, 3x1, 2x2, ...; at 5 states 1000 covers the boxes "
+          "up to 2x2): such a set holds the flip of each island, so flip_sym cover needs no "
+          "flipped recipe.", 1000, _parse_steps),
+    Field("box", "WxH", "No island past this box in the enumeration order (by area, squarer "
+          "first). Default: none, the budget decides.", "2x2", _parse_box, required=False),
+    Field("profiles", "list of strings",
+          "Which pre-run outcomes go on to runs: movers (spaceships, bounded aperiodic, line "
+          "growth, growth below max_speed with an active interior) and fillers (growth with a "
+          "still interior; spaceships with keep_spaceships); an island is kept if any listed "
+          "profile keeps it. Default: [movers].", ["movers", "fillers"], _parse_profiles,
+          required=False),
+    Field("max_speed", "number in (0, 1]", "movers: growth with an active interior is kept "
+          "below this speed (1: the light speed). Default 0.75.", 0.75, _parse_speed,
+          required=False),
+    Field("keep_spaceships", "boolean", "fillers: keep spaceships too. Default false.", False,
+          _parse_bool, required=False),
+    Field("steps", "integer >= 1", "T, steps of each pre-run. Default 64.", 64, _parse_steps,
+          required=False),
+    Field("transient", "integer >= 1", "t0: growth is measured from this step to T. Default "
+          "10.", 10, _parse_steps, required=False),
+    Field("growth", "integer >= 1", "G: growth of the box's width or height that counts. "
+          "Default 8.", 8, _parse_steps, required=False),
+    Field("interior_depth", "integer >= 1", "d: interior cells are at least d cells from the "
+          "box edge. Default 4.", 4, _parse_steps, required=False),
+    Field("still_share", "number in [0, 1]", "The interior is still if at most this share of "
+          "it changed over the background's period. Default 0.05.", 0.05, _parse_share,
+          required=False),
+    Field("merge_cells", "integer >= 0", "Merging is checked on frames whose box has at most "
+          "this many cells. Default 1024.", 1024, _parse_count0, required=False),
+    Field("early_step", "integer >= 0", "The early stop: at this step, growth in all directions "
+          "at least at early_speed with more than early_share of the interior changed ends the "
+          "pre-run (0: never). Default 24.", 24, _parse_count0, required=False),
+    Field("early_speed", "number in (0, 1]", "Default: max_speed.", 0.75, _parse_speed,
+          required=False),
+    Field("early_share", "number in [0, 1]", "Default 0.25.", 0.25, _parse_share,
+          required=False),
+)
+
+ISLANDS_DOC = (
+    "Islands as initial states (ca_gold_pan/doc/init-islands.md; vibe 000014, A2), in place of "
+    "inits and seeds: the slots are the first islands of the rule's state count (seeds are "
+    "their ordinals, recipe islands); each rule's islands are pre-run exactly, and only those "
+    "a profile keeps get runs (on each of the sizes); the others are runs not made, counted "
+    "per pre-run outcome in the per-rule table. Units then hold whole rules.")
+
 STAGE = (
     Field("when", "list of run test names or {name: {parameter: value}}",
           "Entry: the rule enters this stage when, for any one entry, at least `runs` (default "
           "1) runs of its earlier stages pass the run test. Run tests with their parameters' "
           f"defaults: {run_tests_mod.entry_doc()}.",
           [{"moving_quiet": {"runs": 1}}, {"late_settle": {"from_step": 500}}], _parse_when),
-    Field("inits", "list of strings", "The stage's initial-state recipes, as inits above.",
-          ["fill-uniform"], _parse_inits),
+    Field("inits", "list of strings",
+          "The stage's initial-state recipes, as inits above. Exactly one of inits and islands.",
+          ["fill-uniform"], _parse_inits, required=False),
+    Field("islands", "mapping", "The stage's islands, as islands above (keys budget, box, "
+          "profiles and the pre-run parameters). Exactly one of inits and islands.",
+          {"budget": 1000, "profiles": ["movers", "fillers"]}, _parse_mapping(ISLANDS),
+          required=False, in_template=False),
     Field("sizes", "list of N or WxH", "The stage's field sizes. Default: sizes above.",
           [256], _parse_sizes, required=False),
-    Field("seeds", "string or integer", "The stage's seeds. Default: seeds above.", "1..2",
-          _parse_seeds, required=False),
+    Field("seeds", "string or integer", "The stage's seeds (with inits). Default: seeds above.",
+          "1..2", _parse_seeds, required=False),
     Field("steps", "integer >= 1",
           "Steps per run of the stage. Default: the protocol's steps.", 4000, _parse_steps,
           required=False),
@@ -403,10 +498,14 @@ DESCRIPTION = (
     Field("inits", "list of strings",
           "Initial-state recipes: preset names (ca_gold_pan/recipes), stored names or ids, or "
           ".gc files relative to this file. A recipe that doesn't apply to a rule's state "
-          "count is skipped for it.", ["fill-uniform", "pixel-0-on-1"], _parse_inits),
+          "count is skipped for it. Exactly one of inits and islands.",
+          ["fill-uniform", "pixel-0-on-1"], _parse_inits, required=False),
     Field("sizes", "list of N or WxH", "Field sizes (torus).", [64, "96x64"], _parse_sizes),
     Field("seeds", "string or integer",
-          "Seeds of the initial states: e.g. 1..3, 5, or 1..3,10.", "1..2", _parse_seeds),
+          "Seeds of the initial states: e.g. 1..3, 5, or 1..3,10. Needed with inits.", "1..2",
+          _parse_seeds, required=False),
+    Field("islands", "mapping", ISLANDS_DOC + " Exactly one of inits and islands.", None,
+          _parse_mapping(ISLANDS), required=False, fields=ISLANDS, in_template=False),
     Field("protocol", "mapping", "How each run is measured.", None,
           _parse_mapping(PROTOCOL), fields=PROTOCOL),
     Field("drop_runs", "list of test names or {name: {parameter: value}}",
@@ -452,7 +551,8 @@ DESCRIPTION = (
           + ". Default: none, every rule runs.",
           ["chaotic"], _parse_skip_rules, required=False),
     Field("stages", "list of mappings",
-          "Run stages after the first (inits, sizes and seeds above are run stage 1): each "
+          "Run stages after the first (inits, sizes and seeds, or islands and sizes, above are "
+          "run stage 1): each "
           "stage's runs of a rule are made only if the rule passes the stage's entry `when` "
           "after the earlier stages. Drop tests, dull stops, time bins and metrics are the "
           "scan's. A rule's index slots are those of every stage, in stage order; slots of a "
@@ -511,6 +611,7 @@ class Description:
     skip_rules: tuple[str, ...] = ()
     skip_params: dict = field(default_factory=dict)     # test -> {parameter: value} given
     stages: tuple[StageDesc, ...] = ()                  # run stages after the first
+    islands: dict | None = None                         # stage 1 of islands (no inits, seeds)
 
 
 @dataclass(frozen=True)
@@ -520,6 +621,23 @@ class StageDesc:
     sizes: list[tuple[int, int]]
     seeds: list[int]
     steps: int | None                       # None: the protocol's steps
+    islands: dict | None = None             # an island stage (inits, seeds empty)
+
+
+def _check_inits(d: dict, where: str, seeds_default: list[int] | None) -> tuple[list, list]:
+    """(inits, seeds) of a mapping with inits or islands: exactly one of them; seeds only
+    with inits (default seeds_default, if any)."""
+    at = f"{where}." if where else ""
+    if ("inits" in d) == ("islands" in d):
+        raise _fail(where or "description", "expected exactly one of inits and islands")
+    if "islands" in d:
+        if "seeds" in d:
+            raise _fail(f"{at}seeds", "not with islands (the slots are island ordinals)")
+        return [], []
+    seeds = d.get("seeds", seeds_default)
+    if seeds is None:
+        raise _fail(f"{at}seeds", "needed with inits")
+    return d["inits"], seeds
 
 
 def parse_description(text: str, base_dir: Path) -> Description:
@@ -541,6 +659,7 @@ def parse_description(text: str, base_dir: Path) -> Description:
     skips = d.get("skip_rules", [])
     if skips and "analysis" not in d:
         raise DescriptionError("skip_rules: needs analysis")
+    inits, seeds = _check_inits(d, "", None)
     stages = []
     for k, st in enumerate(d.get("stages", [])):
         where = f"stages[{k}]"
@@ -553,19 +672,21 @@ def parse_description(text: str, base_dir: Path) -> Description:
                                              f"doesn't measure")
         if "steps" in st:
             check_dull_stops(stops, drop, {**p, "steps": st["steps"]}, f"{where}.steps")
+        st_inits, st_seeds = _check_inits(st, where, seeds or None)
         stages.append(StageDesc(
-            when=tuple(st["when"]), inits=st["inits"], sizes=st.get("sizes", d["sizes"]),
-            seeds=st.get("seeds", d["seeds"]), steps=st.get("steps")))
+            when=tuple(st["when"]), inits=st_inits, sizes=st.get("sizes", d["sizes"]),
+            seeds=st_seeds, steps=st.get("steps"), islands=st.get("islands")))
     return Description(
         name=d["name"], description=d.get("description", ""), rules=d["rules"],
-        flip_sym=d["flip_sym"], inits=d["inits"], sizes=d["sizes"], seeds=d["seeds"],
+        flip_sym=d["flip_sym"], inits=inits, sizes=d["sizes"], seeds=seeds,
         protocol=Protocol(steps=p["steps"], time_bins=p["time_bins"],
                           metrics=tuple(p["metrics"])),
         source=text, drop_runs=drop_runs, keep_dull=d.get("keep_dull", True),
         lookahead=d.get("lookahead", True), drop_params=drop_params,
         dull_stops=tuple(n for n, _ in stops), stop_params={n: q for n, q in stops if q},
         analysis=d.get("analysis"), skip_rules=tuple(n for n, _ in skips),
-        skip_params={n: q for n, q in skips if q}, stages=tuple(stages))
+        skip_params={n: q for n, q in skips if q}, stages=tuple(stages),
+        islands=d.get("islands"))
 
 
 def check_drop_runs(tests, metrics, where: str) -> None:
@@ -645,6 +766,10 @@ def _field_lines(f: Field, indent: str) -> list[str]:
         lines.append(f"{indent}{f.key}:")
         for k, sub in enumerate(f.item_fields):
             sub_lines = _field_lines(sub, indent + "    ")
+            if not sub.in_template:     # an alternative key: its value commented out
+                pad = indent + "    "
+                sub_lines = [line if line.lstrip().startswith("#") else
+                             f"{pad}# {line[len(pad):]}" for line in sub_lines]
             if k == 0:      # the item's dash on its first key (after that key's comment)
                 last = sub_lines[-1]
                 sub_lines[-1] = f"{indent}  - {last.lstrip()}"
@@ -725,6 +850,61 @@ class SpecRecipe:
     state_counts: tuple[int, ...]   # the scan's state counts this recipe applies to
 
 
+@dataclass(frozen=True)
+class IslandStage:
+    """The islands of an island stage: budget, box, pre-run parameters and profiles, and
+    per state count of the scan the number of slots that are islands (the stage's seeds are
+    the ordinals 0..slots-1; ordinals at or above a state count's number are gaps)."""
+    budget: int
+    box: tuple[int, int] | None
+    params: islands_mod.PreRunParams
+    counts: tuple[tuple[int, int], ...]     # (state count, islands)
+
+    @property
+    def slots(self) -> int:
+        return max((c for _, c in self.counts), default=0)
+
+    def count(self, state_count: int) -> int:
+        return dict(self.counts).get(state_count, 0)
+
+    def codes(self, state_count: int) -> tuple[str, ...]:
+        return islands_mod.complete_box_codes(state_count, self.budget, self.box)
+
+    def to_json(self) -> dict:
+        params = dataclasses.asdict(self.params)
+        params["profiles"] = list(params["profiles"])
+        return {"budget": self.budget, "box": list(self.box) if self.box else None,
+                "params": params, "counts": [list(x) for x in self.counts]}
+
+    @staticmethod
+    def from_json(data: dict) -> IslandStage:
+        params = dict(data["params"])
+        params["profiles"] = tuple(params["profiles"])
+        return IslandStage(budget=data["budget"],
+                           box=tuple(data["box"]) if data["box"] else None,
+                           params=islands_mod.PreRunParams(**params),
+                           counts=tuple(tuple(x) for x in data["counts"]))
+
+    @staticmethod
+    def resolve(given: dict, state_counts: list[int], where: str) -> IslandStage:
+        params = islands_mod.PreRunParams(
+            profiles=tuple(given.get("profiles", ("movers",))),
+            **{k: given[k] for k in islands_mod.PARAM_KEYS if k in given})
+        if params.transient >= params.steps:
+            raise DescriptionError(f"{where}.transient: {params.transient} is not below the "
+                                   f"steps {params.steps}")
+        budget, box = given["budget"], given.get("box")
+        counts = []
+        for n in state_counts:
+            count = len(islands_mod.complete_box_codes(n, budget, box))
+            if not count:
+                raise DescriptionError(
+                    f"{where}.budget: {budget} holds no complete box of islands at {n} states "
+                    f"(the first box, 1x1, has {n * (n - 1)})")
+            counts.append((n, count))
+        return IslandStage(budget=budget, box=box, params=params, counts=tuple(counts))
+
+
 class Gap(ValueError):
     """An index that gives no run."""
 
@@ -737,6 +917,7 @@ class Stage:
     sizes: tuple[tuple[int, int], ...]
     seeds: tuple[int, ...]
     steps: int | None = None                # None: the protocol's steps
+    islands: IslandStage | None = None      # an island stage: seeds are island ordinals
 
     @property
     def slots(self) -> int:
@@ -746,7 +927,8 @@ class Stage:
         return {"when": [{n: q} if q else n for n, q in self.when],
                 "recipes": [_recipe_json(r) for r in self.recipes],
                 "sizes": [list(x) for x in self.sizes], "seeds": list(self.seeds),
-                **({"steps": self.steps} if self.steps is not None else {})}
+                **({"steps": self.steps} if self.steps is not None else {}),
+                **({"islands": self.islands.to_json()} if self.islands else {})}
 
     @staticmethod
     def from_json(data: dict) -> Stage:
@@ -755,7 +937,9 @@ class Stage:
                       for x in data["when"]))
         return Stage(when=when, recipes=tuple(_recipe_from_json(r) for r in data["recipes"]),
                      sizes=tuple(tuple(x) for x in data["sizes"]),
-                     seeds=tuple(data["seeds"]), steps=data.get("steps"))
+                     seeds=tuple(data["seeds"]), steps=data.get("steps"),
+                     islands=IslandStage.from_json(data["islands"]) if data.get("islands")
+                     else None)
 
 
 def _recipe_json(r: SpecRecipe) -> dict:
@@ -799,6 +983,7 @@ class ScanSpec:
     skip_rules: tuple[str, ...] = ()    # stage-0 skip tests (rule_table.SKIP_TESTS)
     skip_params: dict = field(default_factory=dict)     # test -> {parameter: value} given
     stages: list[Stage] = field(default_factory=list)   # run stages after the first
+    islands: IslandStage | None = None  # run stage 1 of islands: seeds are island ordinals
     index_version: int = INDEX_VERSION
     _offsets: list[int] = field(default_factory=list, repr=False)
     _skipped: dict = field(default_factory=dict, repr=False, compare=False)  # code -> test
@@ -821,10 +1006,22 @@ class ScanSpec:
                              f"(rules x recipes x sizes x seeds)")
         if self.unit_slots < 1:
             raise ValueError("unit_slots must be positive")
-        if self.stages and self.unit_slots % self.per_rule:
+        if self.whole_rules and self.unit_slots % self.per_rule:
             raise ValueError(f"With run stages a unit holds whole rules: unit_slots "
                              f"({self.unit_slots}) must be a multiple of the slots per rule "
                              f"({self.per_rule})")
+
+    @property
+    def whole_rules(self) -> bool:
+        """Whether units hold whole rules: with later run stages or an island stage."""
+        return bool(self.stages) or self.islands is not None
+
+    def stage_islands(self, stage: int) -> IslandStage | None:
+        """The islands of run stage 1, 2, ... if it is an island stage."""
+        return self.islands if stage == 1 else self.stages[stage - 2].islands
+
+    def island_stages(self) -> list[int]:
+        return [k for k in range(1, len(self.stage_slots) + 1) if self.stage_islands(k)]
 
     @property
     def canonical(self) -> bool:
@@ -888,6 +1085,8 @@ class ScanSpec:
             n = core.parse_rule_code(rule.code)[0]
             for st in stages:
                 recipes, sizes, seeds = self.stage_layout(st)
+                islands = self.stage_islands(st)
+                ordinals = islands.count(n) if islands else None
                 base = slot * self.per_rule + self.stage_offsets[st - 1]
                 for index in range(max(start, base), min(stop, base + self.stage_slots[st - 1])):
                     rest, l = divmod(index - base, len(seeds))
@@ -895,6 +1094,8 @@ class ScanSpec:
                     recipe = recipes[j]
                     if n not in recipe.state_counts:
                         continue
+                    if ordinals is not None and seeds[l] >= ordinals:
+                        continue        # no island of this ordinal at n states
                     width, height = sizes[k]
                     result.append((index, RunSpec(rule, recipe.id, recipe.name, width, height,
                                                   seeds[l])))
@@ -918,8 +1119,13 @@ class ScanSpec:
                       f"by the stage-0 test {reason}{key}")
         if not rule:
             raise Gap(self._non_canonical_message(index, place))
-        recipes, _, _ = self.stage_layout(place.stage)
+        recipes, _, seeds = self.stage_layout(place.stage)
         recipe = recipes[place.recipe]
+        islands = self.stage_islands(place.stage)
+        n = core.parse_rule_code(rule[0][1].code)[0]
+        if islands and n in recipe.state_counts:
+            raise Gap(f"Index {index} is a gap: island ordinal {seeds[place.seed]} is beyond the "
+                      f"{islands.count(n)} islands of stage {place.stage} at {n} states")
         raise Gap(f"Index {index} is a gap: recipe {recipe.name or recipe.id[:12]} doesn't "
                   f"apply to the rule's state count")
 
@@ -970,9 +1176,13 @@ class ScanSpec:
         run stages, the runs if no rule is skipped and every rule enters every stage (an
         upper bound, not exact)."""
         def per_rule(n: int) -> int:     # slots of a rule of n states that give a run
-            return sum(sum(1 for r in self.stage_layout(st)[0] if n in r.state_counts)
-                       * len(self.stage_layout(st)[1]) * len(self.stage_layout(st)[2])
-                       for st in range(1, len(self.stage_slots) + 1))
+            total = 0
+            for st in range(1, len(self.stage_slots) + 1):
+                recipes, sizes, seeds = self.stage_layout(st)
+                islands = self.stage_islands(st)
+                total += (sum(1 for r in recipes if n in r.state_counts) * len(sizes)
+                          * (islands.count(n) if islands else len(seeds)))
+            return total
         total, exact = 0, True
         for b in self.blocks:
             if b.kind == "list":
@@ -988,7 +1198,7 @@ class ScanSpec:
             else:
                 count = b.slots
             total += count * per_rule(n)
-        return total, exact and not self.skip_rules and not self.stages
+        return total, exact and not self.skip_rules and not self.whole_rules
 
     # ---- JSON
 
@@ -1019,6 +1229,7 @@ class ScanSpec:
                if self.skip_rules else {}),
             # Later run stages, only if any (hashes of one-stage specs stay).
             **({"stages": [st.to_json() for st in self.stages]} if self.stages else {}),
+            **({"islands": self.islands.to_json()} if self.islands else {}),
         }
 
     @staticmethod
@@ -1026,7 +1237,7 @@ class ScanSpec:
         keys = {"format", "index_version", "name", "description", "rule_blocks", "flip_sym",
                 "recipes", "sizes", "seeds", "protocol", "unit_slots", "source"}
         optional = {"drop_runs", "keep_dull", "lookahead", "dull_stops", "analysis",
-                    "skip_rules", "stages"}
+                    "skip_rules", "stages", "islands"}
         if not isinstance(data, dict) or not keys <= data.keys() <= keys | optional:
             raise ValueError(f"Not a scan spec: expected keys {', '.join(sorted(keys))} "
                              f"(and optionally {', '.join(sorted(optional))})")
@@ -1046,7 +1257,8 @@ class ScanSpec:
             **_spec_items("dull_stops", "stop_params", data.get("dull_stops", [])),
             analysis=data.get("analysis"),
             **_spec_items("skip_rules", "skip_params", data.get("skip_rules", [])),
-            stages=[Stage.from_json(st) for st in data.get("stages", [])])
+            stages=[Stage.from_json(st) for st in data.get("stages", [])],
+            islands=IslandStage.from_json(data["islands"]) if data.get("islands") else None)
 
     def drop_tests(self) -> list:
         """The drop tests as for core.run_batch."""
@@ -1088,24 +1300,34 @@ def resolve(desc: Description, store: RecipeStore, unit_slots: int = DEFAULT_UNI
             blocks.append(RuleBlock("family", family=family, space=space, first=first,
                                     last=last))
     state_counts = sorted(set().union(*(b.state_counts() for b in blocks)))
-    recipes = _resolve_recipes(desc.inits, desc.flip_sym, state_counts, store, warn)
-    stages = [Stage(when=st.when,
-                    recipes=tuple(_resolve_recipes(st.inits, desc.flip_sym, state_counts,
-                                                   store, warn)),
-                    sizes=tuple(st.sizes), seeds=tuple(st.seeds), steps=st.steps)
-              for st in desc.stages]
-    if stages:      # units hold whole rules
-        per_rule = len(recipes) * len(desc.sizes) * len(desc.seeds) + sum(
+    def layout(inits, seeds, islands, where):
+        """(recipes, seeds, IslandStage or None) of a stage."""
+        if islands is None:
+            return _resolve_recipes(inits, desc.flip_sym, state_counts, store, warn), \
+                list(seeds), None
+        isl = IslandStage.resolve(islands, state_counts, where)
+        recipes = _resolve_recipes([ISLAND_RECIPE], desc.flip_sym, state_counts, store, warn)
+        return recipes, list(range(isl.slots)), isl
+
+    recipes, seeds, islands = layout(desc.inits, desc.seeds, desc.islands, "islands")
+    stages = []
+    for k, st in enumerate(desc.stages):
+        st_recipes, st_seeds, st_islands = layout(st.inits, st.seeds, st.islands,
+                                                  f"stages[{k}].islands")
+        stages.append(Stage(when=st.when, recipes=tuple(st_recipes), sizes=tuple(st.sizes),
+                            seeds=tuple(st_seeds), steps=st.steps, islands=st_islands))
+    if stages or islands:      # units hold whole rules
+        per_rule = len(recipes) * len(desc.sizes) * len(seeds) + sum(
             st.slots for st in stages)
         unit_slots = max(1, unit_slots // per_rule) * per_rule
     return ScanSpec(name=desc.name, description=desc.description, blocks=blocks,
                     flip_sym=desc.flip_sym, recipes=recipes, sizes=list(desc.sizes),
-                    seeds=list(desc.seeds), protocol=desc.protocol, unit_slots=unit_slots,
+                    seeds=seeds, protocol=desc.protocol, unit_slots=unit_slots,
                     source=desc.source, drop_runs=desc.drop_runs, keep_dull=desc.keep_dull,
                     lookahead=desc.lookahead, drop_params=desc.drop_params,
                     dull_stops=desc.dull_stops, stop_params=desc.stop_params,
                     analysis=desc.analysis, skip_rules=desc.skip_rules,
-                    skip_params=desc.skip_params, stages=stages)
+                    skip_params=desc.skip_params, stages=stages, islands=islands)
 
 
 def _resolve_recipes(refs: list[str], flip_sym: str, state_counts: list[int],

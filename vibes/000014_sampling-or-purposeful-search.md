@@ -354,7 +354,7 @@ the smarter choice of initial states first (track A, which replaces milestone 5 
    parameters. Python binding and a command to pre-run the islands of one rule and list the
    outcomes. Check on the example rules: the tagged behaviours (gliders, fillers, worms)
    appear among the kept islands.
-2. **An island stage in scans**: a stage whose slots are the enumerated islands up to a
+2. **An island stage in scans** (planned in detail 2026-12-31, see "A2 in detail"): a stage whose slots are the enumerated islands up to a
    given box, with a profile; dropped islands as counts per outcome in the per-rule table,
    kept islands as full runs, replayable and open in the UI (an island recipe given by the
    island's pattern). Experiment: the example rules and the stages-5s class-1 rules.
@@ -512,3 +512,53 @@ What the check showed (details in the experiment's README):
   Random fills stay needed for such rules; staged scans can combine both (A2).
 - Many similar islands kept in some rules (up to 518 fillers, 303 movers): A3.
 - Cost: 0.01–1.06 s per rule for 1000 islands on one thread.
+
+### A2 in detail (plan, approved by the user 2026-12-31)
+
+**Cost against a scan.** Stage 1 of `stages-5s` took 3 min 45 s for 30 000 rules on 32
+threads: about 133 rules per second, 0.24 s of one thread per rule (about 10 runs of
+64 × 64). Pre-runs of islands on 80 random rules of that scan, one thread: 1.07 s per rule
+for 1000 islands (about 4.5 times stage 1), 0.20 s for 200. 82 % of these pre-runs end as
+chaotic growth at about one cell per step: such a pattern fills a box of side about 2t at
+step t, so the cost grows as the cube of the steps. With 24 steps instead of 64 the same
+pre-runs take 0.09 s per rule.
+
+1. **Early stop**: option `early_step` (default 24, 0 = off). At that step an island that
+   has grown at least at `max_speed` since t₀ and whose interior still changes (share above
+   `still_share`) ends as `grows_active_interior`. Both profiles drop such islands anyway,
+   so only the cost changes. Check: the kept islands of the 24 example rules stay the same;
+   the cost on the random sample.
+2. **Island recipe**: a `gc_app` node `ca_island_state` and the recipe `recipes/islands.gc`;
+   the seed is the island's ordinal, the island is centred on its background. A run is
+   still (rule, recipe, size, seed), so island runs replay and open in the UI like any run.
+   The node can also take an island code instead of an ordinal, so `ca_gold_pan run` and the
+   UI can start from a chosen island. The recipe is marked `flip: self` (see 3).
+3. **Description key `islands`**, in place of `inits` and `seeds`, in a stage or at the top
+   level for stage 1: `islands: {budget: 1000, box: 3x2, profiles: [movers]}` plus the
+   pre-run parameters. The budget is mandatory. The slots are the islands of the complete
+   boxes within the budget: the flip (states i and N−1−i swapped) turns an island into
+   another island of the same box, so a complete-box set holds the flips of all its islands
+   and `flip_sym: cover` stays exact without a `~flip` variant. An island is kept if any of
+   the listed profiles keeps it. With several state counts in a scan the slots are the
+   largest island count among them; ordinals beyond a rule's own count are gaps.
+4. **Scan pipeline**: for each rule entering the stage the worker pre-runs the islands;
+   kept islands become ordinary runs (`drop_runs` and `dull_stops` apply as usual), dropped
+   islands are gaps. Run columns `island` (the code), `island_outcome`, `island_period`,
+   `island_dx`, `island_dy`, `island_speed` (registered in `columns.yaml`). Per-rule table:
+   counts per outcome for each island stage, `stage{k}_island_<outcome>`. The `when` tests
+   of later stages see island runs like any runs: islands then random fills, or the other
+   order, are plain descriptions.
+5. **Bigger size for interesting islands** (low priority): pre-runs are deterministic, so a
+   second island stage with the same parameters, bigger `sizes` and a `when` test reruns the
+   same kept islands. Nothing new is needed.
+6. **Tests**: the node gives the field of `place()`; description parsing (mandatory budget,
+   complete boxes only, gaps for other state counts); a staged scan on a glider rule (runs
+   equal the pre-run's kept islands, counts add up to the slots, runs replay by id); a later
+   stage's entry tests island runs.
+7. **Docs**: an "islands in scans" section in `init-islands.md`, the README, the generated
+   `TEMPLATE.yaml`, `CLAUDE.md`.
+8. **Experiment**: (a) an islands-only scan of the example rules, for viewing (gliders,
+   worms, fillers); (b) `islands-5s`: the rules and run protocol of `stages-5s` with island
+   stage 1 (both profiles, budget 1000: complete boxes up to 2x2 at 5 states, about 700
+   islands), compared with `stages-5s`: which rules keep island runs, against the 84 rules
+   that entered stage 2 and the 20 class-1 rules; the cost.

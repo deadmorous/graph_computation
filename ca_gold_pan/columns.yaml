@@ -512,3 +512,45 @@
   status: active
   since: 2026-12-26
   doc: "The last step of a run a dull stop (description key dull_stops) ended early; its metric columns are null. Null for runs judged after the whole run. In the scan's dull/ files only (the runs_dull view)."
+- id: 64
+  name: island
+  type: str
+  shape: scalar
+  status: active
+  since: 2026-12-31
+  doc: "The island of a run of an island stage (ca::init_islands code, e.g. B0:2x2:10/21; its ordinal is the seed); null for other runs. In the output of scans with an island stage only."
+- id: 65
+  name: island_outcome
+  type: str
+  shape: scalar
+  status: active
+  since: 2026-12-31
+  doc: "The outcome of the island's pre-run (ca_gold_pan/doc/init-islands.md: spaceship, bounded_aperiodic, grows_line, grows_still_interior, grows_active_interior; those a profile keeps); null for other runs."
+- id: 66
+  name: island_period
+  type: i64
+  shape: scalar
+  status: active
+  since: 2026-12-31
+  doc: "The period of the island's pre-run outcome if it repeats (spaceship); null otherwise."
+- id: 67
+  name: island_dx
+  type: i64
+  shape: scalar
+  status: active
+  since: 2026-12-31
+  doc: "The shift in x per period of a spaceship found by the island's pre-run; null otherwise."
+- id: 68
+  name: island_dy
+  type: i64
+  shape: scalar
+  status: active
+  since: 2026-12-31
+  doc: "The shift in y per period of a spaceship found by the island's pre-run; null otherwise."
+- id: 69
+  name: island_speed
+  type: f64
+  shape: scalar
+  status: active
+  since: 2026-12-31
+  doc: "The growth speed of the island's pre-run (box growth per side and step from t0 to T, 1 the light speed) for the growth and bounded aperiodic outcomes; null otherwise."

@@ -1,6 +1,6 @@
 /** @file
  * @brief Tests of the nodes making initial states from recipes:
- * `ca_initial_state`, `fit_image`, `clamp_states`, `flip_states`.
+ * `ca_initial_state`, `ca_island_state`, `fit_image`, `clamp_states`, `flip_states`.
  *
  * Copyright (C) 2026 MPK Software, St.-Petersburg, Russia
  *
@@ -8,6 +8,7 @@
  */
 
 #include "gc_app/nodes/cell_aut/ca_initial_state.hpp"
+#include "gc_app/nodes/cell_aut/ca_island_state.hpp"
 #include "gc_app/nodes/cell_aut/clamp_states.hpp"
 #include "gc_app/nodes/cell_aut/flip_states.hpp"
 #include "gc_app/nodes/cell_aut/fit_image.hpp"
@@ -23,6 +24,7 @@
 #include "gc/graph_computation.hpp"
 #include "gc/yaml/parse_graph.hpp"
 
+#include "ca/init_islands.hpp"
 #include "ca/initial_state.hpp"
 
 #include "common/compiler_diagnostic.hpp"
@@ -95,6 +97,58 @@ TEST(GcApp_Node, CaInitialState)
     inputs[3] = uint8_t{2};
     EXPECT_THROW(node->compute_outputs(outputs, inputs, {}, {}),
                  std::invalid_argument);
+}
+
+TEST(GcApp_Node, CaIslandState)
+{
+    namespace ii = ca::init_islands;
+    auto node = cell_aut::make_ca_island_state({}, {});
+    ASSERT_EQ(node->input_count(), 4_gc_ic);
+    ASSERT_EQ(node->output_count(), 1_gc_oc);
+    EXPECT_EQ(node->input_names()[0_gc_i], "island"sv);
+    EXPECT_EQ(node->input_names()[1_gc_i], "seed"sv);
+    EXPECT_EQ(node->input_names()[2_gc_i], "size"sv);
+    EXPECT_EQ(node->input_names()[3_gc_i], "state_count"sv);
+    EXPECT_EQ(node->output_names()[0_gc_o], "image"sv);
+
+    auto inputs = mpk::mix::value::ValueVec(4);
+    auto outputs = mpk::mix::value::ValueVec(1);
+    node->default_inputs(inputs);
+    auto expected = [](const ii::Island& island, uint8_t n, ca::Size size) {
+        auto cells = ii::place(island, n, size);
+        return std::vector<int8_t>(cells.begin(), cells.end());
+    };
+
+    // By ordinal (empty code): the islands of the enumeration, in any order of
+    // ordinals (the cache grows).
+    auto islands = ii::enumerate(3, 300).islands;
+    inputs[2] = UintSize{21, 12};
+    inputs[3] = uint8_t{3};
+    for (auto ordinal : {uint64_t{5}, uint64_t{0}, uint64_t{299}, uint64_t{77}})
+    {
+        inputs[1] = ordinal;
+        node->compute_outputs(outputs, inputs, {}, {});
+        EXPECT_EQ(outputs[0].as<I8Image>().size, UintSize(21, 12));
+        EXPECT_EQ(outputs[0].as<I8Image>().data,
+                  expected(islands[ordinal], 3, {21, 12})) << ordinal;
+    }
+
+    // By code: the seed is ignored.
+    inputs[0] = std::string{"B2:2x2:10/21"};
+    inputs[1] = uint64_t{12345};
+    node->compute_outputs(outputs, inputs, {}, {});
+    EXPECT_EQ(outputs[0].as<I8Image>().data,
+              expected(ii::parse_island_code("B2:2x2:10/21", 3), 3, {21, 12}));
+
+    // A malformed code, a box larger than the field, a single state.
+    inputs[0] = std::string{"B0:2x2:1"};
+    EXPECT_THROW(node->compute_outputs(outputs, inputs, {}, {}), std::invalid_argument);
+    inputs[0] = std::string{"B0:2x2:10/21"};
+    inputs[2] = UintSize{1, 12};
+    EXPECT_THROW(node->compute_outputs(outputs, inputs, {}, {}), std::invalid_argument);
+    inputs[2] = UintSize{21, 12};
+    inputs[3] = uint8_t{1};
+    EXPECT_THROW(node->compute_outputs(outputs, inputs, {}, {}), std::invalid_argument);
 }
 
 TEST(GcApp_Node, FitImage)

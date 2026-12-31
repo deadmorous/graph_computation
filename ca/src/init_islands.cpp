@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <format>
 #include <limits>
@@ -746,6 +747,52 @@ auto pre_run(const SumRule& rule, std::span<const Island> islands,
         auto counts = std::vector<uint32_t>(rule.state_count);
         auto done = false;
 
+        // Growth outcomes from the frames t0..te (the island ran te steps without
+        // vanishing, repeating or merging).
+        auto classify_growth = [&](uint32_t te, PreRunResult& r) {
+            const auto& f0 = frames[options.transient];
+            const auto& fT = frames[te];
+            auto dw = int64_t{fT.width} - f0.width;
+            auto dh = int64_t{fT.height} - f0.height;
+            r.growth_speed =
+                std::max<double>(0, double(std::max(dw, dh)) / (2.0 * (te - options.transient)));
+            auto grows_w = dw >= int64_t{options.growth};
+            auto grows_h = dh >= int64_t{options.growth};
+            if (!grows_w && !grows_h)
+                r.outcome = Outcome::BoundedAperiodic;
+            else if (grows_w != grows_h)
+                r.outcome = Outcome::GrowsLine;
+            else
+            {
+                r.outcome = Outcome::GrowsActiveInterior;
+                // The latest earlier frame on the same background.
+                auto t1 = int64_t{te} - 1;
+                while (t1 >= 0 && frames[size_t(t1)].background != fT.background)
+                    --t1;
+                auto d = int32_t(options.interior_depth);
+                auto x0 = fT.x + d, x1 = fT.x + int32_t(fT.width) - d;
+                auto y0 = fT.y + d, y1 = fT.y + int32_t(fT.height) - d;
+                if (t1 >= 0 && x0 < x1 && y0 < y1)
+                {
+                    const auto& f1 = frames[size_t(t1)];
+                    auto changed = size_t{};
+                    auto states = std::array<bool, 256>{};
+                    for (auto y=y0; y<y1; ++y)
+                        for (auto x=x0; x<x1; ++x)
+                        {
+                            auto o = offset_at(fT, x, y);
+                            changed += o != offset_at(f1, x, y);
+                            states[(fT.background + o) % rule.state_count] = true;
+                        }
+                    r.interior_change =
+                        double(changed) / (double(x1 - x0) * double(y1 - y0));
+                    if (r.interior_change <= options.still_share
+                        && std::ranges::count(states, true) >= 2)
+                        r.outcome = Outcome::GrowsStillInterior;
+                }
+            }
+        };
+
         for (uint32_t t=0; !done; ++t)
         {
             if (t > 0)
@@ -832,55 +879,25 @@ auto pre_run(const SumRule& rule, std::span<const Island> islands,
             }
             own.emplace(invariant, t);
 
+            if (t == options.early_step && t > options.transient && t < T)
+            {
+                auto early = result;
+                classify_growth(t, early);
+                if (early.outcome == Outcome::GrowsActiveInterior
+                    && early.growth_speed >= options.early_speed
+                    && early.interior_change > options.early_share)  // false for NaN
+                {
+                    result = early;
+                    break;
+                }
+            }
+
             if (t == T)
                 done = true;
         }
 
         if (done)
-        {
-            // Ran T steps without vanishing, repeating or merging.
-            const auto& f0 = frames[options.transient];
-            const auto& fT = frames[T];
-            auto dw = int64_t{fT.width} - f0.width;
-            auto dh = int64_t{fT.height} - f0.height;
-            result.growth_speed =
-                std::max<double>(0, double(std::max(dw, dh)) / (2.0 * (T - options.transient)));
-            auto grows_w = dw >= int64_t{options.growth};
-            auto grows_h = dh >= int64_t{options.growth};
-            if (!grows_w && !grows_h)
-                result.outcome = Outcome::BoundedAperiodic;
-            else if (grows_w != grows_h)
-                result.outcome = Outcome::GrowsLine;
-            else
-            {
-                result.outcome = Outcome::GrowsActiveInterior;
-                // The latest earlier frame on the same background.
-                auto t1 = int64_t{T} - 1;
-                while (t1 >= 0 && frames[size_t(t1)].background != fT.background)
-                    --t1;
-                auto d = int32_t(options.interior_depth);
-                auto x0 = fT.x + d, x1 = fT.x + int32_t(fT.width) - d;
-                auto y0 = fT.y + d, y1 = fT.y + int32_t(fT.height) - d;
-                if (t1 >= 0 && x0 < x1 && y0 < y1)
-                {
-                    const auto& f1 = frames[size_t(t1)];
-                    auto changed = size_t{};
-                    auto states = std::array<bool, 256>{};
-                    for (auto y=y0; y<y1; ++y)
-                        for (auto x=x0; x<x1; ++x)
-                        {
-                            auto o = offset_at(fT, x, y);
-                            changed += o != offset_at(f1, x, y);
-                            states[(fT.background + o) % rule.state_count] = true;
-                        }
-                    result.interior_change =
-                        double(changed) / (double(x1 - x0) * double(y1 - y0));
-                    if (result.interior_change <= options.still_share
-                        && std::ranges::count(states, true) >= 2)
-                        result.outcome = Outcome::GrowsStillInterior;
-                }
-            }
-        }
+            classify_growth(T, result);
 
         for (uint32_t t=0; t<frames.size(); ++t)
             if (hashes[t] && frames[t].offsets.size() <= options.merge_cells)

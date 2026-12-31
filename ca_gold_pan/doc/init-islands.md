@@ -80,6 +80,19 @@ cost little.
   since islands meet early, while small, and hashing every frame of large patterns would be
   most of the cost. A repeat within one island is always found (a cheap invariant first,
   then the hash, then the cells).
+- **Early stop.** At step `early_step` (default 24; 0 never; it applies only strictly
+  between t₀ and T) an island whose box grew in width and height by G or more since t₀, at
+  `growth_speed` of at least `early_speed` (default: `max_speed` of the profiles), with more
+  than `early_share` (default 0.25) of its interior changed (both measured as at T, below,
+  with the early step in place of T) ends as `grows_active_interior` and `steps_run` is the
+  early step. Such chaotic growth is most of the cost of pre-runs: the box grows as t, the
+  work as t³. `early_share` is well above `still_share` because fractal fills may still be
+  settling at step 24. Measured (vibe 000014, A2): on 80 random rules of 5 states, 1000
+  islands each, 0.10 s per rule instead of 1.07 s, the same kept islands but for about 1 in
+  100; at step 24, chaotic growth changes 0.48 or more of the interior in 90 % of the
+  islands, fractal fills at most 0.37, almost all below 0.2; on the 24 example rules of
+  experiment `2026-12-30_init-islands`, 7 kept islands are lost (movers growing fast at
+  step 24 and slower later), the others are the same.
 
 **Outcomes** (column `outcome`):
 
@@ -95,7 +108,8 @@ cost little.
 | `merged` | reached a frame of an earlier island |
 
 Parameters: T `steps` 64; t₀ `transient` 10; G `growth` 8; d `interior_depth` 4;
-`still_share` 0.05; `merge_cells` 1024.
+`still_share` 0.05; `merge_cells` 1024; `early_step` 24, `early_speed` (`max_speed`),
+`early_share` 0.25.
 
 - The **interior** is the cells of the last frame's box at least d cells from its edge; it
   is compared with the latest earlier frame on the same background state (one period of the
@@ -124,18 +138,67 @@ A **profile** says which outcomes go on to full runs (column `kept`):
 | `grows_still_interior` | drop | keep |
 | `grows_active_interior` | keep if `growth_speed` < `max_speed` (methuselahs), else drop | drop |
 
-`max_speed` default 0.75 (chaotic growth is at 0.8–1 on the example rules).
+`max_speed` default 0.75 (chaotic growth is at 0.8–1 on the example rules). Several
+profiles can be given: an island is kept if any of them keeps it.
 
 ## Command
 
 ```
-ca_gold_pan islands RULE --budget N [--box WxH] [--profile movers|fillers]
+ca_gold_pan islands RULE --budget N [--box WxH] [--profile movers|fillers|movers,fillers]
                          [--max-speed 0.75] [--keep-spaceships] [--steps 64]
                          [--transient 10] [--growth 8] [--depth 4] [--still-share 0.05]
-                         [--merge-cells 1024] [--all] [--json]
+                         [--merge-cells 1024] [--early-step 24] [--early-speed S]
+                         [--early-share 0.25] [--all] [--json]
 ```
 
-The budget is mandatory: it sets the cost (about 0.1–1 s per 1000 islands of 5 states,
-most of it in islands growing at the light speed). The command prints the counts per
+The budget is mandatory: it sets the cost (about 0.1 s per 1000 islands of 5 states on
+one thread with the early stop; up to about 1 s without it). The command prints the counts per
 outcome (all islands and kept ones) and a table of the kept islands; `--json` gives the kept
 islands (all with `--all`) as JSON lines.
+
+## Islands in scans
+
+A scan description takes islands in place of `inits` and `seeds`, at the top level (run
+stage 1) or in a stage of `stages` (vibe 000014, A2):
+
+```yaml
+islands:
+  budget: 1000                 # mandatory: it sets the cost
+  box: 2x2                     # optional: no island past this box
+  profiles: [movers, fillers]  # default [movers]
+  # optional pre-run parameters: steps, transient, growth, interior_depth, still_share,
+  # merge_cells, max_speed, keep_spaceships, early_step, early_speed, early_share
+sizes: [64]
+```
+
+- **Slots.** The stage's slots are the islands of the **complete boxes** within the budget
+  (and up to `box`), per state count of the scan: at 5 states a budget of 1000 covers the
+  boxes up to 2x2, 845 islands. The flip (states i and N−1−i swapped) turns an island into
+  another island of the same box, so such a set holds the flips of all its islands and
+  `flip_sym: cover` needs no flipped recipe. A scan with several state counts has as many
+  slots as the largest set; ordinals beyond a state count's set are gaps.
+- **Runs.** The recipe is the preset `islands` (node `ca_island_state`): the seed is the
+  island's ordinal, the island's box is centred on the field of each of the stage's
+  `sizes`. A run is still (rule, recipe, size, seed), so it replays (`run_at`, `show`, the
+  web UI) like any run. For each rule that enters the stage, the worker pre-runs the
+  stage's islands; only those a profile keeps get runs, which then go through `drop_runs`
+  and `dull_stops` as usual. The slots of the other islands are runs not made, like the
+  slots of a stage the rule did not enter. Units hold whole rules.
+- **Columns of island runs** (null in other runs; only in scans with an island stage):
+  `island` (the code), `island_outcome`, `island_period`, `island_dx`, `island_dy`
+  (spaceships), `island_speed` (growth outcomes).
+- **Per-rule table**: for each island stage k, `stage<k>_island_<outcome>` (islands per
+  pre-run outcome) and `stage<k>_island_kept`; null for rules that did not enter the stage.
+  `scan rules` redoes the pre-runs (they are exact, so the counts are the same).
+- **With other stages.** Later stages' `when` tests read island runs like any runs:
+  islands then random fills, or the other order, are plain descriptions. Rerunning the
+  kept islands on a bigger field is a second island stage with the same parameters, a
+  bigger `sizes` and a `when` test: the pre-runs are deterministic, so it keeps the same
+  islands.
+- `scan start --dry-run` times the pre-runs of the first rules and the runs of their kept
+  islands for its estimate.
+
+**One island as a recipe**: `ca_gold_pan recipe island B0:2x2:10/21 [--name NAME]` stores
+the preset with its input `island` set to the code, for runs from that island whatever the
+seed (`ca_gold_pan run --init NAME`). Unlike the preset it is not flip-symmetric: with
+`flip_sym: cover` it gets a `~flip` variant.

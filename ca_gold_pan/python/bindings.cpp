@@ -35,6 +35,7 @@
 
 #include <Python.h>
 
+#include <algorithm>
 #include <format>
 #include <limits>
 #include <string>
@@ -382,12 +383,13 @@ auto enumerate_islands(uint8_t state_count, uint64_t budget,
 }
 
 // Pre-runs of islands given by their codes (ca::init_islands::pre_run) and whether
-// the profile keeps each: a dict of columns, one entry per island.
+// any of the profiles keeps each: a dict of columns, one entry per island.
 auto pre_run_islands(std::string_view code, const std::vector<std::string>& islands,
                      uint32_t steps, uint32_t transient, uint32_t growth,
                      uint32_t interior_depth, double still_share, uint32_t merge_cells,
-                     std::string_view profile, double max_speed,
-                     bool keep_spaceships) -> nb::dict
+                     const std::vector<std::string>& profiles, double max_speed,
+                     bool keep_spaceships, uint32_t early_step,
+                     std::optional<double> early_speed, double early_share) -> nb::dict
 {
     namespace ii = ca::init_islands;
     auto rule = ca::parse_rule_code(code);
@@ -395,17 +397,27 @@ auto pre_run_islands(std::string_view code, const std::vector<std::string>& isla
     parsed.reserve(islands.size());
     for (const auto& c : islands)
         parsed.push_back(ii::parse_island_code(c, rule.state_count));
-    auto p = ii::Profile{.max_speed = max_speed, .keep_spaceships = keep_spaceships};
-    if (profile == "movers")
-        p.kind = ii::Profile::Kind::Movers;
-    else if (profile == "fillers")
-        p.kind = ii::Profile::Kind::Fillers;
-    else
-        throw std::invalid_argument(std::format(
-            "unknown island profile '{}' (movers, fillers)", profile));
+    if (profiles.empty())
+        throw std::invalid_argument("no island profile given (movers, fillers)");
+    auto ps = std::vector<ii::Profile>{};
+    for (const auto& profile : profiles)
+    {
+        auto p = ii::Profile{.max_speed = max_speed, .keep_spaceships = keep_spaceships};
+        if (profile == "movers")
+            p.kind = ii::Profile::Kind::Movers;
+        else if (profile == "fillers")
+            p.kind = ii::Profile::Kind::Fillers;
+        else
+            throw std::invalid_argument(std::format(
+                "unknown island profile '{}' (movers, fillers)", profile));
+        ps.push_back(p);
+    }
     auto options = ii::PreRunOptions{.steps = steps, .transient = transient,
                                      .growth = growth, .interior_depth = interior_depth,
-                                     .still_share = still_share, .merge_cells = merge_cells};
+                                     .still_share = still_share, .merge_cells = merge_cells,
+                                     .early_step = early_step,
+                                     .early_speed = early_speed.value_or(max_speed),
+                                     .early_share = early_share};
     auto results = std::vector<ii::PreRunResult>{};
     {
         auto no_gil = nb::gil_scoped_release{};
@@ -420,7 +432,7 @@ auto pre_run_islands(std::string_view code, const std::vector<std::string>& isla
     for (const auto& r : results)
     {
         outcome.append(std::string{ii::outcome_name(r.outcome)});
-        kept.append(ii::kept(p, r));
+        kept.append(std::ranges::any_of(ps, [&](const auto& p) { return ii::kept(p, r); }));
         period.append(r.period);
         dx.append(r.dx);
         dy.append(r.dy);
@@ -620,10 +632,13 @@ released while running; Ctrl+C stops the batch.)");
           "past box last_box (width, height)), and the last complete box.");
     m.def("pre_run_islands", &pre_run_islands, "code"_a, "islands"_a, "steps"_a = 64,
           "transient"_a = 10, "growth"_a = 8, "interior_depth"_a = 4,
-          "still_share"_a = 0.05, "merge_cells"_a = 1024, "profile"_a = "movers",
-          "max_speed"_a = 0.75, "keep_spaceships"_a = false,
-          "Exact pre-runs of islands (codes) under a rule, with merging: a dict of "
-          "columns (outcome, kept, period, dx, dy, found_step, merged_into, merged_root, "
+          "still_share"_a = 0.05, "merge_cells"_a = 1024,
+          "profiles"_a = std::vector<std::string>{"movers"}, "max_speed"_a = 0.75,
+          "keep_spaceships"_a = false, "early_step"_a = 24, "early_speed"_a = nb::none(),
+          "early_share"_a = 0.25,
+          "Exact pre-runs of islands (codes) under a rule, with merging and the early "
+          "stop (early_speed defaults to max_speed): a dict of columns (outcome, kept: by "
+          "any of the profiles, period, dx, dy, found_step, merged_into, merged_root, "
           "width, height, cells, growth_speed, interior_change, steps_run).");
     m.def("read_rule_file", &read_rule_file, "path"_a,
           "The rule code of a .rul file (count_self is not stored there: false).");

@@ -7,6 +7,7 @@ project(gc_app-lib LANGUAGES CXX)
 add_library(gc_app-lib STATIC
     computation_node_registry.cpp
     nodes/cell_aut/ca_initial_state.cpp
+    nodes/cell_aut/ca_island_state.cpp
     nodes/cell_aut/cell2d.cpp
     nodes/cell_aut/cell2d_min_state.cpp
     nodes/cell_aut/clamp_states.cpp

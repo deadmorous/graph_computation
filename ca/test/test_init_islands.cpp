@@ -257,6 +257,48 @@ TEST(CaInitIslands, BlinkingBackground)
     }
 }
 
+TEST(CaInitIslands, EarlyStop)
+{
+    auto no_early = PreRunOptions{.early_step = 0};
+    // Chaotic growth at the light speed ends at the early step, and would have been
+    // chaotic growth at T as well, dropped by both profiles.
+    auto chaotic = parse_rule_code("3n:111110-012-211111");
+    auto islands = enumerate(3, 100).islands;
+    auto early = pre_run(chaotic, islands);
+    auto full = pre_run(chaotic, islands, no_early);
+    auto stopped = 0;
+    for (size_t i=0; i<islands.size(); ++i)
+    {
+        if (early[i].steps_run == 24 && full[i].steps_run == 64)
+        {
+            ++stopped;
+            EXPECT_EQ(early[i].outcome, Outcome::GrowsActiveInterior);
+            EXPECT_GT(early[i].interior_change, 0.25);
+            EXPECT_EQ(full[i].outcome, Outcome::GrowsActiveInterior);
+            EXPECT_FALSE(kept(Profile{}, full[i]));
+        }
+        else
+        {
+            EXPECT_EQ(early[i].outcome, full[i].outcome);
+        }
+    }
+    EXPECT_GT(stopped, 20);
+
+    // Fractal fills are not stopped: the same islands are kept by fillers.
+    auto fractal = parse_rule_code("2n:--11--00-");
+    auto islands2 = enumerate(2, 300).islands;
+    auto fillers = Profile{.kind = Profile::Kind::Fillers};
+    auto e2 = pre_run(fractal, islands2);
+    auto f2 = pre_run(fractal, islands2, no_early);
+    auto kept_fillers = 0;
+    for (size_t i=0; i<islands2.size(); ++i)
+    {
+        EXPECT_EQ(kept(fillers, e2[i]), kept(fillers, f2[i])) << i;
+        kept_fillers += kept(fillers, f2[i]);
+    }
+    EXPECT_GT(kept_fillers, 10);
+}
+
 TEST(CaInitIslands, Merging)
 {
     // The L-tromino becomes the block after one step; the block is a later island.

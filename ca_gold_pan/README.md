@@ -115,9 +115,10 @@ ca_gold_pan gc --spec '{"rule": "2n:00-100000", "init_recipe": "fill-uniform",
 ca_gold_pan recipe add my_pattern.gc              # freeze a recipe; or pass it to --init
 ca_gold_pan recipe list
 ca_gold_pan recipe prune [--apply] [--named] [--scratch]   # recipes nothing refers to
+ca_gold_pan recipe island B0:2x2:10/21 --name my-island   # a recipe of one island
 ca_gold_pan columns --doc                         # the column registry
 ca_gold_pan rule 2n:00-100000 [--json]           # what a rule table tells before any run
-ca_gold_pan islands 2n:00-100000 --budget 400 [--profile fillers]   # pre-runs of islands
+ca_gold_pan islands 2n:00-100000 --budget 400 [--profile movers,fillers]   # pre-runs of islands
 ca_gold_pan metrics
 ca_gold_pan version
 ```
@@ -152,10 +153,13 @@ small patterns on a uniform background, enumerated up to the symmetries of the s
 simplest first (ordinals and island codes such as `B0:2x2:10/21`); each is run exactly for T
 steps and classified (vanished, periodic, spaceship with its period and shift, bounded
 aperiodic, line growth, growth in all directions with a still or active interior), islands
-reaching a frame of an earlier one are merged into it, and a profile (`movers`, `fillers`)
-says which go on to full runs. The budget (number of islands) is mandatory: it sets the
-cost. Definitions: [doc/init-islands.md](doc/init-islands.md). Scans don't use islands yet
-(milestone A2).
+reaching a frame of an earlier one are merged into it, chaotic growth is stopped early
+(step 24), and profiles (`movers`, `fillers`) say which go on to full runs. The budget
+(number of islands) is mandatory: it sets the cost (about 0.1 s per 1000 islands of 5
+states). Definitions: [doc/init-islands.md](doc/init-islands.md). In scans, the description
+key `islands` (in place of `inits` and `seeds`, at the top level or in a stage) makes an
+island stage: its slots are the islands, seeds their ordinals, recipe `islands`; only the
+islands a profile keeps get runs (milestone A2; see "Islands in scans" there).
 
 ### Scans
 

@@ -42,16 +42,68 @@ rules:
 # given; off: family rules as drawn. Rules from code, file and dir always run as given.
 flip_sym: cover
 
-# inits: list of strings. Initial-state recipes: preset names (ca_gold_pan/recipes), stored
-# names or ids, or .gc files relative to this file. A recipe that doesn't apply to a rule's
-# state count is skipped for it.
+# inits: list of strings, optional. Initial-state recipes: preset names (ca_gold_pan/recipes),
+# stored names or ids, or .gc files relative to this file. A recipe that doesn't apply to a
+# rule's state count is skipped for it. Exactly one of inits and islands.
 inits: [fill-uniform, pixel-0-on-1]
 
 # sizes: list of N or WxH. Field sizes (torus).
 sizes: [64, 96x64]
 
-# seeds: string or integer. Seeds of the initial states: e.g. 1..3, 5, or 1..3,10.
+# seeds: string or integer, optional. Seeds of the initial states: e.g. 1..3, 5, or 1..3,10.
+# Needed with inits.
 seeds: 1..2
+
+# islands: mapping, optional. Islands as initial states (ca_gold_pan/doc/init-islands.md; vibe
+# 000014, A2), in place of inits and seeds: the slots are the first islands of the rule's
+# state count (seeds are their ordinals, recipe islands); each rule's islands are pre-run
+# exactly, and only those a profile keeps get runs (on each of the sizes); the others are runs
+# not made, counted per pre-run outcome in the per-rule table. Units then hold whole rules.
+# Exactly one of inits and islands.
+# islands:
+#   # budget: integer >= 1. Most islands per state count; mandatory, as it sets the cost (pre-
+#   # runs: about 0.1 s per 1000 islands of 5 states on one thread). The slots are the islands
+#   # of the complete boxes within it (1x1, 2x1, 3x1, 2x2, ...; at 5 states 1000 covers the
+#   # boxes up to 2x2): such a set holds the flip of each island, so flip_sym cover needs no
+#   # flipped recipe.
+#   budget: 1000
+#   # box: WxH, optional. No island past this box in the enumeration order (by area, squarer
+#   # first). Default: none, the budget decides.
+#   box: 2x2
+#   # profiles: list of strings, optional. Which pre-run outcomes go on to runs: movers
+#   # (spaceships, bounded aperiodic, line growth, growth below max_speed with an active
+#   # interior) and fillers (growth with a still interior; spaceships with keep_spaceships); an
+#   # island is kept if any listed profile keeps it. Default: [movers].
+#   profiles: [movers, fillers]
+#   # max_speed: number in (0, 1], optional. movers: growth with an active interior is kept
+#   # below this speed (1: the light speed). Default 0.75.
+#   max_speed: 0.75
+#   # keep_spaceships: boolean, optional. fillers: keep spaceships too. Default false.
+#   keep_spaceships: false
+#   # steps: integer >= 1, optional. T, steps of each pre-run. Default 64.
+#   steps: 64
+#   # transient: integer >= 1, optional. t0: growth is measured from this step to T. Default 10.
+#   transient: 10
+#   # growth: integer >= 1, optional. G: growth of the box's width or height that counts.
+#   # Default 8.
+#   growth: 8
+#   # interior_depth: integer >= 1, optional. d: interior cells are at least d cells from the
+#   # box edge. Default 4.
+#   interior_depth: 4
+#   # still_share: number in [0, 1], optional. The interior is still if at most this share of it
+#   # changed over the background's period. Default 0.05.
+#   still_share: 0.05
+#   # merge_cells: integer >= 0, optional. Merging is checked on frames whose box has at most
+#   # this many cells. Default 1024.
+#   merge_cells: 1024
+#   # early_step: integer >= 0, optional. The early stop: at this step, growth in all directions
+#   # at least at early_speed with more than early_share of the interior changed ends the pre-
+#   # run (0: never). Default 24.
+#   early_step: 24
+#   # early_speed: number in (0, 1], optional. Default: max_speed.
+#   early_speed: 0.75
+#   # early_share: number in [0, 1], optional. Default 0.25.
+#   early_share: 0.25
 
 # protocol: mapping. How each run is measured.
 protocol:
@@ -110,12 +162,12 @@ analysis: cheap
 # 000013, milestone 2). Default: none, every rule runs.
 skip_rules: [chaotic]
 
-# stages: list of mappings, optional. Run stages after the first (inits, sizes and seeds above
-# are run stage 1): each stage's runs of a rule are made only if the rule passes the stage's
-# entry `when` after the earlier stages. Drop tests, dull stops, time bins and metrics are the
-# scan's. A rule's index slots are those of every stage, in stage order; slots of a stage the
-# rule did not enter are runs not made (the per-rule table says which stages it entered).
-# Units then hold whole rules. Default: none, one run stage.
+# stages: list of mappings, optional. Run stages after the first (inits, sizes and seeds, or
+# islands and sizes, above are run stage 1): each stage's runs of a rule are made only if the
+# rule passes the stage's entry `when` after the earlier stages. Drop tests, dull stops, time
+# bins and metrics are the scan's. A rule's index slots are those of every stage, in stage
+# order; slots of a stage the rule did not enter are runs not made (the per-rule table says
+# which stages it entered). Units then hold whole rules. Default: none, one run stage.
 # stages:
 #     # when: list of run test names or {name: {parameter: value}}. Entry: the rule enters this
 #     # stage when, for any one entry, at least `runs` (default 1) runs of its earlier stages
@@ -129,11 +181,16 @@ skip_rules: [chaotic]
 #     # step `from_step` or later (cycle_start); dropped runs count too (a run ended by the
 #     # vanished stop at its dull_step).
 #   - when: [{moving_quiet: {runs: 1}}, {late_settle: {from_step: 500}}]
-#     # inits: list of strings. The stage's initial-state recipes, as inits above.
+#     # inits: list of strings, optional. The stage's initial-state recipes, as inits above.
+#     # Exactly one of inits and islands.
 #     inits: [fill-uniform]
+#     # islands: mapping, optional. The stage's islands, as islands above (keys budget, box,
+#     # profiles and the pre-run parameters). Exactly one of inits and islands.
+#     # islands: {budget: 1000, profiles: [movers, fillers]}
 #     # sizes: list of N or WxH, optional. The stage's field sizes. Default: sizes above.
 #     sizes: [256]
-#     # seeds: string or integer, optional. The stage's seeds. Default: seeds above.
+#     # seeds: string or integer, optional. The stage's seeds (with inits). Default: seeds
+#     # above.
 #     seeds: 1..2
 #     # steps: integer >= 1, optional. Steps per run of the stage. Default: the protocol's
 #     # steps.

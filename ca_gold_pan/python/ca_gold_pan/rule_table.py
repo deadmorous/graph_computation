@@ -38,6 +38,7 @@ import pyarrow as pa
 import _ca_gold_pan as core
 
 from ca_gold_pan import columns as columns_mod
+from ca_gold_pan import init_islands as islands_mod
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -121,12 +122,16 @@ def features(codes: list[str], mode: str, threads: int = 0) -> dict[str, pa.Arra
 
 def unit_table(spec: ScanSpec, unit: int, outcomes: dict[int, tuple[str | None, bool]],
                per_test_known: bool = True, analysis: str = "none",
-               threads: int = 0, reached: dict[int, int] | None = None) -> pa.Table:
+               threads: int = 0, reached: dict[int, int] | None = None,
+               islands=None) -> pa.Table:
     """The per-rule rows of a unit. `outcomes`: run index -> (the drop test that dropped the
     run or None if kept, whether a dull stop ended it), for the unit's runs; runs of the unit
     missing from it count as dull with the test unknown (then per_test_known must be false).
     With run stages, `reached`: rule slot -> the last run stage the rule entered (absent:
-    skipped by stage 0); only runs of stages a rule entered count.
+    skipped by stage 0); only runs of stages a rule entered count. With island stages,
+    `islands` (scan.IslandOutcomes): runs of dropped islands are not made, and the islands
+    per pre-run outcome go into columns stage<k>_island_<outcome> and stage<k>_island_kept
+    (null for rules that did not enter stage k).
     """
     start, stop = spec.unit_range(unit)
     runs = spec.runs(start, stop)
@@ -140,7 +145,12 @@ def unit_table(spec: ScanSpec, unit: int, outcomes: dict[int, tuple[str | None, 
     stage_kept = [Counter() for _ in range(stage_count + 1)]
     by_test = {t: Counter() for t in spec.drop_runs}
     stops = {t: Counter() for t in spec.dull_stops}
+    not_made = islands.not_made if islands is not None else set()
+    if spec.island_stages() and islands is None:
+        raise ValueError("A scan with island stages needs the pre-runs of the islands")
     for index, _ in runs:
+        if index in not_made:
+            continue        # an island the pre-run dropped
         slot = index // spec.per_rule
         stage = spec.locate(index).stage if spec.stages else 1
         if spec.stages and stage > reached.get(slot, 0):
@@ -193,6 +203,11 @@ def unit_table(spec: ScanSpec, unit: int, outcomes: dict[int, tuple[str | None, 
         for k in range(1, stage_count + 1):
             values[f"stage{k}_runs"] = pa.array([stage_made[k][s] for s in slots], pa.int64())
             values[f"stage{k}_kept"] = pa.array([stage_kept[k][s] for s in slots], pa.int64())
+    for k in spec.island_stages():
+        for name in (*islands_mod.OUTCOMES, "kept"):
+            values[f"stage{k}_island_{name}"] = pa.array(
+                [islands.counts[(s, k)][name] if (s, k) in islands.counts else None
+                 for s in slots], pa.int64())
     values["skipped_by"] = pa.array(
         spec.skip_reasons([r.code for _, r in rules]) if spec.skip_rules else [None] * len(rules),
         pa.string())

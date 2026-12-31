@@ -47,6 +47,14 @@ def cmd_recipe_add(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_recipe_island(args: argparse.Namespace) -> int:
+    from ca_gold_pan import init_islands
+    store = RecipeStore()
+    stored = store.add_text(init_islands.island_recipe_text(args.code), name=args.name)
+    print(f"{stored.id}  {stored.name or ''}  ({stored.path})")
+    return 0
+
+
 def cmd_recipe_list(args: argparse.Namespace) -> int:
     store = RecipeStore()
     for r in store.list():
@@ -161,8 +169,11 @@ def cmd_islands(args: argparse.Namespace) -> int:
     params = init_islands.PreRunParams(
         steps=args.steps, transient=args.transient, growth=args.growth,
         interior_depth=args.depth, still_share=args.still_share,
-        merge_cells=args.merge_cells, profile=args.profile, max_speed=args.max_speed,
-        keep_spaceships=args.keep_spaceships)
+        merge_cells=args.merge_cells,
+        profiles=tuple(x.strip() for x in args.profile.split(",") if x.strip()),
+        max_speed=args.max_speed, keep_spaceships=args.keep_spaceships,
+        early_step=args.early_step, early_speed=args.early_speed,
+        early_share=args.early_share)
     box = init_islands.parse_box(args.box) if args.box else None
     report = init_islands.pre_run(args.code, args.budget, box, params)
     if args.json:
@@ -755,6 +766,16 @@ def make_parser() -> argparse.ArgumentParser:
     q.add_argument("file", help="the recipe, a .gc file")
     q.add_argument("--name", help="name for the recipe (default: the file name without .gc)")
     q.set_defaults(func=cmd_recipe_add)
+    q = rsub.add_parser(
+        "island", help="store the recipe of one island (e.g. B0:2x2:10/21)",
+        description="Stores the preset recipe islands with its input island set to the given "
+                    "code, so that runs (ca_gold_pan run --init ID, the web UI) start from that "
+                    "island whatever the seed, its box centred on the background. Unlike the "
+                    "preset, it is not flip-symmetric: with flip_sym cover it gets a ~flip "
+                    "variant. The code is checked against the rule's state count when it runs.")
+    q.add_argument("code", help="the island code, B<background>:<w>x<h>:<rows>")
+    q.add_argument("--name", help="name for the recipe (default: none; refer to it by its id)")
+    q.set_defaults(func=cmd_recipe_island)
     q = rsub.add_parser("list", help="list stored recipes")
     q.set_defaults(func=cmd_recipe_list)
     q = rsub.add_parser(
@@ -891,7 +912,7 @@ def make_parser() -> argparse.ArgumentParser:
                     "islands of the rule's state count (small patterns on a uniform "
                     "background, up to the symmetries of the square, simplest first), "
                     "pre-runs each exactly for T steps, merges islands that reach a frame "
-                    "of an earlier one, and says which outcomes the profile keeps. "
+                    "of an earlier one, and says which outcomes the profiles keep. "
                     "Definitions: ca_gold_pan/doc/init-islands.md.")
     p.add_argument("code", metavar="CODE", help="rule code, e.g. 2n:00-100000")
     p.add_argument("--budget", type=int, required=True,
@@ -899,8 +920,9 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--box", metavar="WxH",
                    help="stop after this box in the enumeration order (by area, squarer "
                         "first), e.g. 3x3")
-    p.add_argument("--profile", choices=("movers", "fillers"), default="movers",
-                   help="which outcomes are kept (default movers)")
+    p.add_argument("--profile", default="movers", metavar="NAMES",
+                   help="which outcomes are kept: movers, fillers, or both as "
+                        "movers,fillers (kept if either keeps it; default movers)")
     p.add_argument("--max-speed", type=float, default=0.75,
                    help="movers: growth in all directions with an active interior is kept "
                         "below this growth speed (1 is the light speed; default 0.75)")
@@ -918,6 +940,16 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--merge-cells", type=int, default=1024,
                    help="merging is checked on frames whose box has at most this many "
                         "cells (1024)")
+    p.add_argument("--early-step", type=int, default=24,
+                   help="the early stop: at this step, growth in all directions at least "
+                        "at the early speed with more than the early share of the interior "
+                        "changed ends the pre-run (0: never; 24)")
+    p.add_argument("--early-speed", type=float, default=None,
+                   help="the growth speed from which the early stop applies (default: "
+                        "--max-speed)")
+    p.add_argument("--early-share", type=float, default=0.25,
+                   help="the share of changed interior cells above which the early stop "
+                        "applies (0.25)")
     p.add_argument("--all", action="store_true",
                    help="also list every island (JSON lines), not only the kept ones")
     p.add_argument("--json", action="store_true",
