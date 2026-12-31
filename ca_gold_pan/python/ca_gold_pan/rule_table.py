@@ -123,7 +123,7 @@ def features(codes: list[str], mode: str, threads: int = 0) -> dict[str, pa.Arra
 def unit_table(spec: ScanSpec, unit: int, outcomes: dict[int, tuple[str | None, bool]],
                per_test_known: bool = True, analysis: str = "none",
                threads: int = 0, reached: dict[int, int] | None = None,
-               islands=None) -> pa.Table:
+               islands=None, missing: tuple = ("", False)) -> pa.Table:
     """The per-rule rows of a unit. `outcomes`: run index -> (the drop test that dropped the
     run or None if kept, whether a dull stop ended it), for the unit's runs; runs of the unit
     missing from it count as dull with the test unknown (then per_test_known must be false).
@@ -131,7 +131,9 @@ def unit_table(spec: ScanSpec, unit: int, outcomes: dict[int, tuple[str | None, 
     skipped by stage 0); only runs of stages a rule entered count. With island stages,
     `islands` (scan.IslandOutcomes): runs of dropped islands are not made, and the islands
     per pre-run outcome go into columns stage<k>_island_<outcome> and stage<k>_island_kept
-    (null for rules that did not enter stage k).
+    (null for rules that did not enter stage k). `missing`: the outcome of a made run in
+    neither file (default: dull, the test unknown; similar runs beyond the cap of dull/ are
+    such runs).
     """
     start, stop = spec.unit_range(unit)
     runs = spec.runs(start, stop)
@@ -143,7 +145,7 @@ def unit_table(spec: ScanSpec, unit: int, outcomes: dict[int, tuple[str | None, 
     made, kept, dull, stopped = Counter(), Counter(), Counter(), Counter()
     stage_made = [Counter() for _ in range(stage_count + 1)]
     stage_kept = [Counter() for _ in range(stage_count + 1)]
-    by_test = {t: Counter() for t in spec.drop_runs}
+    by_test = {t: Counter() for t in spec.dull_reasons}
     stops = {t: Counter() for t in spec.dull_stops}
     not_made = islands.not_made if islands is not None else set()
     if spec.island_stages() and islands is None:
@@ -157,7 +159,7 @@ def unit_table(spec: ScanSpec, unit: int, outcomes: dict[int, tuple[str | None, 
             continue        # a stage the rule did not enter
         made[slot] += 1
         stage_made[stage][slot] += 1
-        reason, was_stopped = outcomes.get(index, ("", False))
+        reason, was_stopped = outcomes.get(index, missing)
         if reason is None:
             kept[slot] += 1
             stage_kept[stage][slot] += 1

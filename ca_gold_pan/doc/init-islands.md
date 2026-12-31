@@ -197,6 +197,13 @@ sizes: [64]
   islands.
 - `scan start --dry-run` times the pre-runs of the first rules and the runs of their kept
   islands for its estimate.
+- **Similar runs.** Islands that grow alike but not identically are not merged (merging
+  needs the same frame), so a rule may keep hundreds of nearly identical runs. The
+  description key `similar` reduces them to representatives, simplest island first
+  (`metrics.md`, "Similar runs").
+- **Lone spaceships** on a W × W torus have a global period of at least W (W for a ship
+  moving one cell per step whose period divides W): `vanished` with `period` below W
+  (e.g. `{period: 63, cells: 64}` at 64 × 64) keeps them.
 
 **One island as a recipe**: `ca_gold_pan recipe island B0:2x2:10/21 [--name NAME]` stores
 the preset with its input `island` set to the code, for runs from that island whatever the

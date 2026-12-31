@@ -50,6 +50,7 @@ from ca_gold_pan import revision as revision_mod
 from ca_gold_pan import rule_table as rule_table_mod
 from ca_gold_pan import run as run_mod
 from ca_gold_pan import run_tests as run_tests_mod
+from ca_gold_pan import similar as similar_mod
 from ca_gold_pan.labels import Labels
 from ca_gold_pan.scan_spec import ScanSpec, read_description, resolve
 from ca_gold_pan.spec import Protocol
@@ -69,6 +70,8 @@ RECORD_SPEC_COLUMNS = ("rule", "rule_canonical", "rule_flipped", "rule_family", 
 # scans with an island stage: the island and its pre-run.
 ISLAND_COLUMNS = ("island", "island_outcome", "island_period", "island_dx", "island_dy",
                   "island_speed")
+# Columns of the reduction of similar runs, in scans with `similar`.
+SIMILAR_COLUMNS = ("similar_to", "similar_runs")
 
 
 def scans_dir() -> Path:
@@ -83,7 +86,8 @@ def arrow_schema(spec: ScanSpec, registry: columns_mod.Registry) -> pa.Schema:
     """The columns of every unit file of a scan, in order."""
     metrics = set(spec.protocol.metrics)
     names = list(SCAN_COLUMNS) + list(RECORD_SPEC_COLUMNS) + (
-        list(ISLAND_COLUMNS) if spec.island_stages() else []) + [
+        list(ISLAND_COLUMNS) if spec.island_stages() else []) + (
+        list(SIMILAR_COLUMNS) if spec.similar else []) + [
         c.name for c in registry.columns if c.status == "active" and c.metric in metrics]
     fields = []
     for name in names:
@@ -310,6 +314,8 @@ def unit_table(spec: ScanSpec, runs: list[tuple[int, run_mod.RunSpec]],
     spec_names = set(SCAN_COLUMNS) | set(RECORD_SPEC_COLUMNS) - {"init_hash"}
     if spec.island_stages():
         spec_names |= set(ISLAND_COLUMNS)
+    if spec.similar:
+        spec_names |= set(SIMILAR_COLUMNS)
     info = islands.info if islands else {}
     judged = judged_metrics(spec.drop_runs)
     tables, dull, stopped = [], [], []
@@ -348,6 +354,9 @@ def unit_table(spec: ScanSpec, runs: list[tuple[int, run_mod.RunSpec]],
             rows = [info.get(index, none) for index, _ in chosen]
             for k, name in enumerate(ISLAND_COLUMNS):
                 values[name] = [row[k] for row in rows]
+        if spec.similar:        # filled by reduce_similar
+            for name in SIMILAR_COLUMNS:
+                values[name] = [None] * len(chosen)
         # Rows of dull runs: null in the columns of metrics no drop test reads (whether or
         # not they were measured, so that lookahead changes nothing in the files); rows of
         # stopped runs: null in every metric column.
@@ -377,6 +386,49 @@ def unit_table(spec: ScanSpec, runs: list[tuple[int, run_mod.RunSpec]],
     return table.take(order), codes[order], steps[order]
 
 
+def reduce_similar(spec: ScanSpec, table: pa.Table, codes: np.ndarray
+                   ) -> tuple[pa.Table, np.ndarray, np.ndarray]:
+    """Reduces similar runs (description key `similar`; ca_gold_pan.similar) among the kept
+    runs (code -1) of each rule and size in `table` (one stage's rows in index order): similar
+    runs get the code of `similar` and similar_to, representatives similar_runs. Returns the
+    table, the codes, and per row whether it is a similar run beyond the cap `keep` of its
+    representative (not stored in dull/)."""
+    code = spec.dull_reasons.index("similar")
+    delta, keep = spec.similar["delta"], spec.similar["keep"]
+    n = table.num_rows
+    codes = codes.copy()
+    hidden = np.zeros(n, bool)
+    similar_to = [None] * n
+    similar_runs = [None] * n
+    index = table.column("run_index").to_numpy()
+    width = table.column("width").to_numpy()
+    height = table.column("height").to_numpy()
+    sets: dict[tuple, list[int]] = {}
+    for row in np.flatnonzero(codes < 0):
+        sets.setdefault((int(index[row]) // spec.per_rule, int(width[row]), int(height[row])),
+                        []).append(int(row))
+    for rows in sets.values():
+        taken = table.take(pa.array(rows))
+        columns = {c: taken.column(c).to_pylist() for c in similar_mod.COLUMNS}
+        rep_of = similar_mod.representatives(similar_mod.groups(columns), delta)
+        members: dict[int, int] = {}
+        for k, row in enumerate(rows):
+            r = int(rep_of[k])
+            if r == k:
+                similar_runs[row] = 0
+                continue
+            head = rows[r]
+            codes[row] = code
+            similar_to[row] = int(index[head])
+            similar_runs[head] += 1
+            members[head] = members.get(head, 0) + 1
+            hidden[row] = members[head] > keep
+    for name, values in (("similar_to", similar_to), ("similar_runs", similar_runs)):
+        i = table.schema.get_field_index(name)
+        table = table.set_column(i, table.schema.field(i), pa.array(values, pa.int64()))
+    return table, codes, hidden
+
+
 def tagged_trajectories(root: Path) -> dict[str, str]:
     """Trajectory key -> its current tags ("aspect:tag ..."), from the labels."""
     labels = Labels(root / "labels")
@@ -394,11 +446,12 @@ def run_unit(scan: ScanDir, unit: int, store: RecipeStore, schema: pa.Schema, th
     """Runs one unit and writes its file (and its dull/ file, if runs are dropped and kept);
     returns what happened."""
     spec = scan.spec
-    table, codes, steps, reached, islands = run_stages(spec, unit, store, schema, threads,
-                                                       progress)
+    table, codes, steps, reached, islands, hidden = run_stages(spec, unit, store, schema,
+                                                               threads, progress)
     result = UnitResult(runs=table.num_rows)
     indices = table.column("run_index").to_pylist()
-    outcomes = {i: (spec.drop_runs[c] if c >= 0 else None, bool(st >= 0))
+    reasons_of = spec.dull_reasons
+    outcomes = {i: (reasons_of[c] if c >= 0 else None, bool(st >= 0))
                 for i, c, st in zip(indices, codes.tolist(), steps.tolist())}
     rules = rule_table_mod.unit_table(spec, unit, outcomes, analysis=spec.analysis or "none",
                                       threads=threads, reached=reached, islands=islands)
@@ -416,10 +469,10 @@ def run_unit(scan: ScanDir, unit: int, store: RecipeStore, schema: pa.Schema, th
                                                   rules.column("skipped_by").to_pylist())
                    if slot * spec.per_rule >= start]
         result.skipped = {t: reasons.count(t) for t in spec.skip_rules}
-    if spec.drop_runs:
+    if reasons_of:
         dropped = codes >= 0
         result.dull = {t: int(np.count_nonzero(codes == k))
-                       for k, t in enumerate(spec.drop_runs)}
+                       for k, t in enumerate(reasons_of)}
         if spec.dull_stops:
             result.stopped = {t: int(np.count_nonzero((codes == spec.drop_runs.index(t))
                                                       & (steps >= 0)))
@@ -433,11 +486,12 @@ def run_unit(scan: ScanDir, unit: int, store: RecipeStore, schema: pa.Schema, th
                        f"{cols['width'][k]}x{cols['height'][k]}|{cols['seed'][k]}")
                 if key in tagged:
                     result.dropped_tagged.append([cols["run_index"][k],
-                                                  spec.drop_runs[codes[row]]])
+                                                  reasons_of[codes[row]]])
         if spec.keep_dull:
-            reasons = pa.array([spec.drop_runs[c] for c in codes[dropped]], type=pa.string())
-            dull_steps = steps[dropped]
-            dull_table = table.filter(pa.array(dropped)).append_column(
+            stored = dropped & ~hidden      # similar runs beyond the cap: only counted
+            reasons = pa.array([reasons_of[c] for c in codes[stored]], type=pa.string())
+            dull_steps = steps[stored]
+            dull_table = table.filter(pa.array(stored)).append_column(
                 pa.field("dull_reason", pa.string()), reasons).append_column(
                 pa.field("dull_step", pa.int64()),
                 pa.array(dull_steps, type=pa.int64(), mask=dull_steps < 0))
@@ -449,12 +503,15 @@ def run_unit(scan: ScanDir, unit: int, store: RecipeStore, schema: pa.Schema, th
 
 def run_stages(spec: ScanSpec, unit: int, store: RecipeStore, schema: pa.Schema,
                threads: int, progress: Callable[[int], None] | None = None
-               ) -> tuple[pa.Table, np.ndarray, np.ndarray, dict[int, int], IslandOutcomes]:
+               ) -> tuple[pa.Table, np.ndarray, np.ndarray, dict[int, int], IslandOutcomes,
+                          np.ndarray]:
     """Runs a unit's run stages in order, each as batches over the rules that entered it,
     judging the entry of the next stage over the runs made so far (vibe 000011, milestone
     4). Returns the rows, drop codes and stop steps as unit_table does, over all stages, and
     per rule slot the last stage it entered (rules skipped by stage 0 are absent), and the
-    pre-runs of island stages (vibe 000014, A2): only the runs of kept islands are made."""
+    pre-runs of island stages (vibe 000014, A2): only the runs of kept islands are made.
+    With `similar`, each stage's kept runs are reduced (vibe 000014, A3); the last array
+    says which rows are similar runs beyond the cap of dull/."""
     registry = columns_mod.load()
     start, stop = spec.unit_range(unit)
     rules = spec.rules(start // spec.per_rule, (stop - 1) // spec.per_rule + 1)
@@ -463,7 +520,7 @@ def run_stages(spec: ScanSpec, unit: int, store: RecipeStore, schema: pa.Schema,
         rules = [x for x, reason in zip(rules, reasons) if reason is None]
     entered = {slot for slot, _ in rules}
     reached = {slot: 1 for slot in entered}
-    tables, codes, steps = [], [], []
+    tables, codes, steps, hidden = [], [], [], []
     islands = IslandOutcomes()
     done = 0
     for k in range(1, len(spec.stage_slots) + 1):
@@ -473,7 +530,7 @@ def run_stages(spec: ScanSpec, unit: int, store: RecipeStore, schema: pa.Schema,
                        for t in spec.stages[k - 2].when
                        for c in run_tests_mod.RUN_TESTS[t[0]].columns}
             all_codes = np.concatenate(codes)
-            columns["dull_reason"] = [spec.drop_runs[c] if c >= 0 else None
+            columns["dull_reason"] = [spec.dull_reasons[c] if c >= 0 else None
                                       for c in all_codes.tolist()]
             columns["dull_step"] = np.concatenate(steps)
             slots = table.column("run_index").to_numpy() // spec.per_rule
@@ -495,6 +552,10 @@ def run_stages(spec: ScanSpec, unit: int, store: RecipeStore, schema: pa.Schema,
             progress=stage_progress if progress else None,
             drop_tests=spec.drop_tests(), lookahead=spec.lookahead, dull_stops=spec.stops()))
         t, c, st = unit_table(spec, runs, batches, schema, registry, protocol, islands)
+        h = np.zeros(t.num_rows, bool)
+        if spec.similar:
+            t, c, h = reduce_similar(spec, t, c)
+        hidden.append(h)
         tables.append(t)
         codes.append(c)
         steps.append(st)
@@ -502,7 +563,8 @@ def run_stages(spec: ScanSpec, unit: int, store: RecipeStore, schema: pa.Schema,
     table = pa.concat_tables(tables)
     all_codes, all_steps = np.concatenate(codes), np.concatenate(steps)
     order = np.argsort(table.column("run_index").to_numpy(), kind="stable")
-    return table.take(order), all_codes[order], all_steps[order], reached, islands
+    return (table.take(order), all_codes[order], all_steps[order], reached, islands,
+            np.concatenate(hidden)[order])
 
 
 def fill_rules(scan: ScanDir, analysis: str = "full", threads: int = 0,
@@ -515,7 +577,7 @@ def fill_rules(scan: ScanDir, analysis: str = "full", threads: int = 0,
     with scan.lock():
         rev = revision_mod.require_clean(f"scan rules {spec.name}", allow_dirty)
         units = sorted(scan.done_units())
-        known = spec.keep_dull or not spec.drop_runs
+        known = spec.keep_dull or not spec.dull_reasons
         t0 = time.monotonic()
         for k, unit in enumerate(units):
             kept = pq.read_table(scan.unit_path(unit), columns=["run_index"])
@@ -540,8 +602,11 @@ def fill_rules(scan: ScanDir, analysis: str = "full", threads: int = 0,
                     runs = [(i, r) for i, r in spec.runs(start, stop, stage=st)
                             if reached is None or reached.get(i // spec.per_rule, 0) >= st]
                     island_pre_runs(spec, st, runs, threads, islands)
+            # Made runs in neither file: with keep_dull, only similar runs beyond the cap.
+            missing = ("similar", False) if spec.similar and spec.keep_dull else ("", False)
             table = rule_table_mod.unit_table(spec, unit, outcomes, per_test_known=known,
                                               reached=reached, islands=islands,
+                                              missing=missing,
                                               analysis=analysis, threads=threads)
             _write(table, scan.rules_path(unit))
             if show_progress:
@@ -599,7 +664,7 @@ def execute(scan: ScanDir, store: RecipeStore, threads: int, event: str,
                             slots_left=sum(len(range(*spec.unit_range(u))) for u in missing),
                             started=time.monotonic(), enabled=show_progress)
         # The data directory's labels: tagged trajectories a drop test drops are reported.
-        tagged = tagged_trajectories(scan.path.parent.parent) if spec.drop_runs else {}
+        tagged = tagged_trajectories(scan.path.parent.parent) if spec.dull_reasons else {}
         try:
             for unit in todo:
                 t0 = time.monotonic()
@@ -609,7 +674,7 @@ def execute(scan: ScanDir, store: RecipeStore, threads: int, event: str,
                                   lambda done: progress.show(extra_runs=done), tagged)
                 n = result.runs
                 fields = {}
-                if spec.drop_runs:
+                if spec.dull_reasons:
                     fields["dull"] = sum(result.dull.values())
                     fields["dull_tests"] = result.dull
                 if spec.dull_stops:
@@ -639,7 +704,7 @@ def execute(scan: ScanDir, store: RecipeStore, threads: int, event: str,
         complete = not scan.missing_units()
         if complete:
             scan.log("finished")
-        if spec.drop_runs:
+        if spec.dull_reasons:
             print_dropped(scan, tagged, sys.stderr)
         return complete
 
@@ -649,7 +714,8 @@ def print_dropped(scan: ScanDir, tagged: dict[str, str], out) -> None:
     spec = scan.spec
     units = [e for e in scan.events() if e["event"] == "unit"]
     runs = sum(e["runs"] for e in units)
-    dull = {t: sum(e.get("dull_tests", {}).get(t, 0) for e in units) for t in spec.drop_runs}
+    dull = {t: sum(e.get("dull_tests", {}).get(t, 0) for e in units)
+            for t in spec.dull_reasons}
     stopped = {t: sum(e.get("dull_stopped", {}).get(t, 0) for e in units)
                for t in spec.dull_stops}
 
@@ -751,6 +817,10 @@ def print_summary(spec: ScanSpec, out) -> None:
               f"{'; judged first (lookahead)' if spec.lookahead else ''}", file=out)
         if spec.dull_stops:
             print(f"  dull_stops: {named(spec.dull_stops, spec.stop_params)}", file=out)
+    if spec.similar:
+        print(f"  similar: delta {spec.similar['delta']:g}; per rule, stage and size; at most "
+              f"{spec.similar['keep']} similar runs per representative in dull/"
+              f"{'' if spec.keep_dull else ' (keep_dull false: only counted)'}", file=out)
 
 
 def island_text(islands) -> str:
@@ -852,7 +922,7 @@ def print_info(scan: ScanDir, out) -> None:
     print(f"  status: {state}; units done {done}/{scan.spec.units}; runs written {runs}",
           file=out)
     print(f"  directory: {scan.path}", file=out)
-    if scan.spec.drop_runs:
+    if scan.spec.dull_reasons:
         print_dropped(scan, tagged_trajectories(scan.path.parent.parent), out)
     missing = scan.missing_units()
     if missing and len(missing) < scan.spec.units:

@@ -227,6 +227,13 @@ ca_gold_pan show --run my-scan:1234               # replay run 1234 of the scan
   dropped runs of tagged trajectories, which the scan prints at the end of each session. A
   dropped tagged run shows in `runs_marked` as an unscanned trajectory. Without `drop_runs`
   a spec is unchanged (same hash), and every run is kept.
+- **Similar runs:** `similar: {delta: 0.04}` reduces each rule's kept runs of one stage and
+  size to representatives (vibe 000014, A3; definitions in [`doc/metrics.md`](doc/metrics.md),
+  "Similar runs"): in index order, a run within distance `delta` of an earlier
+  representative is dropped with `dull_reason` `similar` and `similar_to` (the
+  representative's run index); representatives count them in `similar_runs`. With
+  `keep_dull`, at most `keep` (20) per representative go to `dull/`, the rest are counted
+  (`dull_similar` in the per-rule table).
 - **Per-rule table:** each unit also writes `rules/u<8 digits>.parquet`, a row per rule slot
   that meets the unit: the rule (as in run rows), `runs` made, `runs_kept`, `runs_dull`,
   `runs_stopped`, and per drop test `dull_<test>` and per stop `stopped_<test>`. The catalog

@@ -354,11 +354,11 @@ the smarter choice of initial states first (track A, which replaces milestone 5 
    parameters. Python binding and a command to pre-run the islands of one rule and list the
    outcomes. Check on the example rules: the tagged behaviours (gliders, fillers, worms)
    appear among the kept islands.
-2. **An island stage in scans** (planned in detail 2026-12-31, see "A2 in detail"): a stage whose slots are the enumerated islands up to a
+2. **An island stage in scans** (done 2026-12-31, see "A2 in detail" and "A2 result"): a stage whose slots are the enumerated islands up to a
    given box, with a profile; dropped islands as counts per outcome in the per-rule table,
    kept islands as full runs, replayable and open in the UI (an island recipe given by the
    island's pattern). Experiment: the example rules and the stages-5s class-1 rules.
-3. **Reduction of similar runs** within a rule by metrics, calibrated on tagged runs;
+3. **Reduction of similar runs** (planned in detail 2026-12-31, see "A3 in detail") within a rule by metrics, calibrated on tagged runs;
    counts only.
 
 **B. Choosing rules**
@@ -562,3 +562,89 @@ pre-runs take 0.09 s per rule.
    stage 1 (both profiles, budget 1000: complete boxes up to 2x2 at 5 states, about 700
    islands), compared with `stages-5s`: which rules keep island runs, against the 84 rules
    that entered stage 2 and the 20 class-1 rules; the cost.
+
+### A2 result (2026-12-31)
+
+Implemented as planned (commit `d3f48ea`): the early stop, the recipe `islands` (node
+`ca_island_state`) and `ca_gold_pan recipe island CODE`, the description key `islands`, the
+island columns and per-rule counts, docs ("Islands in scans" in `init-islands.md`).
+Changes against the plan:
+
+- The early stop needs a second condition, more than `early_share` (0.25) of the interior
+  changed: with speed alone it dropped about 900 slow-settling fractal fills of the example
+  rules. With it, 7 kept islands of the 24 example rules are lost, and random 5-state rules
+  cost 0.10 s per 1000 islands instead of 1.07 s.
+- Budget 1000 at 5 states gives 845 islands (boxes up to 2x2), not about 700.
+
+Experiment (data repo, `experiments/2026-12-31_islands`): scans `islands-examples` (57
+example rules, 35 s) and `islands-5s` (the 30 000 rules of stages-5s, 14 min 15 s against
+3 min 45 s for stages-5s).
+
+- Spaceships: the known gliders of 11 example rules; 188 spaceship islands in 165 random
+  5-state rules, 72 of them kept.
+- Rules with kept runs: 971 from islands against 1592 from stage 1 of stages-5s, 645 in both.
+  Half of stages-5s's class-1 rules keep no island (their islands grow chaotically).
+- Active growth below `max_speed` gives 91 % of the runs made, and 93 % of those end chaotic.
+- The drop test `vanished` (period 64, cells 64) drops lone light-speed spaceships whose
+  period divides 64 on the 64 × 64 field (116 of 188).
+
+Open questions for discussion: a lower `max_speed`; drop tests for island stages;
+islands and random fills combined as stages.
+
+### A3 in detail (plan, approved by the user 2026-12-31)
+
+Decisions after A2 (user): `max_speed` 0.3 in the next island scans; runs that cycle with
+period 64 are kept (`vanished: {period: 63, ...}` in island descriptions: a lone spaceship
+on a W × W torus has a global period of at least W); islands complement random fills; no cap
+per pre-run outcome; island ordinals stay explicit in spec.json; the A2 scans are rerun
+after A3 (experiment not committed).
+
+Why: nothing compares runs yet; merging is exact (the same frame), so islands that grow
+alike but not identically all get runs (429 nearly identical ones in fractal_filler-1).
+
+1. **Run signature and distance** (`similar.py`): a vector of feature groups per run, time
+   series (activity, state entropy, occupied share, extent, context entropy, spatial
+   correlation at offset 1) and final-frame values (period histogram, dominant state's share,
+   context entropy at scale 2, spatial correlation, shift match), normalized to [0, 1].
+   Runs with different global-cycle behaviour are never similar. Distance: the largest over
+   the groups of the mean absolute difference within a group.
+2. **Calibration** (experiment): same-rule pairs of tagged runs (531, 314 with different
+   tags): distances of pairs with the same tags against pairs with conflicting tags (both
+   tagged in an aspect, differently); the feature set and δ such that about 1 % or fewer
+   conflicting pairs fall under δ (proposed by Claude, approved by the user). Then a check
+   on the runs of islands-examples (fractal_filler-1 few representatives, fractal_filler-2
+   more).
+3. **Reduction in scans**: optional description key `similar` (δ and `keep`), per rule,
+   stage and size, after the drop tests, in every stage; greedy in index order (simplest
+   island first): a kept run is a representative if farther than δ from every earlier
+   representative, else similar. Entry tests of later stages count similar runs as dropped.
+4. **Where similar runs go** (user): with `keep_dull`, up to `keep` (default 20) per
+   representative go to dull/ with `dull_reason: similar` and `similar_to` (the
+   representative's index); the others, and all of them without `keep_dull`, are only
+   counted: representatives carry `similar_runs` (the group's size). Per-rule table:
+   `dull_similar`.
+5. **Tests**: distance on hand-made columns; greedy order; a scan collapsing near-identical
+   runs, groups and counts adding up; entry after reduction; `scan rules` unchanged.
+6. **Docs**: "Similar runs" in `metrics.md`, the template, the README, `CLAUDE.md`.
+7. **Experiment descriptions** to rerun (by the user): islands-examples and islands-5s with
+   `max_speed` 0.3, `vanished: {period: 63, cells: 64}` (islands-5s) and `similar`.
+
+Not in A3: comparing before the full runs (on the pre-run's last frame) to cut the cost.
+
+### A3 result (implemented 2026-12-31)
+
+- Description key `similar: {delta, keep: 20}` (`similar.py`; definitions in
+  `ca_gold_pan/doc/metrics.md`, "Similar runs"). Among a rule's kept runs of one stage and
+  size, a run within `delta` of an earlier representative is dropped with `dull_reason`
+  `similar` and `similar_to`; representatives carry `similar_runs`; the per-rule table counts
+  `dull_similar`. With `keep_dull`, at most `keep` similar runs per representative are stored
+  in `dull/`, the rest only counted; `scan rules` gives the same table.
+- Signature: each of 6 time series is a group, the final-frame values are one group. An
+  earlier version made each final column its own group; single final values then decided
+  most representatives of fractal fillers.
+- Calibration (data repo, `experiments/2026-12-31_similar-runs`): the closest pair of tagged
+  runs with conflicting tags is at 0.053; δ = 0.04 chosen. On the A2 island runs of
+  `islands-examples`: fractal_filler-1 429 → 3 representatives, fractal_filler-2 530 → 30.
+- Rerun descriptions `islands-examples` and `islands-5s`: `max_speed: 0.3`, `similar:
+  {delta: 0.04}`; `islands-5s` uses `vanished {period: 63, cells: 64}`, so that lone ships
+  are kept. Dry-run estimates of stage 1: 0:00:31 and 0:05:19.

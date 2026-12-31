@@ -39,13 +39,16 @@ def test_registry_matches_records(data_dir, tmp_path):
     for kind in ("units", "dull"):
         seen |= set(pq.read_schema(next((data_dir / "scans" / "cols" / kind).glob("*.parquet"))
                                    ).names)
-    # And so do scans with an island stage.
+    # And so do scans with an island stage and similar runs.
     desc = tmp_path / "islands.yaml"
-    desc.write_text("name: cols-islands\nrules: [{code: '3n:00-100-20-0000000'}]\n"
-                    "flip_sym: cover\nislands: {budget: 30}\nsizes: [32]\n"
+    # A fractal filler: its islands' runs are similar, so dull/ holds some.
+    desc.write_text("name: cols-islands\nrules: [{code: '2n:-------0-'}]\n"
+                    "flip_sym: cover\nislands: {budget: 30, profiles: [fillers]}\n"
+                    "sizes: [32]\nsimilar: {delta: 0.04}\n"
                     "protocol: {steps: 25, time_bins: 5, metrics: all}\n")
     assert main(["scan", "start", str(desc)]) == 0
-    seen |= set(pq.read_schema(next((data_dir / "scans" / "cols-islands" / "units"
+    for kind in ("units", "dull"):
+        seen |= set(pq.read_schema(next((data_dir / "scans" / "cols-islands" / kind
                                      ).glob("*.parquet"))).names)
     active = {c.name for c in registry.columns if c.status == "active"}
     assert active - seen == set(), "registered but not produced"

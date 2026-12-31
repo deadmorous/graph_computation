@@ -36,7 +36,9 @@ import yaml
 
 import _ca_gold_pan as core
 
+from ca_gold_pan import columns as columns_mod
 from ca_gold_pan import init_islands as islands_mod
+from ca_gold_pan import similar as similar_mod
 from ca_gold_pan import rule_table as rule_table_mod
 from ca_gold_pan import run as run_mod
 from ca_gold_pan import run_tests as run_tests_mod
@@ -444,6 +446,20 @@ ISLANDS = (
           required=False),
 )
 
+SIMILAR = (
+    Field("delta", "number in (0, 1]",
+          "Two runs are similar if their distance is at most delta. The distance: the largest "
+          "over feature groups (time series of activity, state entropy, occupied share, extent, "
+          "context entropy, spatial correlation; final-frame values) of the mean absolute "
+          "difference; runs whose global cycles differ are never similar. Calibrated on tagged "
+          "runs (vibe 000014, A3): 0.05 is the largest delta with no pair of runs of a rule "
+          "tagged differently under it.", 0.04, _parse_speed),
+    Field("keep", "integer >= 0",
+          "With keep_dull, at most this many similar runs per representative are stored in "
+          f"dull/ (the rest only counted). Default {similar_mod.DEFAULT_KEEP}.",
+          similar_mod.DEFAULT_KEEP, _parse_count0, required=False),
+)
+
 ISLANDS_DOC = (
     "Islands as initial states (ca_gold_pan/doc/init-islands.md; vibe 000014, A2), in place of "
     "inits and seeds: the slots are the first islands of the rule's state count (seeds are "
@@ -550,6 +566,16 @@ DESCRIPTION = (
                       for n, (d, doc, _) in rule_table_mod.SKIP_TESTS.items())
           + ". Default: none, every rule runs.",
           ["chaotic"], _parse_skip_rules, required=False),
+    Field("similar", "mapping",
+          "Reduction of similar runs (ca_gold_pan/doc/metrics.md, \"Similar runs\"; vibe "
+          "000014, A3): among a rule's kept runs of one stage and size, in index order (for "
+          "islands: simplest first), a run is a representative unless it is similar to an "
+          "earlier representative; similar runs are dropped with dull_reason similar and "
+          "similar_to (the representative's run_index), representatives count them in "
+          "similar_runs. Applies after the drop tests, in every stage; entry tests of later "
+          "stages count similar runs as dropped. Default: none.",
+          {"delta": 0.04}, _parse_mapping(SIMILAR), required=False, fields=SIMILAR,
+          in_template=False),
     Field("stages", "list of mappings",
           "Run stages after the first (inits, sizes and seeds, or islands and sizes, above are "
           "run stage 1): each "
@@ -612,6 +638,7 @@ class Description:
     skip_params: dict = field(default_factory=dict)     # test -> {parameter: value} given
     stages: tuple[StageDesc, ...] = ()                  # run stages after the first
     islands: dict | None = None                         # stage 1 of islands (no inits, seeds)
+    similar: dict | None = None                         # reduction of similar runs
 
 
 @dataclass(frozen=True)
@@ -650,9 +677,21 @@ def parse_description(text: str, base_dir: Path) -> Description:
     drop = d.get("drop_runs", [])
     drop_runs = tuple(n for n, _ in drop)
     drop_params = {n: q for n, q in drop if q}
-    for key in ("keep_dull", "lookahead", "dull_stops"):
+    for key in ("lookahead", "dull_stops"):
         if key in d and not drop_runs:
             raise DescriptionError(f"{key}: needs drop_runs")
+    if "keep_dull" in d and not drop_runs and "similar" not in d:
+        raise DescriptionError("keep_dull: needs drop_runs or similar")
+    similar = None
+    if "similar" in d:
+        similar = {"delta": d["similar"]["delta"],
+                   "keep": d["similar"].get("keep", similar_mod.DEFAULT_KEEP)}
+        registry = columns_mod.load()
+        missing = sorted({registry.by_name[c].metric for c in similar_mod.COLUMNS}
+                         - set(p["metrics"]))
+        if missing:
+            raise _fail("similar", f"needs metrics {', '.join(missing)}, which the protocol "
+                                   f"doesn't measure")
     check_drop_runs(drop_runs, p["metrics"], "drop_runs")
     stops = d.get("dull_stops", [])
     check_dull_stops(stops, drop, p, "dull_stops")
@@ -686,7 +725,7 @@ def parse_description(text: str, base_dir: Path) -> Description:
         dull_stops=tuple(n for n, _ in stops), stop_params={n: q for n, q in stops if q},
         analysis=d.get("analysis"), skip_rules=tuple(n for n, _ in skips),
         skip_params={n: q for n, q in skips if q}, stages=tuple(stages),
-        islands=d.get("islands"))
+        islands=d.get("islands"), similar=similar)
 
 
 def check_drop_runs(tests, metrics, where: str) -> None:
@@ -984,6 +1023,7 @@ class ScanSpec:
     skip_params: dict = field(default_factory=dict)     # test -> {parameter: value} given
     stages: list[Stage] = field(default_factory=list)   # run stages after the first
     islands: IslandStage | None = None  # run stage 1 of islands: seeds are island ordinals
+    similar: dict | None = None         # reduction of similar runs: {delta, keep}
     index_version: int = INDEX_VERSION
     _offsets: list[int] = field(default_factory=list, repr=False)
     _skipped: dict = field(default_factory=dict, repr=False, compare=False)  # code -> test
@@ -1015,6 +1055,12 @@ class ScanSpec:
     def whole_rules(self) -> bool:
         """Whether units hold whole rules: with later run stages or an island stage."""
         return bool(self.stages) or self.islands is not None
+
+    @property
+    def dull_reasons(self) -> tuple[str, ...]:
+        """Why a run is dropped: the drop tests, then `similar` if runs are reduced. Drop
+        codes index this."""
+        return self.drop_runs + (("similar",) if self.similar else ())
 
     def stage_islands(self, stage: int) -> IslandStage | None:
         """The islands of run stage 1, 2, ... if it is an island stage."""
@@ -1218,8 +1264,9 @@ class ScanSpec:
             "source": self.source,
             # Only with drop tests, so that specs without them keep their hashes; lookahead
             # only if false, for the same reason.
-            **({"drop_runs": _json_items(self.drop_runs, self.drop_params),
-                "keep_dull": self.keep_dull} if self.drop_runs else {}),
+            **({"drop_runs": _json_items(self.drop_runs, self.drop_params)}
+               if self.drop_runs else {}),
+            **({"keep_dull": self.keep_dull} if self.drop_runs or self.similar else {}),
             **({"lookahead": False} if self.drop_runs and not self.lookahead else {}),
             **({"dull_stops": _json_items(self.dull_stops, self.stop_params)}
                if self.dull_stops else {}),
@@ -1230,6 +1277,7 @@ class ScanSpec:
             # Later run stages, only if any (hashes of one-stage specs stay).
             **({"stages": [st.to_json() for st in self.stages]} if self.stages else {}),
             **({"islands": self.islands.to_json()} if self.islands else {}),
+            **({"similar": dict(self.similar)} if self.similar else {}),
         }
 
     @staticmethod
@@ -1237,7 +1285,7 @@ class ScanSpec:
         keys = {"format", "index_version", "name", "description", "rule_blocks", "flip_sym",
                 "recipes", "sizes", "seeds", "protocol", "unit_slots", "source"}
         optional = {"drop_runs", "keep_dull", "lookahead", "dull_stops", "analysis",
-                    "skip_rules", "stages", "islands"}
+                    "skip_rules", "stages", "islands", "similar"}
         if not isinstance(data, dict) or not keys <= data.keys() <= keys | optional:
             raise ValueError(f"Not a scan spec: expected keys {', '.join(sorted(keys))} "
                              f"(and optionally {', '.join(sorted(optional))})")
@@ -1258,7 +1306,8 @@ class ScanSpec:
             analysis=data.get("analysis"),
             **_spec_items("skip_rules", "skip_params", data.get("skip_rules", [])),
             stages=[Stage.from_json(st) for st in data.get("stages", [])],
-            islands=IslandStage.from_json(data["islands"]) if data.get("islands") else None)
+            islands=IslandStage.from_json(data["islands"]) if data.get("islands") else None,
+            similar=dict(data["similar"]) if data.get("similar") else None)
 
     def drop_tests(self) -> list:
         """The drop tests as for core.run_batch."""
@@ -1327,7 +1376,8 @@ def resolve(desc: Description, store: RecipeStore, unit_slots: int = DEFAULT_UNI
                     lookahead=desc.lookahead, drop_params=desc.drop_params,
                     dull_stops=desc.dull_stops, stop_params=desc.stop_params,
                     analysis=desc.analysis, skip_rules=desc.skip_rules,
-                    skip_params=desc.skip_params, stages=stages, islands=islands)
+                    skip_params=desc.skip_params, stages=stages, islands=islands,
+                    similar=desc.similar)
 
 
 def _resolve_recipes(refs: list[str], flip_sym: str, state_counts: list[int],

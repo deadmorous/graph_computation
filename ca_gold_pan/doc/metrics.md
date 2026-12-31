@@ -379,6 +379,40 @@ thresholds must be no looser than the drop test's. With the defaults on corpus1 
 tagged, and about two thirds of the chaotic runs (data repo,
 `experiments/2026-12-26_chaotic-stop/`).
 
+## Similar runs
+
+Description key `similar` (vibe 000014, A3; `ca_gold_pan/python/ca_gold_pan/similar.py`):
+among the kept runs of one rule, stage and size, runs that look alike by their metrics are
+reduced to **representatives**.
+
+- **Signature.** Feature groups from the metric columns: each of the time series
+  `activity`, `state_entropy`, `occupied`, `extent`, `ctx_entropy`, `spatial_corr_d1` is a
+  group (one value per time bin); the final-frame values `period_hist_final`,
+  `dominant_state_frac_final`, `ctx_entropy_s2_final`, `spatial_corr_final`,
+  `shift_match_final` together are one group (17 values). Spatial correlations, in
+  [−1, 1], are halved, so that every value lies in a range of length 1.
+- **Distance** of two runs: the largest, over the groups, of the mean absolute difference
+  of the group's values (a value missing in one run counts as a difference of 1, in both as
+  0). Runs whose global cycles differ (`cycle_period`: none found, or different periods)
+  are never similar. So two runs are within distance δ when every group differs by at most
+  δ on average: a series by δ per time bin, the final frame by δ per value.
+- **Representatives**, greedily in index order (for islands: simplest island first): a run
+  is a representative if its distance to every earlier representative is above δ (`delta`);
+  else it is **similar** to the nearest representative (the earliest on ties). Similar runs
+  are dropped with `dull_reason` `similar` and `similar_to`, the representative's
+  `run_index`; representatives carry `similar_runs`, the number of runs similar to them.
+  With `keep_dull`, at most `keep` (default 20) similar runs per representative are stored
+  in `dull/`, the first in index order; the others are only counted. The per-rule table
+  counts them in `dull_similar`. Reduction comes after the drop tests; the entry tests of
+  later stages count similar runs as dropped.
+- **Calibration** (data repo, `experiments/2026-12-31_similar-runs`): on the pairs of
+  tagged runs of one rule, size and protocol (one run per trajectory), the closest pair
+  with conflicting tags (both tagged in a behaviour aspect, neither tag set containing the
+  other) is at distance 0.053, so δ up to 0.05 puts no such pair together. At δ = 0.04, on
+  the island runs of `islands-examples`: 429 runs of fractal_filler-1 give 3
+  representatives, 530 of fractal_filler-2 give 30, while rules with varied runs keep more
+  (fat_worms 48 of 123).
+
 ## Reading the metrics together
 
 Rough signatures. These are expectations from the definitions, not yet checked against

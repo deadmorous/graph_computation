@@ -504,7 +504,7 @@
   shape: scalar
   status: active
   since: 2026-12-26
-  doc: "The drop test (ca::dull) that dropped the run from its scan; in the scan's dull/ files only (the runs_dull view)."
+  doc: "The drop test (ca::dull) that dropped the run from its scan, or similar (description key similar: a run similar to an earlier kept run); in the scan's dull/ files only (the runs_dull view)."
 - id: 63
   name: dull_step
   type: i64
@@ -554,3 +554,17 @@
   status: active
   since: 2026-12-31
   doc: "The growth speed of the island's pre-run (box growth per side and step from t0 to T, 1 the light speed) for the growth and bounded aperiodic outcomes; null otherwise."
+- id: 70
+  name: similar_to
+  type: i64
+  shape: scalar
+  status: active
+  since: 2026-12-31
+  doc: "For a run dropped as similar (dull_reason similar; description key similar), the run_index of its representative: the earliest kept run of the same rule, stage and size within the distance delta (ca_gold_pan/doc/metrics.md, \"Similar runs\"); null otherwise. In the output of scans with similar only."
+- id: 71
+  name: similar_runs
+  type: i64
+  shape: scalar
+  status: active
+  since: 2026-12-31
+  doc: "For a kept run (a representative), how many runs were dropped as similar to it, including those beyond the cap of dull/ (only counted); null for dropped runs. In the output of scans with similar only."
