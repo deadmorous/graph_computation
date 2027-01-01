@@ -243,6 +243,11 @@ def json_value(value):
     return value
 
 
+# An ORDER BY anywhere in a query (its own order, or one of a window or an aggregate, which
+# then leaves the order as it is).
+_ORDER_BY = re.compile(r"\border\s+by\b", re.IGNORECASE)
+
+
 def _tiebreak(rel: duckdb.DuckDBPyRelation) -> str:
     """Extra ORDER BY keys making an order total, so that pages and the run view's j / k
     agree however DuckDB sorts rows that tie on the user's keys (its sort is not stable):
@@ -262,7 +267,9 @@ def query(con: duckdb.DuckDBPyConnection, sql: str, params: list | dict | None =
           limit: int | None = DEFAULT_PAGE_SIZE, filters: list | None = None) -> Page:
     """One page of a query's result: rows [offset, offset + limit) (all from offset if limit
     is None), after applying `filters` (see `filters`) and ordering by `order_by` (a SQL
-    ORDER BY list) if given, and the total row count. A statement without a result (CREATE,
+    ORDER BY list) if given, else, for a query without any ORDER BY, by the run key (scan,
+    run_index) or every scalar column (a total order, so that pages agree), and the total
+    row count. A statement without a result (CREATE,
     SET, ...) gives an empty page."""
     if offset < 0 or (limit is not None and limit < 1):
         raise ValueError("offset must be >= 0 and the page size positive")
@@ -274,6 +281,10 @@ def query(con: duckdb.DuckDBPyConnection, sql: str, params: list | dict | None =
             return Page([], [], [], 0, 0, limit)
         if order_by:
             rel = rel.order(f"{order_by}, {_tiebreak(rel)}")
+        elif not _ORDER_BY.search(sql):
+            # No order at all: DuckDB returns rows in any order (parallel scans), so pages
+            # and the run view's j / k would disagree; order by the tiebreak keys alone.
+            rel = rel.order(_tiebreak(rel))
         total = rel.count("*").fetchall()[0][0]
         page = rel.limit(limit, offset) if limit is not None else rel.limit(2**62, offset)
         rows = page.fetchall()

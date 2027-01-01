@@ -359,3 +359,20 @@ def test_filters_and_presets(client, scan):
     for bad in ({**body, "name": "all"}, {**body, "name": "Bad name"},
                 {**body, "name": "x", "filters": ["nonsense"]}):
         assert client.post("/api/presets", json=bad).status_code == 400, bad
+
+
+# ---- island recipes (the playground's recipe field takes an island code)
+
+def test_island_recipe(client, data_dir):
+    made = ok(client.post("/api/recipes/island", json={"code": "B1:3x2:021/211"}))
+    assert made["scratch"] and made["name"] is None
+    # The same code gives the same recipe; a stored one is used as it is.
+    assert ok(client.post("/api/recipes/island", json={"code": " B1:3x2:021/211 "}))["id"] == made["id"]
+    key = f"3n:00-100-20-0000000|{made['id']}|16x16|7"
+    field = client.get("/api/trajectory/field", params={"key": key})
+    assert field.status_code == 200, field.text
+    cells = np.frombuffer(field.content, np.uint8).reshape(16, 16)
+    # Offsets 021/211 from background 1 (mod 3), the box centred: rows 1 0 2 and 0 2 2.
+    assert (cells != 1).sum() == 5 and cells[7:9, 6:9].tolist() == [[1, 0, 2], [0, 2, 2]]
+    bad = client.post("/api/recipes/island", json={"code": "B1:3x2"})
+    assert bad.status_code == 400 and "island code" in bad.json()["error"]

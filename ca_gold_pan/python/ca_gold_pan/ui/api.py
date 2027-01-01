@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 import _ca_gold_pan as core
 
 from ca_gold_pan import gc_export
+from ca_gold_pan import init_islands
 from ca_gold_pan import run as run_mod
 from ca_gold_pan.catalog import Catalog, json_value, query
 from ca_gold_pan.filters import BOOL_OPS, NULL_OPS, NUMERIC_OPS, REDUCTIONS, TEXT_OPS
@@ -326,6 +327,24 @@ def image_recipe(body: ImageRecipeRequest, request: Request) -> dict:
             stored = store.get(stored.id)
     else:
         stored = store.add_image(png, body.padding, body.name or None)
+    return {"id": stored.id, "name": store.name_of(stored.id),
+            "scratch": store.is_scratch(stored.id)}
+
+
+class IslandRecipeRequest(BaseModel):
+    code: str                         # an island code, B<background>:<w>x<h>:<rows>
+
+
+@router.post("/recipes/island")
+def island_recipe(body: IslandRecipeRequest, request: Request) -> dict:
+    """The recipe of one island (as `ca_gold_pan recipe island`): the one already in the
+    store if there is one, else a new one in the scratch store (a trial run; marking or
+    saving it moves it into the store)."""
+    store = data(request).store
+    text = init_islands.island_recipe_text(body.code.strip())
+    stored = store.scratch.add_text(text)
+    if store.has(stored.id):
+        stored = store.get(stored.id)
     return {"id": stored.id, "name": store.name_of(stored.id),
             "scratch": store.is_scratch(stored.id)}
 

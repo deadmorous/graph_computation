@@ -174,29 +174,41 @@ async function renderScans(root) {
 
 // ---- playground
 
+// An island code (as ca_gold_pan.init_islands.ISLAND_CODE_RE).
+const ISLAND_CODE = /^B[0-9]+:[1-9][0-9]*x[1-9][0-9]*:[0-9]+(\/[0-9]+)*$/;
+
 function renderPlayground(root) {
   const rule = el("input", { type: "text", value: localStorage.getItem("playRule") ?? "2n:00-100000",
                              class: "mono", placeholder: "rule code, e.g. 2n:00-100000" });
   const recipe = el("input", { type: "text", value: localStorage.getItem("playRecipe") ?? "fill-uniform",
-                               list: "recipes", placeholder: "recipe name or id" });
+                               list: "recipes", placeholder: "recipe name or id, or an island code",
+                               title: "A stored recipe (name or id), or an island code such as " +
+                                      "B1:3x2:021/211: the recipe of that island, centred on its background" });
   const size = el("input", { type: "text", value: localStorage.getItem("playSize") ?? "256" });
   const seed = el("input", { type: "number", value: localStorage.getItem("playSeed") ?? "1", min: 0 });
   const recipes = el("datalist", { id: "recipes" });
   api("/api/recipes").then(list => {
     for (const r of list) if (r.name) recipes.append(el("option", { value: r.name }));
   }).catch(() => {});
-  const go = () => {
+  const go = async () => {
     localStorage.setItem("playRule", rule.value.trim());
     localStorage.setItem("playRecipe", recipe.value.trim());
     localStorage.setItem("playSize", size.value.trim());
     localStorage.setItem("playSeed", seed.value);
     const [w, h] = size.value.trim().split("x");
-    const key = `${rule.value.trim()}|${recipe.value.trim()}|${w}x${h ?? w}|${seed.value}`;
+    let init = recipe.value.trim();
+    if (ISLAND_CODE.test(init)) {       // an island code: its recipe (scratch store if new)
+      try {
+        init = (await api("/api/recipes/island", { code: init })).id;
+      } catch (e) { toast("Island: " + e.message, true); return; }
+    }
+    const key = `${rule.value.trim()}|${init}|${w}x${h ?? w}|${seed.value}`;
     location.hash = "#/view?key=" + encodeURIComponent(key);
   };
   root.append(
     el("h1", {}, "Playground"),
-    el("p", { class: "dim" }, "Watch any rule from any stored recipe (not only scan runs). " +
+    el("p", { class: "dim" }, "Watch any rule from any stored recipe (not only scan runs), " +
+       "or from one island: type its code (e.g. B1:3x2:021/211, as in the island column) as the recipe. " +
        "Marks given here belong to this trajectory."),
     el("div", { class: "form" },
        el("label", {}, "Rule code"), rule,

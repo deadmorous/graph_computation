@@ -223,6 +223,12 @@ def test_query_pages(data_dir, tmp_path):
     tied = query(con, "SELECT run_index % 2 AS a, -run_index AS b, [run_index] AS l FROM runs",
                  order_by='"a"', limit=None)
     assert [r[1] for r in tied.rows] == [-6, -4, -2, 0, -7, -5, -3, -1]
+    # Without any order (the web UI's default query of a scan), the run key orders the rows;
+    # a query's own ORDER BY is kept.
+    plain = query(con, "SELECT run_index, scan FROM runs", limit=None)
+    assert [r[0] for r in plain.rows] == list(range(8))
+    assert [r[0] for r in query(con, "SELECT run_index, scan FROM runs ORDER BY run_index DESC",
+                                limit=None).rows] == list(range(7, -1, -1))
     with pytest.raises(ValueError, match="nowhere"):
         query(con, "SELECT * FROM nowhere")
     with pytest.raises(ValueError):

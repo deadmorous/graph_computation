@@ -472,7 +472,10 @@ ca_gold_pan ui --port 8800 --no-browser
   whole frame, into the clipboard the editor pastes from, in any tab) and "Edit frame ↗" (the
   selection or the frame as a new field in the editor, in a new tab, with the run's rule);
   *Playground*: any
-  rule code from any stored recipe; *Editor* (`#/edit`, vibe 000009): an initial state of N
+  rule code from any stored recipe, or from one island: an island code (e.g. `B1:3x2:021/211`,
+  as in the `island` column) in the recipe field makes its recipe (as `recipe island`, in the
+  scratch store until marked or saved); tables without a sort and without their own ORDER BY
+  are ordered by (scan, run_index), so the run view's j / k follow the table; *Editor* (`#/edit`, vibe 000009): an initial state of N
   states on a torus, painted with a square or round pencil (1–500 cells; left button the
   primary state, right button the secondary, chosen on the palette), zoomed with the wheel
   about the cursor, panned with the middle button or Space + drag, shifted cyclically with
