@@ -360,6 +360,9 @@ the smarter choice of initial states first (track A, which replaces milestone 5 
    island's pattern). Experiment: the example rules and the stages-5s class-1 rules.
 3. **Reduction of similar runs** (planned in detail 2026-12-31, see "A3 in detail") within a rule by metrics, calibrated on tagged runs;
    counts only.
+4. **Spaceships with debris** (proposed 2027-01-02, see "A4 in detail"): islands whose
+   pre-run ends with one or more spaceships and periodic debris, proved separate forever by
+   locality; a new outcome or flag, protected like spaceships in similar runs.
 
 **B. Choosing rules**
 
@@ -657,3 +660,86 @@ Not in A3: comparing before the full runs (on the pre-run's last frame) to cut t
   similar only to spaceships of the same period and speed (the user: spaceships are
   privileged for now; rotated copies may collapse); δ = 0.1. Estimated on the stored runs:
   about 1950 representatives in `islands-5s`, all distinct ships kept.
+
+### A4 in detail (plan, proposed 2027-01-02; not yet approved)
+
+Why: a spaceship is detected only when the whole pattern repeats shifted. A ship that
+leaves debris behind is labelled by the rest of its pattern. In the A3 rerun of `islands-5s`:
+run 39823 (the fat worm, period 6, shift 6, with 2 still pixels) ended as `grows_line`;
+run 39915 (a new ship, period 21, shift 21, with 2 still dominoes) also `grows_line`, and
+after the revision it became similar to a filler, because the spaceship kind protects only
+pre-run outcome `spaceship`. Kept runs of `islands-5s` with outcomes that may hide such
+ships: 3929 `grows_line`, 4303 `bounded_aperiodic` (kept and dull runs, all rules).
+
+**Pre-run versus full run.** The pre-run runs on a field that does not wrap in T steps, so it
+is exact on the infinite plane. The ship of 39915 crashes into its debris only in the full
+run, after orbiting the 128 × 128 torus; on the plane it moves away forever. So the pre-run
+can state "this island makes spaceships plus debris" as a fact about the rule; whether a ship
+survives on a torus depends on the torus and the direction, and the full run shows it.
+
+**Locality.** A cell's next state depends on its 3 × 3 neighbourhood, so two groups of
+non-background cells whose Chebyshev distance is 3 or more do not affect each other in the
+next step. Groups can interact only by first coming within 2 cells at some step.
+
+**Terms.** A **part** of a frame: a set of its non-background cells; the frame's initial
+parts are the groups of cells linked by a Chebyshev distance of at most 2. A part **alone**:
+the part on the background, nothing else. A **periodic part**: alone, it repeats in place
+(still life or oscillator) or shifted (spaceship), as the pre-run detects.
+
+1. **Candidates**: islands whose pre-run ends as `grows_line` or `bounded_aperiodic` (not
+   merged; a merged island takes the outcome of its root).
+2. **Splitting with correction** (checked on run 19237062 of `islands-5s`: a ship with period
+   37 and shift 7 whose own pieces are 3 or more cells apart in 18 of its 37 phases, for up to
+   6 steps at a time; a split of one frame would cut it into halves that are not periodic
+   alone): split the last frame into initial parts; run all parts alone, in step; after each
+   step, if two parts come within 2 cells of each other, merge them into one part and restart
+   from the last frame with the merged parts. Until two parts approach, the separate runs are
+   exactly the real evolution; so no interaction is missed, and parts that never approach are
+   really independent. The ship's halves of run 19237062 approach within a few steps and are
+   merged back into the whole ship.
+3. **Periodicity**: stop when every part alone has repeated (period and shift, as in the
+   pre-run); give up (the outcome stays) if some part has not repeated within a step limit
+   (for example 256). A cycling background (period k of the uniform field map) is followed:
+   the parts run in phase with the background of the last frame.
+4. **Separation forever**: accept if for every pair of parts there is an axis along which
+   their gap is at least 3 cells at every step of one common period of the two parts, and
+   their relative shift per common period does not shrink that gap. Then the gap never
+   shrinks, the parts never interact, and the island's future on the plane is the union of
+   the parts' futures.
+5. **Late separation**: a ship that has not separated from its debris by step T is not yet
+   a candidate; for candidates, the pre-run is extended (for example to 256 steps) and the
+   split is tried again. They are few, so the cost is small.
+6. **Result** (decided by the user 2027-01-02): a new outcome `spaceship_debris`, not a flag
+   on `spaceship` (a flag raises questions about its use elsewhere; to be reconsidered if a
+   reason appears). The columns give the ship's period and shift (the fastest ship if there
+   are several; the number of ships) and the debris cells. The spaceship kind of similar
+   runs (`similar.py`) takes them with the same key as `spaceship` (Claude's proposal): runs
+   are similar only to runs with the same ship period and speed, with or without debris.
+   Profiles: kept like `spaceship` (`movers`; `fillers` with `keep_spaceships`).
+7. **Extracted ships** (decided by the user 2027-01-02: runs of their own): each ship part
+   is an island of its own, its cells on the background, in the phase whose box has the
+   smallest area over the ship's period (ties: fewer cells, then the earlier phase), in its
+   canonical form up to the symmetries of the square, with an island code. `ca_gold_pan
+   islands` lists it; it is usable as a Playground recipe. In island stages each distinct
+   extracted ship (per rule, by canonical code, skipping ships equal to an enumerated
+   island) gets a run of its own: a clean ship that orbits the torus, unlike 39915. How
+   these runs are indexed and which column names their source island: detailed before
+   implementation.
+8. **Tests**: hand-made frames (a glider of `2n:00-100000` next to a block: accepted; a
+   glider heading into a block: rejected; a ship whose pieces separate for a few steps:
+   kept whole); islands 39823 and 39915 of their rules, and 19237062 unchanged.
+9. **Docs**: outcomes and the new steps in `ca_gold_pan/doc/init-islands.md`, the columns
+   in `columns.yaml`, the spaceship kind in `doc/metrics.md` "Similar runs".
+10. **Experiment** (run by the user): both island scans rerun; ships found against the A3
+    revision (188 spaceship runs in `islands-5s`, 12 in `islands-examples`).
+
+Limits:
+- **Puffers** (a moving engine that keeps leaving a trail): the engine alone does not repeat,
+  so the outcome stays `grows_line`; a separate outcome may come later.
+- **A ship next to growing or chaotic debris**: the debris part does not repeat, so the
+  island is rejected even when the ship outruns the growth; allowing a ship provably faster
+  than the debris's growth may come later.
+- A ship that separates only after the extended pre-run is missed.
+
+Decisions (user, 2027-01-02): a new outcome `spaceship_debris` (step 6); extracted ships as
+runs of their own, in the phase of the smallest box (step 7).
