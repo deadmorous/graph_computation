@@ -26,7 +26,7 @@ def columns(n: int, **changes) -> dict:
     base = {name: [[0.5] * 4] * n for name in similar.SERIES}
     base.update({"period_hist_final": [[0.1] * 9] * n, "dominant_state_frac_final": [0.5] * n,
                  "ctx_entropy_s2_final": [0.5] * n, "spatial_corr_final": [[0.2] * 5] * n,
-                 "shift_match_final": [0.5] * n, "cycle_period": [0] * n})
+                 "shift_match_final": [0.5] * n})
     base.update(changes)
     return base
 
@@ -50,11 +50,31 @@ def test_distance():
     assert similar.distances(g, 0, np.array([1]))[0] == pytest.approx(0.25)
     g = similar.groups(columns(2, extent=[[0.5, 0.5, 0.5, None], [0.5, 0.5, 0.5, None]]))
     assert similar.distances(g, 0, np.array([1]))[0] == 0
-    # Different global cycles: never similar.
-    g = similar.groups(columns(2, cycle_period=[0, 4]))
-    assert similar.distances(g, 0, np.array([1]))[0] == np.inf
-    g = similar.groups(columns(2, cycle_period=[2, None]))
-    assert similar.distances(g, 0, np.array([1]))[0] == np.inf
+    # The shift-match series (movement) is a group too.
+    g = similar.groups(columns(2, shift_match=[[0.9, 0.9, 0.1, 0.1], [0.1] * 4]))
+    assert similar.distances(g, 0, np.array([1]))[0] == pytest.approx(0.4)
+    # Global cycles are not compared: they are not even read.
+    assert "cycle_period" not in similar.COLUMNS
+
+
+def test_kinds():
+    """Runs of spaceship islands are similar only to spaceships of the same period and speed
+    (rotated or mirrored ones included), never to runs of other islands; runs without an
+    island are all of one kind."""
+    islands = [("spaceship", 4, 1, 1), ("spaceship", 4, -1, 1), ("spaceship", 4, 0, 2),
+               ("spaceship", 2, 1, 1), ("spaceship", 6, 0, -6), ("spaceship", 6, 6, 0),
+               ("grows_line", None, None, None), ("bounded_aperiodic", None, None, None)]
+    cols = columns(len(islands))
+    for k, name in enumerate(similar.KIND_COLUMNS):
+        cols[name] = [v[k] for v in islands]
+    g = similar.groups(cols)
+    d = similar.distances(g, 0, np.arange(1, len(islands)))
+    assert d.tolist() == [0, np.inf, np.inf, np.inf, np.inf, np.inf, np.inf]
+    assert similar.distances(g, 4, np.array([5]))[0] == 0          # (0, 6) and (6, 0)
+    assert similar.distances(g, 6, np.array([7]))[0] == 0          # two non-spaceships
+    assert similar.representatives(g, 0.1).tolist() == [0, 0, 2, 3, 4, 4, 6, 6]
+    # Without island columns (random fills) all runs may be similar.
+    assert similar.representatives(similar.groups(columns(3)), 0.1).tolist() == [0, 0, 0]
 
 
 def test_representatives_greedy():
@@ -137,7 +157,8 @@ def test_similar_scan(data_dir, tmp_path):
     delta = spec.similar["delta"]
 
     def g(rows):
-        return similar.groups({c: [r[c] for r in rows] for c in similar.COLUMNS})
+        return similar.groups({c: [r[c] for r in rows]
+                               for c in similar.COLUMNS + similar.KIND_COLUMNS})
 
     for r in sim:
         head = by_index[r["similar_to"]]

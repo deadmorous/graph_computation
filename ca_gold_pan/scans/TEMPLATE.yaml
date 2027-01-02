@@ -172,11 +172,12 @@ skip_rules: [chaotic]
 # similar:
 #   # delta: number in (0, 1]. Two runs are similar if their distance is at most delta. The
 #   # distance: the largest over feature groups (time series of activity, state entropy,
-#   # occupied share, extent, context entropy, spatial correlation; final-frame values) of the
-#   # mean absolute difference; runs whose global cycles differ are never similar. Calibrated on
-#   # tagged runs (vibe 000014, A3): 0.05 is the largest delta with no pair of runs of a rule
-#   # tagged differently under it.
-#   delta: 0.04
+#   # occupied share, extent, context entropy, spatial correlation, shift match; final-frame
+#   # values) of the mean absolute difference; global cycles are not compared; runs of spaceship
+#   # islands are similar only to runs of spaceship islands of the same period and speed.
+#   # Calibrated on tagged runs (vibe 000014, A3): at 0.1 the tagged pairs joined differ only in
+#   # their start.
+#   delta: 0.1
 #   # keep: integer >= 0, optional. With keep_dull, at most this many similar runs per
 #   # representative are stored in dull/ (the rest only counted). Default 20.
 #   keep: 20

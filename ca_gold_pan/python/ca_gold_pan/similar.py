@@ -2,15 +2,18 @@
 "Similar runs").
 
 A run's **signature** is a set of feature groups taken from its metric columns: each time
-series is a group (16 values with 16 time bins), and the final-frame values together are one
+series is a group (one value per time bin), and the final-frame values together are one
 group (17 values); values are scaled to [0, 1] (spatial correlations, in [-1, 1], are
-halved). The **distance** of two runs is the largest, over the
-groups, of the mean absolute difference within a group (a value missing in one run counts
-as 1, in both as 0); runs whose global cycles differ (cycle_period: none, or another
-period) are never similar. Within a set of runs (a rule's kept runs of one stage and size),
+halved). The **distance** of two runs is the largest, over the groups, of the mean absolute
+difference within a group (a value missing in one run counts as 1, in both as 0). Global
+cycles are not compared: a few oscillators of different periods change the global period
+without changing much else. A run's **kind** must match: runs of spaceship islands are
+similar only to runs of spaceship islands of the same period and speed (the shift up to
+rotation and mirroring), never to runs of other islands; runs without an island all have
+one kind. Within a set of runs (a rule's kept runs of one stage and size),
 **representatives** are chosen greedily in the given order: a run is a representative if
-its distance to every earlier representative is above delta, else it is similar to the
-nearest one (the earliest on ties).
+its distance to every earlier representative of its kind is above delta, else it is
+similar to the nearest one (the earliest on ties).
 """
 
 from __future__ import annotations
@@ -20,12 +23,15 @@ from dataclasses import dataclass
 import numpy as np
 
 # The feature groups (tuples of column names): each time series, and the final-frame values.
-SERIES = ("activity", "state_entropy", "occupied", "extent", "ctx_entropy", "spatial_corr_d1")
+SERIES = ("activity", "state_entropy", "occupied", "extent", "ctx_entropy", "spatial_corr_d1",
+          "shift_match")
 FINALS = ("period_hist_final", "dominant_state_frac_final", "ctx_entropy_s2_final",
           "spatial_corr_final", "shift_match_final")
 GROUPS = tuple((n,) for n in SERIES) + (FINALS,)
-# Columns read: the groups' and the global cycle.
-COLUMNS = SERIES + FINALS + ("cycle_period",)
+# Columns read: the groups'.
+COLUMNS = SERIES + FINALS
+# Island columns deciding the kind, read if the runs have them (scans with island stages).
+KIND_COLUMNS = ("island_outcome", "island_period", "island_dx", "island_dy")
 # Groups whose values lie in [-1, 1]: halved.
 HALVED = {"spatial_corr_d1", "spatial_corr_final"}
 DEFAULT_KEEP = 20
@@ -33,12 +39,13 @@ DEFAULT_KEEP = 20
 
 @dataclass(frozen=True)
 class Groups:
-    """The signatures of n runs: per group an (n, k) array, and the cycle periods."""
+    """The signatures of n runs: per group an (n, k) array, and the kinds (integers: equal
+    for runs that may be similar)."""
     values: tuple[np.ndarray, ...]
-    cycle: np.ndarray
+    kind: np.ndarray
 
     def __len__(self) -> int:
-        return len(self.cycle)
+        return len(self.kind)
 
 
 def _matrix(column, name: str) -> np.ndarray:
@@ -52,15 +59,32 @@ def _matrix(column, name: str) -> np.ndarray:
     return out / 2.0 if name in HALVED else out
 
 
+def kind_key(outcome, period, dx, dy) -> tuple:
+    """A run's kind from its island columns: a spaceship island by its period and speed (the
+    shift up to rotation and mirroring), any other island, or no island (outcome None)."""
+    if outcome is None:
+        return ()
+    if outcome == "spaceship":
+        return ("spaceship", int(period), *sorted((abs(int(dx)), abs(int(dy)))))
+    return ("island",)
+
+
 def groups(columns: dict) -> Groups:
-    """The signatures of runs from their columns (dict of name -> list per run)."""
-    cycle = np.array([0 if v is None else int(v) for v in columns["cycle_period"]], np.int64)
-    return Groups(tuple(np.hstack([_matrix(columns[n], n) for n in group])
-                        for group in GROUPS), cycle)
+    """The signatures of runs from their columns (dict of name -> list per run; the island
+    columns KIND_COLUMNS are optional)."""
+    n = len(columns[COLUMNS[0]])
+    if all(c in columns for c in KIND_COLUMNS):
+        keys = [kind_key(*v) for v in zip(*(columns[c] for c in KIND_COLUMNS))]
+    else:
+        keys = [()] * n
+    codes: dict[tuple, int] = {}
+    kind = np.array([codes.setdefault(k, len(codes)) for k in keys], np.int64)
+    return Groups(tuple(np.hstack([_matrix(columns[c], c) for c in group])
+                        for group in GROUPS), kind)
 
 
 def distances(g: Groups, i: int, others: np.ndarray) -> np.ndarray:
-    """The distances of run i to the runs `others` (indices): inf where the cycles differ."""
+    """The distances of run i to the runs `others` (indices): inf where the kinds differ."""
     worst = np.zeros(len(others))
     for v in g.values:
         a, b = v[i][None, :], v[others]
@@ -68,7 +92,7 @@ def distances(g: Groups, i: int, others: np.ndarray) -> np.ndarray:
         na, nb = np.isnan(a), np.isnan(b)
         d = np.where(na & nb, 0.0, np.where(na | nb, 1.0, d))
         worst = np.maximum(worst, d.mean(axis=1))
-    worst[g.cycle[others] != g.cycle[i]] = np.inf
+    worst[g.kind[others] != g.kind[i]] = np.inf
     return worst
 
 

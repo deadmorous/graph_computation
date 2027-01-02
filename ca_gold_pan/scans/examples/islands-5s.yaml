@@ -6,7 +6,8 @@
 # entered its stage 2 and its class-1 rules; the cost.
 # After A3: active growth kept only below speed 0.3 (movers); vanished with period 63, so that
 # lone spaceships (global period 64 on 64x64) are kept; similar runs reduced to
-# representatives (delta 0.04; up to 20 similar runs per representative in dull/).
+# representatives (delta 0.1, cycles not compared, spaceships only similar to spaceships of
+# the same period and speed; up to 20 similar runs per representative in dull/).
 name: islands-5s
 description: The rules of stages-5s from islands (budget 1000, movers below 0.3 and fillers), 64x64, similar runs reduced.
 rules:
@@ -23,4 +24,4 @@ protocol:
   metrics: all
 drop_runs: [{vanished: {period: 63, cells: 64}}, {chaotic: {memory: 0.3}}]
 dull_stops: [vanished, {chaotic: {memory: 0.1}}]
-similar: {delta: 0.04}
+similar: {delta: 0.1}

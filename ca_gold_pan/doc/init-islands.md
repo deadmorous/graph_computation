@@ -200,7 +200,8 @@ sizes: [64]
 - **Similar runs.** Islands that grow alike but not identically are not merged (merging
   needs the same frame), so a rule may keep hundreds of nearly identical runs. The
   description key `similar` reduces them to representatives, simplest island first
-  (`metrics.md`, "Similar runs").
+  (`metrics.md`, "Similar runs"); spaceship islands are similar only to spaceships of the
+  same period and speed.
 - **Lone spaceships** on a W × W torus have a global period of at least W (W for a ship
   moving one cell per step whose period divides W): `vanished` with `period` below W
   (e.g. `{period: 63, cells: 64}` at 64 × 64) keeps them.

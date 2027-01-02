@@ -386,32 +386,39 @@ among the kept runs of one rule, stage and size, runs that look alike by their m
 reduced to **representatives**.
 
 - **Signature.** Feature groups from the metric columns: each of the time series
-  `activity`, `state_entropy`, `occupied`, `extent`, `ctx_entropy`, `spatial_corr_d1` is a
-  group (one value per time bin); the final-frame values `period_hist_final`,
-  `dominant_state_frac_final`, `ctx_entropy_s2_final`, `spatial_corr_final`,
-  `shift_match_final` together are one group (17 values). Spatial correlations, in
-  [−1, 1], are halved, so that every value lies in a range of length 1.
+  `activity`, `state_entropy`, `occupied`, `extent`, `ctx_entropy`, `spatial_corr_d1` and
+  `shift_match` (movement) is a group (one value per time bin); the final-frame values
+  `period_hist_final`, `dominant_state_frac_final`, `ctx_entropy_s2_final`,
+  `spatial_corr_final`, `shift_match_final` together are one group (17 values). Spatial
+  correlations, in [−1, 1], are halved, so that every value lies in a range of length 1.
 - **Distance** of two runs: the largest, over the groups, of the mean absolute difference
   of the group's values (a value missing in one run counts as a difference of 1, in both as
-  0). Runs whose global cycles differ (`cycle_period`: none found, or different periods)
-  are never similar. So two runs are within distance δ when every group differs by at most
-  δ on average: a series by δ per time bin, the final frame by δ per value.
+  0). So two runs are within distance δ when every group differs by at most δ on average: a
+  series by δ per time bin, the final frame by δ per value. Global cycles are not compared:
+  a few oscillators of different periods change the global period (or hide it, beyond the
+  periods the cycle metric sees) without changing much else.
+- **Kinds.** From the island columns of island stages: runs of spaceship islands are similar
+  only to runs of spaceship islands of the same period and speed (the shift up to rotation
+  and mirroring, so rotated or mirrored copies of one ship are similar), never to runs of
+  other islands. A small ship on a large field changes the metrics little, so without this
+  rule different ships, or a ship and a run that stays mostly background, could be similar.
+  Runs without an island (random fills) are all of one kind.
 - **Representatives**, greedily in index order (for islands: simplest island first): a run
-  is a representative if its distance to every earlier representative is above δ (`delta`);
-  else it is **similar** to the nearest representative (the earliest on ties). Similar runs
-  are dropped with `dull_reason` `similar` and `similar_to`, the representative's
-  `run_index`; representatives carry `similar_runs`, the number of runs similar to them.
-  With `keep_dull`, at most `keep` (default 20) similar runs per representative are stored
-  in `dull/`, the first in index order; the others are only counted. The per-rule table
-  counts them in `dull_similar`. Reduction comes after the drop tests; the entry tests of
-  later stages count similar runs as dropped.
-- **Calibration** (data repo, `experiments/2026-12-31_similar-runs`): on the pairs of
-  tagged runs of one rule, size and protocol (one run per trajectory), the closest pair
-  with conflicting tags (both tagged in a behaviour aspect, neither tag set containing the
-  other) is at distance 0.053, so δ up to 0.05 puts no such pair together. At δ = 0.04, on
-  the island runs of `islands-examples`: 429 runs of fractal_filler-1 give 3
-  representatives, 530 of fractal_filler-2 give 30, while rules with varied runs keep more
-  (fat_worms 48 of 123).
+  is a representative if its distance to every earlier representative of its kind is above
+  δ (`delta`); else it is **similar** to the nearest such representative (the earliest on
+  ties). Similar runs are dropped with `dull_reason` `similar` and `similar_to`, the
+  representative's `run_index`; representatives carry `similar_runs`, the number of runs
+  similar to them. With `keep_dull`, at most `keep` (default 20) similar runs per
+  representative are stored in `dull/`, the first in index order; the others are only
+  counted. The per-rule table counts them in `dull_similar`. Reduction comes after the drop
+  tests; the entry tests of later stages count similar runs as dropped.
+- **Calibration** (data repo, `experiments/2026-12-31_similar-runs`): pairs of tagged runs of
+  one rule, size and protocol, with conflicting tags, were viewed. Of the 9 pairs within 0.1
+  under some variant, 8 behave alike and differ only in their start (transient, symmetry)
+  or in oscillators; they are joined at δ = 0.1. The one that differs (a worm that moves for
+  200 steps and dies, against a plain fill) is kept apart by the `shift_match` series
+  (distance about 0.2). Averaging over time bins dilutes short events; movement is caught
+  by `shift_match`, a short transient without movement is not.
 
 ## Reading the metrics together
 

@@ -648,3 +648,12 @@ Not in A3: comparing before the full runs (on the pre-run's last frame) to cut t
 - Rerun descriptions `islands-examples` and `islands-5s`: `max_speed: 0.3`, `similar:
   {delta: 0.04}`; `islands-5s` uses `vanished {period: 63, cells: 64}`, so that lone ships
   are kept. Dry-run estimates of stage 1: 0:00:31 and 0:05:19.
+- Revision (2027-01-02, after the user viewed the A3 rerun and the conflicting tagged pairs):
+  too many representatives remained (5749 in `islands-5s`). The user judged 8 of the 9
+  conflicting pairs within 0.1 alike (they differ in their start or in oscillators, which
+  change the global cycle), and one different (a worm moving for 200 steps, then dying,
+  against a plain fill). New definition: global cycles not compared; the `shift_match`
+  series added as a group (keeps that pair apart: about 0.2); runs of spaceship islands
+  similar only to spaceships of the same period and speed (the user: spaceships are
+  privileged for now; rotated copies may collapse); δ = 0.1. Estimated on the stored runs:
+  about 1950 representatives in `islands-5s`, all distinct ships kept.

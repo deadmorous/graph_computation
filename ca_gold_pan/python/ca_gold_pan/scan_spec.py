@@ -450,10 +450,11 @@ SIMILAR = (
     Field("delta", "number in (0, 1]",
           "Two runs are similar if their distance is at most delta. The distance: the largest "
           "over feature groups (time series of activity, state entropy, occupied share, extent, "
-          "context entropy, spatial correlation; final-frame values) of the mean absolute "
-          "difference; runs whose global cycles differ are never similar. Calibrated on tagged "
-          "runs (vibe 000014, A3): 0.05 is the largest delta with no pair of runs of a rule "
-          "tagged differently under it.", 0.04, _parse_speed),
+          "context entropy, spatial correlation, shift match; final-frame values) of the mean "
+          "absolute difference; global cycles are not compared; runs of spaceship islands are "
+          "similar only to runs of spaceship islands of the same period and speed. Calibrated "
+          "on tagged runs (vibe 000014, A3): at 0.1 the tagged pairs joined differ only in "
+          "their start.", 0.1, _parse_speed),
     Field("keep", "integer >= 0",
           "With keep_dull, at most this many similar runs per representative are stored in "
           f"dull/ (the rest only counted). Default {similar_mod.DEFAULT_KEEP}.",
@@ -574,7 +575,7 @@ DESCRIPTION = (
           "similar_to (the representative's run_index), representatives count them in "
           "similar_runs. Applies after the drop tests, in every stage; entry tests of later "
           "stages count similar runs as dropped. Default: none.",
-          {"delta": 0.04}, _parse_mapping(SIMILAR), required=False, fields=SIMILAR,
+          {"delta": 0.1}, _parse_mapping(SIMILAR), required=False, fields=SIMILAR,
           in_template=False),
     Field("stages", "list of mappings",
           "Run stages after the first (inits, sizes and seeds, or islands and sizes, above are "

@@ -3,7 +3,8 @@
 # exactly; those the profiles movers or fillers keep run on a 128x128 field for 1000 steps,
 # for viewing: do the tagged behaviours (gliders, worms, fractal fills) show up?
 # After A3: active growth kept only below speed 0.3 (movers), and similar runs reduced to
-# representatives (delta 0.04; up to 20 similar runs per representative in dull/).
+# representatives (delta 0.1, cycles not compared, spaceships only similar to spaceships of
+# the same period and speed; up to 20 similar runs per representative in dull/).
 #   ca_gold_pan scan start ca_gold_pan/scans/examples/islands-examples.yaml
 name: islands-examples
 description: All example rules from islands (budget 1000, movers below 0.3 and fillers), 128x128, similar runs reduced.
@@ -19,4 +20,4 @@ protocol:
   steps: 1000
   time_bins: 16
   metrics: all
-similar: {delta: 0.04}
+similar: {delta: 0.1}
