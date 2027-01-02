@@ -918,3 +918,16 @@ other outcomes (several oscillators without a ship stay as they are).
   `island_ships` to it at the run's size.
 - Experiment descriptions `islands-examples`, `islands-5s` unchanged (the defaults apply);
   to be rerun by the user.
+- Revision after the rerun (2027-01-02, the user's viewing): run 39823 (`B3:2x2:11/22`, a worm
+  of period 6 with debris) was similar to 39763, a worm alone of the same period and speed
+  but another length (28 × 10 against 37 × 10 in the smallest phase). Now the kind of
+  spaceship runs is the set of their ship codes, not period and speed (scans before A4 keep
+  period and speed). The ship's phase had ties broken by the earlier phase of the cycle, so
+  one glider had different codes depending on the phase it was first seen in (runs 17013 and
+  16457 of `islands-examples`); now ties go to the smallest canonical island (background,
+  then offsets). On the finished scans: 4 similar ship runs of `islands-5s` and 2 of
+  `islands-examples` have other ships than their representative (small ships of period 2 in
+  different sizes; the worm; a glider and its copy with states swapped under the rule's flip
+  symmetry, which codes do not identify). The run view now shows the rows of dull runs (with
+  the dull reason and the representative of a similar run) and lists the ships in the
+  trajectory panel as selectable codes with Copy and Play links.

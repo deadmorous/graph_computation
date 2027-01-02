@@ -235,8 +235,8 @@ ca_gold_pan show --run my-scan:1234               # replay run 1234 of the scan
   "Similar runs"): in index order, a run within distance `delta` of an earlier
   representative is dropped with `dull_reason` `similar` and `similar_to` (the
   representative's run index); representatives count them in `similar_runs`. Runs of
-  spaceship islands (with debris too, by the fastest ship) are similar only to spaceships of
-  the same period and speed. With
+  spaceship islands (with debris too) are similar only to runs with the same ships (their
+  canonical codes). With
   `keep_dull`, at most `keep` (20) per representative go to `dull/`, the rest are counted
   (`dull_similar` in the per-rule table).
 - **Per-rule table:** each unit also writes `rules/u<8 digits>.parquet`, a row per rule slot

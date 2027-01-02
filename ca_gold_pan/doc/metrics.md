@@ -397,11 +397,14 @@ reduced to **representatives**.
   series by δ per time bin, the final frame by δ per value. Global cycles are not compared:
   a few oscillators of different periods change the global period (or hide it, beyond the
   periods the cycle metric sees) without changing much else.
-- **Kinds.** From the island columns of island stages: runs of spaceship islands are similar
-  only to runs of spaceship islands of the same period and speed (the shift up to rotation
-  and mirroring, so rotated or mirrored copies of one ship are similar), never to runs of
-  other islands. A spaceship with debris (`spaceship_debris`) is of the kind of its fastest
-  ship, so it may be similar to the same ship alone or with other debris. A small ship on a large field changes the metrics little, so without this
+- **Kinds.** From the island columns of island stages: runs of spaceship islands (outcomes
+  `spaceship` and `spaceship_debris`) are similar only to runs of spaceship islands with the
+  same set of ships (`island_ships`: canonical codes, so rotated or mirrored copies of one
+  ship are one kind; with or without debris), never to runs of other islands. Different
+  ships of the same period and speed (e.g. two worms of period 6 of different lengths) are
+  different kinds; so are copies of a ship with its states swapped under a rule's flip
+  symmetry. In scans before A4, without ship codes: the same period and speed (the shift
+  up to rotation and mirroring). A small ship on a large field changes the metrics little, so without this
   rule different ships, or a ship and a run that stays mostly background, could be similar.
   Runs without an island (random fills) are all of one kind.
 - **Representatives**, greedily in index order (for islands: simplest island first): a run

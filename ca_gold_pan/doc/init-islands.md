@@ -169,7 +169,9 @@ parts and the parts are run alone.
   only later). Frames after T are not used for merging, so merges and the other outcomes do
   not depend on the analysis.
 - **Ships.** Each ship is recorded as an island: its cells on the background in the phase
-  of its cycle with the smallest box area (ties: fewer cells, then the earlier phase), in
+  of its cycle with the smallest box area (ties: fewer cells, then the smallest canonical
+  island: background, then offsets; so the choice does not depend on the phase the cycle was
+  first seen in, nor on a cycling background's phase), in
   canonical form (the view under the symmetries of the square with width ≥ height and the
   smallest offsets, as in the enumeration), so the same ship from different islands has the
   same code. Columns: `ships` (ship parts), `ship_codes` (the distinct ships' codes),
@@ -265,8 +267,8 @@ sizes: [64]
 - **Similar runs.** Islands that grow alike but not identically are not merged (merging
   needs the same frame), so a rule may keep hundreds of nearly identical runs. The
   description key `similar` reduces them to representatives, simplest island first
-  (`metrics.md`, "Similar runs"); spaceship islands (with debris too, by the fastest ship)
-  are similar only to spaceships of the same period and speed.
+  (`metrics.md`, "Similar runs"); spaceship islands (with debris too) are similar only to
+  runs with the same ships (their codes).
 - **Lone spaceships** on a W × W torus have a global period of at least W (W for a ship
   moving one cell per step whose period divides W): `vanished` with `period` below W
   (e.g. `{period: 63, cells: 64}` at 64 × 64) keeps them.

@@ -386,6 +386,13 @@ TEST(CaInitIslands, SpaceshipIslands)
     ASSERT_EQ(glider.ship_islands.size(), 1u);
     EXPECT_EQ(glider.ship_islands[0], canonical(island("B0:3x3:010/001/111")));
     EXPECT_EQ(pre_run_one(life, "B0:2x2:11/11").ships, 0u);
+    // Every phase of the glider (all 3x3 with 5 cells) gives the same ship.
+    for (auto code : {"B0:3x3:101/011/010", "B0:3x3:001/101/011", "B0:3x3:100/011/110"})
+    {
+        auto r = pre_run_one(life, code);
+        ASSERT_EQ(r.outcome, Outcome::Spaceship) << code;
+        EXPECT_EQ(r.ship_islands.at(0), glider.ship_islands[0]) << code;
+    }
 }
 
 TEST(CaInitIslands, SplitDebris)

@@ -169,7 +169,8 @@ struct PreRunOptions final
 
 /// A spaceship found as a part of a split frame: its period and shift per period,
 /// and the ship as an island in the phase with the smallest box area (ties: fewer
-/// cells, then the earlier phase), canonical.
+/// cells, then the smallest canonical island: background, then offsets), canonical;
+/// so the same ship has the same island whatever phase it was first seen in.
 struct Ship final
 {
     uint32_t period{};

@@ -419,7 +419,8 @@ def reduce_similar(spec: ScanSpec, table: pa.Table, codes: np.ndarray
     for rows in sets.values():
         taken = table.take(pa.array(rows))
         columns = {c: taken.column(c).to_pylist()
-                   for c in similar_mod.COLUMNS + similar_mod.KIND_COLUMNS
+                   for c in (*similar_mod.COLUMNS, *similar_mod.KIND_COLUMNS,
+                             similar_mod.SHIPS_COLUMN)
                    if c in taken.column_names}
         rep_of = similar_mod.representatives(similar_mod.groups(columns), delta)
         members: dict[int, int] = {}

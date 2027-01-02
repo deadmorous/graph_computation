@@ -22,6 +22,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <unordered_map>
+#include <tuple>
 #include <utility>
 
 
@@ -544,30 +545,41 @@ auto offset_at(const Frame& f, int32_t x, int32_t y) -> State
 auto frame_island(const Frame& f) -> Island
 { return {f.background, f.width, f.height, f.offsets}; }
 
-/// The ship of a cycle of frames: the phase with the smallest box area (ties:
-/// fewer cells, then the earlier phase), canonical.
+/// The ship of a cycle of frames: the phase with the smallest box area, then the
+/// fewest cells, then the smallest canonical island (background, then offsets), so
+/// the choice depends on the ship alone, not on where its cycle was first seen.
 auto ship_island(std::span<const Frame> cycle) -> Island
 {
-    auto cells = [](const Frame& f) {
-        return std::ranges::count_if(f.offsets, [](State o) { return o != 0; });
+    struct Key final
+    {
+        uint64_t area;
+        size_t cells;
+        Island island;
     };
-    const Frame* best = nullptr;
+    auto less = [](const Key& a, const Key& b) {
+        if (a.area != b.area)
+            return a.area < b.area;
+        if (a.cells != b.cells)
+            return a.cells < b.cells;
+        const auto& x = a.island;
+        const auto& y = b.island;
+        return std::tie(x.background, x.width, x.height, x.offsets)
+             < std::tie(y.background, y.width, y.height, y.offsets);
+    };
+    auto best = std::optional<Key>{};
     for (const auto& f : cycle)
     {
         if (f.offsets.empty())
             continue;
-        if (!best)
-        {
-            best = &f;
-            continue;
-        }
-        auto a = uint64_t{f.width} * f.height, b = uint64_t{best->width} * best->height;
-        if (a < b || (a == b && cells(f) < cells(*best)))
-            best = &f;
+        auto key = Key{uint64_t{f.width} * f.height,
+                       size_t(std::ranges::count_if(f.offsets, [](State o) { return o != 0; })),
+                       canonical(frame_island(f))};
+        if (!best || less(key, *best))
+            best = std::move(key);
     }
     if (!best)
         throw std::logic_error("ca::init_islands: a ship cycle without cells");
-    return canonical(frame_island(*best));
+    return std::move(best->island);
 }
 
 /// The groups of a frame's cells other than 0 linked at Chebyshev distance 2 or

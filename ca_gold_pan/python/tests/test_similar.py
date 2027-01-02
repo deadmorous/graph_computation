@@ -73,9 +73,21 @@ def test_kinds():
     assert similar.distances(g, 4, np.array([5]))[0] == 0          # (0, 6) and (6, 0)
     assert similar.distances(g, 6, np.array([7]))[0] == 0          # two non-spaceships
     assert similar.representatives(g, 0.1).tolist() == [0, 0, 2, 3, 4, 4, 6, 6]
-    # A ship with debris is of the kind of its fastest ship alone.
+    # Without ship codes (scans before A4), a ship with debris is of the kind of its fastest
+    # ship's period and speed.
     assert similar.kind_key("spaceship_debris", 6, 0, -6) == similar.kind_key("spaceship", 6, 6, 0)
     assert similar.kind_key("spaceship_debris", 6, 0, 6) != similar.kind_key("grows_line", *[None] * 3)
+    # With ship codes, the ships decide: two worms of the same period and speed differ (runs
+    # 39763 and 39823 of islands-examples, A4), the same ship with or without debris does not.
+    assert similar.kind_key("spaceship", 6, 0, 6, ["B3:37x10:w"]) != \
+        similar.kind_key("spaceship_debris", 6, 0, -6, ["B3:28x10:w"])
+    assert similar.kind_key("spaceship", 21, 21, 0, ["B3:23x9:s"]) == \
+        similar.kind_key("spaceship_debris", 21, 0, 21, ["B3:23x9:s"])
+    cols = columns(3)
+    for name, v in zip(similar.KIND_COLUMNS, zip(*[("spaceship", 6, 0, 6)] * 3)):
+        cols[name] = list(v)
+    cols[similar.SHIPS_COLUMN] = [["a"], ["b"], ["a"]]
+    assert similar.representatives(similar.groups(cols), 0.1).tolist() == [0, 1, 0]
     # Without island columns (random fills) all runs may be similar.
     assert similar.representatives(similar.groups(columns(3)), 0.1).tolist() == [0, 0, 0]
 

@@ -460,8 +460,8 @@ SIMILAR = (
           "over feature groups (time series of activity, state entropy, occupied share, extent, "
           "context entropy, spatial correlation, shift match; final-frame values) of the mean "
           "absolute difference; global cycles are not compared; runs of spaceship islands "
-          "(spaceship, spaceship_debris: of the fastest ship) are similar only to runs of "
-          "spaceship islands of the same period and speed. Calibrated "
+          "(spaceship, spaceship_debris) are similar only to runs with the same ships (their "
+          "canonical codes). Calibrated "
           "on tagged runs (vibe 000014, A3): at 0.1 the tagged pairs joined differ only in "
           "their start.", 0.1, _parse_speed),
     Field("keep", "integer >= 0",

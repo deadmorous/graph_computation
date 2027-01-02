@@ -185,3 +185,6 @@ input.spf-on { border-color: #ffcb6b; }
 .palette .swatch.secondary { border-style: dashed; border-color: #ffcb6b; }
 .editor-status { white-space: pre; height: 1.4em; overflow: hidden; text-overflow: ellipsis; }
 .controls input[type=range] { width: 140px; }
+/* The ships of an island run (run view, trajectory panel): code, Copy, Play. */
+.ships .ship + .ship { margin-top: 4px; }
+.ships .ship button { padding: 0 6px; }

@@ -538,6 +538,21 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
   const hashState = meta.init_hash_ok === null ? null : meta.init_hash_ok
     ? el("span", { class: "good" }, "ok") : el("span", { class: "bad" },
       "MISMATCH: the recipe now makes another initial field than in the run");
+  // A dull run (in dull/): why, and for similar runs the representative.
+  const dullText = !row?.dull_reason ? null : row.similar_to == null ? row.dull_reason
+    : el("span", {}, "similar to ", el("a", { href: `#/run/${encodeURIComponent(scan)}/${row.similar_to}` },
+                                       `${scan}:${row.similar_to}`));
+  // The island's ships (island codes): the code to select or copy, and the ship alone in the
+  // playground (a new tab) at this run's size.
+  const shipsBox = !Array.isArray(row?.island_ships) ? null : el("div", { class: "ships" },
+    ...row.island_ships.map(code => el("div", { class: "ship" },
+      el("span", { class: "mono ship-code" }, code), " ",
+      el("button", { title: "Copy the island code", onclick: async () => {
+        try { await navigator.clipboard.writeText(code); toast("Copied " + code.split(":")[1] + " ship"); }
+        catch (e) { toast("Copy: " + e.message, true); } } }, "Copy"), " ",
+      el("a", { href: "/#/play?" + new URLSearchParams({ rule: meta.rule, recipe: code,
+                                                        size: `${meta.width}x${meta.height}` }),
+                target: "_blank", title: "The ship alone in the playground (a new tab)" }, "Play ↗"))));
   // The rule opens all runs of the rule (in the scan of this run, else in all scans) in a new tab.
   const ruleRuns = runsHash(scan !== null ? `SELECT * FROM runs_marked WHERE scan = ${sqlString(scan)}`
                                           : "SELECT * FROM runs_marked", [`rule = ${meta.rule}`]);
@@ -551,6 +566,7 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
     ["size", `${meta.width}×${meta.height}`], ["seed", meta.seed],
     ["measured", row ? `${row.steps} steps, ${row.time_bins} time bins` : null],
     ["code", row?.code_version], ["init_hash", hashState],
+    ["dull", dullText], ["ships", shipsBox],
   ]));
 
   const charts = [];
@@ -578,15 +594,8 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
             u.ctx.stroke(); u.ctx.restore();
           }] },
         }, [xs, v], holder));
-      } else if (name === "island_ships" && Array.isArray(v)) {
-        // The island's ships as links to the playground (a new tab), at this run's size.
-        scalars.push([name, el("span", {}, ...v.flatMap((code, i) => [i ? " " : "", el("a", {
-          href: "/#/play?" + new URLSearchParams({ rule: meta.rule, recipe: code,
-                                                  size: `${meta.width}x${meta.height}` }),
-          target: "_blank", class: "mono",
-          title: `${code}\nThe ship alone in the playground (a new tab)` },
-          `ship ${code.split(":")[1]}`)]))]);
-      } else scalars.push([name, v]);
+      } else if (name === "island_ships") continue;     // in the trajectory panel
+      else scalars.push([name, v]);
     }
   }
   function redrawCharts() { for (const c of charts) c.redraw(false, false); }

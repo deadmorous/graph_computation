@@ -243,6 +243,9 @@ def run(scan: str, index: int, request: Request) -> dict:
     with _connect(request) as con:
         found = _rows(con, "SELECT * FROM runs_marked WHERE scan = ? AND run_index = ?",
                       [scan, index])
+        if not found:       # a dull run (in dull/: e.g. similar to a representative)
+            found = _rows(con, "SELECT * FROM runs_all WHERE scan = ? AND run_index = ?",
+                          [scan, index])
     return {"scan": scan, "index": index, "key": key, "row": found[0] if found else None,
             "labels": labels_of(d.labels, key)}
 

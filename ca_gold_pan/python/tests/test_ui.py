@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 import _ca_gold_pan as core
 
 from ca_gold_pan import scan as scan_mod
+from ca_gold_pan.catalog import Catalog
 from ca_gold_pan.labels import Labels
 from ca_gold_pan.spec import Trajectory
 from ca_gold_pan.store import RecipeStore
@@ -127,7 +128,6 @@ def test_run_and_trajectory(client, scan):
     assert r["labels"] == {"marks": [], "comments": [], "related": []}
     assert client.get("/api/run/tiny/999").status_code == 400
     assert client.get("/api/run/nope/0").status_code == 400
-
     t = ok(client.get("/api/trajectory", params={"key": r["key"], "run": "tiny:3"}))
     assert t["init_hash_ok"] is True and t["width"] == 16 and t["key"] == r["key"]
     # init_hash (u64) reaches JavaScript as a string when it exceeds 2^53.
@@ -376,3 +376,16 @@ def test_island_recipe(client, data_dir):
     assert (cells != 1).sum() == 5 and cells[7:9, 6:9].tolist() == [[1, 0, 2], [0, 2, 2]]
     bad = client.post("/api/recipes/island", json={"code": "B1:3x2"})
     assert bad.status_code == 400 and "island code" in bad.json()["error"]
+
+
+def test_dull_run_row(client, tmp_path):
+    """A run in dull/ has its row in the run view too (from runs_all), with its dull reason."""
+    path = tmp_path / "dull.yaml"
+    path.write_text(TINY.replace("name: tiny", "name: tinydull")
+                    + "drop_runs: [vanished]\nkeep_dull: true\n")
+    scan_mod.start(path, RecipeStore(), threads=2, show_progress=False)
+    con = Catalog().connect()
+    index = con.sql("SELECT min(run_index) FROM runs_dull WHERE scan = 'tinydull'").fetchall()[0][0]
+    assert index is not None
+    row = ok(client.get(f"/api/run/tinydull/{index}"))["row"]
+    assert row["run_index"] == index and row["dull_reason"] == "vanished"
