@@ -170,6 +170,15 @@ def test_island_scan(data_dir, tmp_path):
     # The glider rule has a kept spaceship, listed among the rule's ships.
     assert any(r["island_outcome"] == "spaceship" for r in rows if r["rule"] == GLIDERS)
     assert any(rule["stage1_island_ships"] for rule in rules if rule["rule"] == GLIDERS)
+    # The preset ships: one row per rule and ship, the first run with it (a kept one).
+    from ca_gold_pan.presets import BUILTIN
+    ships = next(p for p in BUILTIN if p.name == "ships")
+    got = Catalog().connect().sql(ships.sql_for("isl")).to_arrow_table().to_pylist()
+    assert sorted((r["rule"], r["ship"]) for r in got) == sorted(
+        (rule["rule"], s) for rule in rules for s in rule["stage1_island_ships"] or [])
+    for r in got:
+        run = next(x for x in rows if x["run_index"] == r["run_index"])
+        assert r["ship"] in run["island_ships"] and r["kept"] >= 1
     units = [e for e in scan.events() if e["event"] == "unit"]
     assert sum(e["islands_kept"]["1"] for e in units) == len(rows)
 

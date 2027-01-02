@@ -59,6 +59,14 @@ export function formatValue(v) {
   return String(v);
 }
 
+// An island code (as ca_gold_pan.init_islands.ISLAND_CODE_RE).
+export const ISLAND_CODE = /^B[0-9]+:[1-9][0-9]*x[1-9][0-9]*:[0-9]+(\/[0-9]+)*$/;
+
+// The playground link of an island (e.g. a ship) under a rule, at a size (WxH) if given.
+export function playHash(rule, code, size = null) {
+  return "#/play?" + new URLSearchParams({ rule, recipe: code, ...(size ? { size } : {}) });
+}
+
 export function sqlString(s) { return "'" + String(s).replaceAll("'", "''") + "'"; }
 
 // ---- the current scan set (vibes/000010): the scans the runs page and presets work on

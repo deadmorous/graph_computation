@@ -4,7 +4,7 @@
 // `pos` is the run's place in the last query result, for j / k.
 
 import { Viewer, base64 } from "/static/viewer.js";
-import { api, apiBytes, el, formatValue, keyHint, setPageKeys, sqlString, toast } from "/static/util.js";
+import { api, apiBytes, el, formatValue, keyHint, playHash, setPageKeys, sqlString, toast } from "/static/util.js";
 import uPlot from "/static/vendor/uplot/uPlot.esm.js";
 import { runsHash, rowTarget } from "/static/table.js";
 import { sendToEditor, setClipboard } from "/static/clipboard.js";
@@ -550,8 +550,7 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
       el("button", { title: "Copy the island code", onclick: async () => {
         try { await navigator.clipboard.writeText(code); toast("Copied " + code.split(":")[1] + " ship"); }
         catch (e) { toast("Copy: " + e.message, true); } } }, "Copy"), " ",
-      el("a", { href: "/#/play?" + new URLSearchParams({ rule: meta.rule, recipe: code,
-                                                        size: `${meta.width}x${meta.height}` }),
+      el("a", { href: "/" + playHash(meta.rule, code, `${meta.width}x${meta.height}`),
                 target: "_blank", title: "The ship alone in the playground (a new tab)" }, "Play ↗"))));
   // The rule opens all runs of the rule (in the scan of this run, else in all scans) in a new tab.
   const ruleRuns = runsHash(scan !== null ? `SELECT * FROM runs_marked WHERE scan = ${sqlString(scan)}`

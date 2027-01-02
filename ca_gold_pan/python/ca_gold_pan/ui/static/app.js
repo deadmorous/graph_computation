@@ -8,7 +8,7 @@
 //                                      code; with rule and recipe given, shown at once
 //   #/edit                             the initial-state editor
 
-import { api, el, installKeys, scanSet, scanSetQuery, setPageKeys, setScanSet, toast } from "/static/util.js";
+import { api, el, ISLAND_CODE, installKeys, scanSet, scanSetQuery, setPageKeys, setScanSet, toast } from "/static/util.js";
 import { renderRuns } from "/static/table.js";
 import { renderRun } from "/static/run.js";
 import { renderEditor } from "/static/editor.js";
@@ -175,8 +175,6 @@ async function renderScans(root) {
 
 // ---- playground
 
-// An island code (as ca_gold_pan.init_islands.ISLAND_CODE_RE).
-const ISLAND_CODE = /^B[0-9]+:[1-9][0-9]*x[1-9][0-9]*:[0-9]+(\/[0-9]+)*$/;
 
 function renderPlayground(root, params) {
   // Fields from the link (e.g. a ship of a run: rule, island code, the run's size), else as last time.

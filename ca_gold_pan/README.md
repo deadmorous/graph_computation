@@ -455,13 +455,18 @@ ca_gold_pan ui --port 8800 --no-browser
   row opens an example run), the tag glossary (a row opens all runs with the tag in a new
   tab), rules (the per-rule table: run counts, the tags of the rule's runs, some features;
   a row lists all the rule's runs, dropped ones too, in a new tab; as does any row with a
-  `rule` column and no run, e.g. of rules-from-runs), not frozen / not
-  noise, ..., and your own: "Save as preset..." keeps the query, filters, sort and shown
+  `rule` column and no run, e.g. of rules-from-runs), ships (one row per rule and ship
+  found by the pre-runs of island stages, kept or not: the ship's code, box, period and
+  speed, its runs, how many kept and how they ended; a row opens the first run with the
+  ship), not frozen / not noise, ..., and your own: "Save as preset..." keeps the query, filters, sort and shown
   columns), a filter bar (chips such as `mean(activity) < 0.3`; click one to edit it;
   changing filters or the query keeps the sort) with the sort keys at its end (× clears
   them), pages and sorting done by the server (a click on a header orders the whole
   result, Shift+click or Ctrl+click adds a key as the first, most significant one, so the earlier keys only break its ties; lists sort lexicographically; ties are broken by `scan, run_index`, or by all scalar columns, so the order is
-  the same on every request), a column chooser; a row opens its run if the result has
+  the same on every request), a column chooser; in rows with a `rule` column, island codes
+  (a code, or a list such as `island_ships`, shown by box) are links to the playground: the
+  island alone under the row's rule, in a new tab, at the row's `width` × `height` if it
+  has them; a row opens its run if the result has
   `scan` and `run_index`, `run` (`SCAN:INDEX`, as in the marks views), `trajectory` or
   `target`; time series as sparklines; *run view*: the controls above the field, the field
   filling the window's height, the run played in the page (WebGL2, equal to `ca::step` cell for cell; play at an interval in ms (default 40 ms =

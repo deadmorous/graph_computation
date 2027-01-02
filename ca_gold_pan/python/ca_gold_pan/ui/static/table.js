@@ -2,7 +2,7 @@
 // Sorting by a column orders the whole result on the server (ORDER BY), then one page is
 // fetched; the order of the result is the order of j / k in the run view.
 
-import { api, el, formatValue, keyHint, scanSet, scanSetQuery, setPageKeys, sqlList, sqlString,
+import { api, el, formatValue, ISLAND_CODE, keyHint, playHash, scanSet, scanSetQuery, setPageKeys, sqlList, sqlString,
          substituteScans, toast } from "/static/util.js";
 import { TabulatorFull as Tabulator } from "/static/vendor/tabulator/tabulator_esm.min.mjs";
 
@@ -37,8 +37,27 @@ function sparkline(values) {
   return canvas;
 }
 
-function columnDef(name, type, i, hidden) {
+// Island codes of a cell (a code or a list of codes), else null.
+function islandCodes(v) {
+  if (typeof v === "string") return ISLAND_CODE.test(v) ? [v] : null;
+  return Array.isArray(v) && v.length && v.every(x => typeof x === "string" && ISLAND_CODE.test(x))
+    ? v : null;
+}
+
+// Island codes (e.g. ships) in a row with a rule: links to the playground, the island alone
+// under the row's rule (a new tab; at the row's width x height if it has them). A code alone
+// is shown whole, codes of a list by their box (the code in the tooltip).
+function islandLinks(codes, list, value) {
+  const size = value("width") && value("height") ? `${value("width")}x${value("height")}` : null;
+  return el("span", {}, ...codes.flatMap((code, k) => [k ? " " : "", el("a", {
+    href: "/" + playHash(value("rule"), code, size), target: "_blank", class: "mono",
+    title: `${code}\nThe island alone in the playground (a new tab)`,
+    onclick: e => e.stopPropagation() }, list ? code.split(":")[1] : code)]));
+}
+
+function columnDef(name, type, i, hidden, names) {
   const isList = type.endsWith("[]");
+  const rule = names.indexOf("rule");
   const numeric = /INT|DOUBLE|FLOAT|DECIMAL|HUGEINT/.test(type) && !isList;
   return {
     title: name, field: "c" + i, visible: !hidden.has(name), headerTooltip: `${name}: ${type}`,
@@ -48,6 +67,11 @@ function columnDef(name, type, i, hidden) {
       const v = cell.getValue();
       if (isList && Array.isArray(v) && v.length > 1 && v.every(x => x === null || typeof x === "number"))
         return sparkline(v);
+      const codes = rule >= 0 ? islandCodes(v) : null;
+      if (codes) {
+        const d = cell.getRow().getData();
+        return islandLinks(codes, isList, n => names.includes(n) ? d["c" + names.indexOf(n)] : null);
+      }
       return formatValue(v);
     },
     tooltip: (e, cell) => {
@@ -232,7 +256,7 @@ export async function renderRuns(root, params) {
         row.getElement().classList.toggle("last-viewed",
                                           lastViewed !== null && rowId(row.getData()) === lastViewed);
       },
-      columns: columns.map((c, i) => columnDef(c.name, c.type, i, hidden)),
+      columns: columns.map((c, i) => columnDef(c.name, c.type, i, hidden, names)),
       layout: "fitData",
       height: "calc(100vh - 262px)",
       placeholder: "No rows",
