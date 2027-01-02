@@ -36,6 +36,16 @@ auto pre_run_one(const SumRule& rule, std::string_view code,
     return pre_run(rule, islands, options).front();
 }
 
+/// A frame at (0, 0) on background 0 from rows of digits ('.' for 0).
+auto picture(std::initializer_list<std::string_view> rows) -> Frame
+{
+    auto f = Frame{.width = uint32_t(rows.begin()->size()), .height = uint32_t(rows.size())};
+    for (auto row : rows)
+        for (auto c : row)
+            f.offsets.push_back(c == '.' ? State{0} : State(c - '0'));
+    return f;
+}
+
 } // anonymous namespace
 
 
@@ -338,6 +348,7 @@ TEST(CaInitIslands, Profiles)
     check(Outcome::Vanished, false, false, false);
     check(Outcome::Periodic, false, false, false);
     check(Outcome::Spaceship, true, false, true);
+    check(Outcome::SpaceshipDebris, true, false, true);
     check(Outcome::BoundedAperiodic, true, false, false);
     check(Outcome::GrowsLine, true, false, false);
     check(Outcome::GrowsStillInterior, false, true, true);
@@ -353,4 +364,140 @@ TEST(CaInitIslands, Validation)
     auto bad = std::vector{Island{0, 1, 1, {2}}};
     EXPECT_THROW(pre_run(life, bad), std::invalid_argument);
     EXPECT_THROW(enumerate(1, 10), std::invalid_argument);
+}
+
+TEST(CaInitIslands, Canonical)
+{
+    for (const auto& is : enumerate(3, 300).islands)
+        EXPECT_EQ(canonical(is), is) << island_code(is, 3);
+    // Every view of the glider has the same canonical form, with width >= height.
+    auto a = canonical(island("B0:3x3:010/001/111"));
+    EXPECT_EQ(canonical(island("B0:3x3:111/100/010")), a);
+    EXPECT_EQ(canonical(island("B0:3x3:001/101/011")), a);    // transposed
+    auto l = canonical(island("B1:1x3:1/0/1"));
+    EXPECT_EQ(l.width, 3u);
+    EXPECT_EQ(l.height, 1u);
+}
+
+TEST(CaInitIslands, SpaceshipIslands)
+{
+    auto glider = pre_run_one(life, "B0:3x3:010/001/111");
+    EXPECT_EQ(glider.ships, 1u);
+    ASSERT_EQ(glider.ship_islands.size(), 1u);
+    EXPECT_EQ(glider.ship_islands[0], canonical(island("B0:3x3:010/001/111")));
+    EXPECT_EQ(pre_run_one(life, "B0:2x2:11/11").ships, 0u);
+}
+
+TEST(CaInitIslands, SplitDebris)
+{
+    // A glider (moving +1, +1 every 4 steps) leaving a block behind.
+    auto away = split_debris(life, picture({
+        "11......",
+        "11......",
+        "........",
+        "........",
+        ".....1..",
+        "......1.",
+        "....111."}));
+    ASSERT_TRUE(away);
+    EXPECT_EQ(away->parts, 2u);
+    EXPECT_EQ(away->debris_cells, 4u);
+    ASSERT_EQ(away->ships.size(), 1u);
+    EXPECT_EQ(away->ships[0].period, 4u);
+    EXPECT_EQ(away->ships[0].dx, 1);
+    EXPECT_EQ(away->ships[0].dy, 1);
+    EXPECT_EQ(away->ships[0].island, canonical(island("B0:3x3:010/001/111")));
+
+    // The glider heading into the block.
+    EXPECT_FALSE(split_debris(life, picture({
+        ".1......",
+        "..1.....",
+        "111.....",
+        "........",
+        "........",
+        "......11",
+        "......11"})));
+
+    // Two gliders flying apart: two ships, no debris.
+    auto two = split_debris(life, picture({
+        "111.....",
+        "1.......",
+        ".1......",
+        "........",
+        "........",
+        "......1.",
+        ".......1",
+        ".....111"}));
+    ASSERT_TRUE(two);
+    EXPECT_EQ(two->ships.size(), 2u);
+    EXPECT_EQ(two->debris_cells, 0u);
+    EXPECT_EQ(two->ships[0].island, two->ships[1].island);
+
+    // A blinker beside a block: apart forever, but no ship.
+    EXPECT_FALSE(split_debris(life, picture({"11.....", "11..111"})));
+    // One part only.
+    EXPECT_FALSE(split_debris(life, picture({"11", "11"})));
+}
+
+TEST(CaInitIslands, SplitKeepsLooseShipsWhole)
+{
+    // A ship of period 37 (shift 7 in y) whose pieces are 3 or more cells apart
+    // for up to 6 steps (islands-5s run 19237062): at step 39 it is in two
+    // halves. Two copies side by side, 20 cells apart: the split merges each
+    // copy's halves back and finds two whole ships.
+    auto rule = parse_rule_code("5s:3201220003004020-224-20-4011-21221230");
+    auto is = island("B2:2x2:11/22", 5);
+    auto alone = pre_run_one(rule, "B2:2x2:11/22");
+    ASSERT_EQ(alone.outcome, Outcome::Spaceship);
+    ASSERT_EQ(alone.period, 37u);
+    auto f = evolve(rule, is, 39);
+    auto both = Frame{.background = f.background, .width = f.width + 20, .height = f.height};
+    both.offsets.assign(size_t{both.width} * both.height, 0);
+    for (uint32_t y=0; y<f.height; ++y)
+        for (uint32_t x=0; x<f.width; ++x)
+        {
+            auto o = f.offsets[size_t(y) * f.width + x];
+            both.offsets[size_t(y) * both.width + x] = o;
+            both.offsets[size_t(y) * both.width + x + 20] = o;
+        }
+    auto split = split_debris(rule, both);
+    ASSERT_TRUE(split);
+    EXPECT_EQ(split->parts, 2u);
+    ASSERT_EQ(split->ships.size(), 2u);
+    for (const auto& ship : split->ships)
+    {
+        EXPECT_EQ(ship.period, 37u);
+        EXPECT_EQ(std::abs(ship.dx) + std::abs(ship.dy), 7);
+        EXPECT_EQ(ship.island, alone.ship_islands.at(0));
+    }
+}
+
+TEST(CaInitIslands, SpaceshipDebris)
+{
+    // Runs 39823 and 39915 of islands-examples (A3): ships that leave still debris.
+    auto rule = parse_rule_code("4n:000000001033300300310----");
+    auto worm = pre_run_one(rule, "B3:2x2:11/22");
+    EXPECT_EQ(worm.outcome, Outcome::SpaceshipDebris);
+    EXPECT_EQ(worm.period, 6u);
+    EXPECT_EQ(std::abs(worm.dx) + std::abs(worm.dy), 6);
+    EXPECT_EQ(worm.ships, 1u);
+    EXPECT_EQ(worm.ship_islands.size(), 1u);
+    EXPECT_EQ(worm.debris_cells, 2u);
+    EXPECT_TRUE(kept(Profile{}, worm));
+
+    auto ship = pre_run_one(rule, "B3:4x1:1022");
+    EXPECT_EQ(ship.outcome, Outcome::SpaceshipDebris);
+    EXPECT_EQ(ship.period, 21u);
+    EXPECT_EQ(std::abs(ship.dx) + std::abs(ship.dy), 21);
+    EXPECT_EQ(ship.debris_cells, 4u);
+    // The extracted ship, run alone, is a spaceship of its own.
+    ASSERT_EQ(ship.ship_islands.size(), 1u);
+    auto clean = pre_run(rule, std::vector{ship.ship_islands[0]}).front();
+    EXPECT_EQ(clean.outcome, Outcome::Spaceship);
+    EXPECT_EQ(clean.period, 21u);
+    EXPECT_EQ(clean.ship_islands.at(0), ship.ship_islands[0]);
+
+    // Without the analysis: the outcomes of A3.
+    EXPECT_EQ(pre_run_one(rule, "B3:4x1:1022", {.debris_steps = 0}).outcome,
+              Outcome::GrowsLine);
 }

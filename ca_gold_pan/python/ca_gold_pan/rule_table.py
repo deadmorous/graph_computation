@@ -210,6 +210,8 @@ def unit_table(spec: ScanSpec, unit: int, outcomes: dict[int, tuple[str | None, 
             values[f"stage{k}_island_{name}"] = pa.array(
                 [islands.counts[(s, k)][name] if (s, k) in islands.counts else None
                  for s in slots], pa.int64())
+        values[f"stage{k}_island_ships"] = pa.array(
+            [islands.ships.get((s, k)) for s in slots], pa.list_(pa.string()))
     values["skipped_by"] = pa.array(
         spec.skip_reasons([r.code for _, r in rules]) if spec.skip_rules else [None] * len(rules),
         pa.string())

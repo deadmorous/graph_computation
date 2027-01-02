@@ -11,8 +11,8 @@ from dataclasses import dataclass, field
 
 import _ca_gold_pan as core
 
-OUTCOMES = ("vanished", "periodic", "spaceship", "bounded_aperiodic", "grows_line",
-            "grows_still_interior", "grows_active_interior", "merged")
+OUTCOMES = ("vanished", "periodic", "spaceship", "spaceship_debris", "bounded_aperiodic",
+            "grows_line", "grows_still_interior", "grows_active_interior", "merged")
 PROFILES = ("movers", "fillers")
 
 
@@ -32,6 +32,8 @@ class PreRunParams:
     early_step: int = 24
     early_speed: float | None = None   # None: max_speed
     early_share: float = 0.25
+    debris_steps: int = 256     # spaceships with debris: the extended pre-run (0: off)
+    part_steps: int = 256       # the most steps the parts of a split run alone
 
 
 @dataclass
@@ -114,6 +116,8 @@ def _box_text(box: tuple[int, int]) -> str:
 
 def format_report(report: IslandReport) -> str:
     p = report.params
+    debris = (f", ships with debris: split at T, else at {p.debris_steps}, parts alone up to "
+              f"{p.part_steps} steps" if p.debris_steps else ", no ships with debris")
     early = (f"early stop at {p.early_step} from speed "
              f"{p.max_speed if p.early_speed is None else p.early_speed} and interior "
              f"change above {p.early_share}"
@@ -126,7 +130,7 @@ def format_report(report: IslandReport) -> str:
         + (f", box limit {_box_text(report.box)}" if report.box else "")
         + f"; boxes complete up to {_box_text(report.last_complete_box)})",
         f"  pre-run T={p.steps} t0={p.transient} G={p.growth} d={p.interior_depth} "
-        f"still_share={p.still_share} merge_cells={p.merge_cells}, {early}",
+        f"still_share={p.still_share} merge_cells={p.merge_cells}, {early}{debris}",
         f"  profiles {profiles_text(p)}: {len(kept)} kept; {report.seconds:.3f} s",
         "",
         f"  {'outcome':24} {'islands':>8} {'kept':>6}",
@@ -139,13 +143,21 @@ def format_report(report: IslandReport) -> str:
     if kept:
         width = max(12, max(len(r["island"]) for r in kept))
         lines += ["", f"  {'ordinal':>7}  {'island':{width}}  {'outcome':22} {'period':>6} "
-                      f"{'shift':>8} {'box':>8} {'speed':>6}"]
+                      f"{'shift':>8} {'box':>8} {'speed':>6} {'debris':>6}"]
         for r in kept:
-            shift = f"{r['dx']},{r['dy']}" if r["outcome"] == "spaceship" else ""
+            ships = r["outcome"] in ("spaceship", "spaceship_debris")
+            shift = f"{r['dx']},{r['dy']}" if ships else ""
             period = str(r["period"]) if r["period"] else ""
             box = f"{r['width']}x{r['height']}"
+            debris = str(r["debris_cells"]) if r["outcome"] == "spaceship_debris" else ""
             lines.append(f"  {r['ordinal']:7}  {r['island']:{width}}  {r['outcome']:22} "
-                         f"{period:>6} {shift:>8} {box:>8} {r['growth_speed']:6.3f}")
+                         f"{period:>6} {shift:>8} {box:>8} {r['growth_speed']:6.3f} "
+                         f"{debris:>6}")
+    ships = list(dict.fromkeys(c for codes in report.columns["ship_codes"] for c in codes))
+    if ships:
+        lines += ["", f"  ships ({len(ships)}, of all islands, in the phase of the smallest "
+                      f"box; usable as Playground recipes):"]
+        lines += [f"    {c}" for c in ships]
     return "\n".join(lines)
 
 
@@ -154,7 +166,8 @@ def format_report(report: IslandReport) -> str:
 
 # Pre-run parameters a scan description may give (keys as in PreRunParams).
 PARAM_KEYS = ("steps", "transient", "growth", "interior_depth", "still_share", "merge_cells",
-              "max_speed", "keep_spaceships", "early_step", "early_speed", "early_share")
+              "max_speed", "keep_spaceships", "early_step", "early_speed", "early_share",
+              "debris_steps", "part_steps")
 
 
 @functools.lru_cache(maxsize=64)
@@ -180,7 +193,8 @@ def pre_run_codes(rule: str, codes, params: PreRunParams) -> dict[str, list]:
         still_share=params.still_share, merge_cells=params.merge_cells,
         profiles=list(params.profiles), max_speed=params.max_speed,
         keep_spaceships=params.keep_spaceships, early_step=params.early_step,
-        early_speed=params.early_speed, early_share=params.early_share)
+        early_speed=params.early_speed, early_share=params.early_share,
+        debris_steps=params.debris_steps, part_steps=params.part_steps)
 
 
 ISLAND_CODE_RE = re.compile(r"^B[0-9]+:[1-9][0-9]*x[1-9][0-9]*:[0-9]+(/[0-9]+)*$")

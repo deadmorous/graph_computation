@@ -71,9 +71,9 @@ seeds: 1..2
 #   # first). Default: none, the budget decides.
 #   box: 2x2
 #   # profiles: list of strings, optional. Which pre-run outcomes go on to runs: movers
-#   # (spaceships, bounded aperiodic, line growth, growth below max_speed with an active
-#   # interior) and fillers (growth with a still interior; spaceships with keep_spaceships); an
-#   # island is kept if any listed profile keeps it. Default: [movers].
+#   # (spaceships, with debris too, bounded aperiodic, line growth, growth below max_speed with
+#   # an active interior) and fillers (growth with a still interior; spaceships with
+#   # keep_spaceships); an island is kept if any listed profile keeps it. Default: [movers].
 #   profiles: [movers, fillers]
 #   # max_speed: number in (0, 1], optional. movers: growth with an active interior is kept
 #   # below this speed (1: the light speed). Default 0.75.
@@ -104,6 +104,14 @@ seeds: 1..2
 #   early_speed: 0.75
 #   # early_share: number in [0, 1], optional. Default 0.25.
 #   early_share: 0.25
+#   # debris_steps: integer >= 0, optional. Spaceships with debris (outcome spaceship_debris):
+#   # an island ending as bounded_aperiodic or grows_line whose frame at T does not split into
+#   # parts apart forever, each periodic alone, at least one a spaceship, is evolved again to
+#   # this step and split there (0: no analysis). Default 256.
+#   debris_steps: 256
+#   # part_steps: integer >= 1, optional. The most steps the parts of a split run alone before
+#   # each must have repeated. Default 256.
+#   part_steps: 256
 
 # protocol: mapping. How each run is measured.
 protocol:
@@ -174,9 +182,9 @@ skip_rules: [chaotic]
 #   # distance: the largest over feature groups (time series of activity, state entropy,
 #   # occupied share, extent, context entropy, spatial correlation, shift match; final-frame
 #   # values) of the mean absolute difference; global cycles are not compared; runs of spaceship
-#   # islands are similar only to runs of spaceship islands of the same period and speed.
-#   # Calibrated on tagged runs (vibe 000014, A3): at 0.1 the tagged pairs joined differ only in
-#   # their start.
+#   # islands (spaceship, spaceship_debris: of the fastest ship) are similar only to runs of
+#   # spaceship islands of the same period and speed. Calibrated on tagged runs (vibe 000014,
+#   # A3): at 0.1 the tagged pairs joined differ only in their start.
 #   delta: 0.1
 #   # keep: integer >= 0, optional. With keep_dull, at most this many similar runs per
 #   # representative are stored in dull/ (the rest only counted). Default 20.

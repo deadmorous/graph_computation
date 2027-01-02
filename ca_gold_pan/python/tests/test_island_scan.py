@@ -115,6 +115,14 @@ def test_island_slots(data_dir, tmp_path):
     assert spec.expected_runs() == (counts[2] + counts[3], False)
     again = scan_spec.ScanSpec.from_json(spec.to_json())
     assert again.hash() == spec.hash() and again.islands == spec.islands
+    # Specs of scans before A4 (vibe 000014) have no debris keys: read as no analysis, with
+    # the same hash as before.
+    assert spec.islands.params.debris_steps == 256
+    old = spec.to_json()
+    for key in ("debris_steps", "part_steps"):
+        del old["islands"]["params"][key]
+    before = scan_spec.ScanSpec.from_json(old)
+    assert before.islands.params.debris_steps == 0 and before.to_json() == old
 
 
 def test_island_scan(data_dir, tmp_path):
@@ -143,17 +151,25 @@ def test_island_scan(data_dir, tmp_path):
             o = r["seed"]
             assert r["island"] == codes[o] and r["init_name"] == "islands"
             assert r["island_outcome"] == cols["outcome"][o]
-            if r["island_outcome"] == "spaceship":
+            if r["island_outcome"] in ("spaceship", "spaceship_debris"):
                 assert (r["island_period"], r["island_dx"], r["island_dy"]) == (
                     cols["period"][o], cols["dx"][o], cols["dy"][o])
+                assert r["island_ships"] == cols["ship_codes"][o] != []
             else:
                 assert r["island_speed"] == pytest.approx(cols["growth_speed"][o])
+                assert r["island_ships"] is None
+            assert r["island_debris"] == (cols["debris_cells"][o]
+                                          if r["island_outcome"] == "spaceship_debris" else None)
+        # The rule's ships: of every island, kept or not, distinct, in ordinal order.
+        assert rule["stage1_island_ships"] == list(dict.fromkeys(
+            c for ships in cols["ship_codes"] for c in ships))
         assert sum(rule[f"stage1_island_{o}"] for o in init_islands.OUTCOMES) == len(codes)
         for o in init_islands.OUTCOMES:
             assert rule[f"stage1_island_{o}"] == cols["outcome"].count(o)
         assert rule["stage1_island_kept"] == len(kept) == rule["runs"] == rule["runs_kept"]
-    # The glider rule has a kept spaceship.
+    # The glider rule has a kept spaceship, listed among the rule's ships.
     assert any(r["island_outcome"] == "spaceship" for r in rows if r["rule"] == GLIDERS)
+    assert any(rule["stage1_island_ships"] for rule in rules if rule["rule"] == GLIDERS)
     units = [e for e in scan.events() if e["event"] == "unit"]
     assert sum(e["islands_kept"]["1"] for e in units) == len(rows)
 

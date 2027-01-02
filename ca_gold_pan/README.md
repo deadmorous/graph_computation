@@ -151,15 +151,18 @@ rules in about 7 s); they are planned as stage 0 of a scan's protocol.
 `islands` pre-runs the first islands of the rule's state count (vibe 000014, milestone A1):
 small patterns on a uniform background, enumerated up to the symmetries of the square,
 simplest first (ordinals and island codes such as `B0:2x2:10/21`); each is run exactly for T
-steps and classified (vanished, periodic, spaceship with its period and shift, bounded
-aperiodic, line growth, growth in all directions with a still or active interior), islands
+steps and classified (vanished, periodic, spaceship with its period and shift, spaceship with
+debris: parts apart forever, each periodic alone, milestone A4; bounded aperiodic, line
+growth, growth in all directions with a still or active interior), islands
 reaching a frame of an earlier one are merged into it, chaotic growth is stopped early
 (step 24), and profiles (`movers`, `fillers`) say which go on to full runs. The budget
 (number of islands) is mandatory: it sets the cost (about 0.1 s per 1000 islands of 5
 states). Definitions: [doc/init-islands.md](doc/init-islands.md). In scans, the description
 key `islands` (in place of `inits` and `seeds`, at the top level or in a stage) makes an
 island stage: its slots are the islands, seeds their ordinals, recipe `islands`; only the
-islands a profile keeps get runs (milestone A2; see "Islands in scans" there).
+islands a profile keeps get runs (milestone A2; see "Islands in scans" there). Ships are
+recorded as island codes in the phase of the smallest box (`island_ships` of runs,
+`stage<k>_island_ships` per rule, of all islands), usable as Playground recipes.
 
 ### Scans
 
@@ -232,7 +235,8 @@ ca_gold_pan show --run my-scan:1234               # replay run 1234 of the scan
   "Similar runs"): in index order, a run within distance `delta` of an earlier
   representative is dropped with `dull_reason` `similar` and `similar_to` (the
   representative's run index); representatives count them in `similar_runs`. Runs of
-  spaceship islands are similar only to spaceships of the same period and speed. With
+  spaceship islands (with debris too, by the fastest ship) are similar only to spaceships of
+  the same period and speed. With
   `keep_dull`, at most `keep` (20) per representative go to `dull/`, the rest are counted
   (`dull_similar` in the per-rule table).
 - **Per-rule table:** each unit also writes `rules/u<8 digits>.parquet`, a row per rule slot
@@ -475,7 +479,9 @@ ca_gold_pan ui --port 8800 --no-browser
   *Playground*: any
   rule code from any stored recipe, or from one island: an island code (e.g. `B1:3x2:021/211`,
   as in the `island` column) in the recipe field makes its recipe (as `recipe island`, in the
-  scratch store until marked or saved); tables without a sort and without their own ORDER BY
+  scratch store until marked or saved); `#/play?rule=R&recipe=X[&size=S][&seed=N]` fills it
+  in and shows it at once (the run view links each of an island's ships, `island_ships`, to
+  it at the run's size); tables without a sort and without their own ORDER BY
   are ordered by (scan, run_index), so the run view's j / k follow the table; *Editor* (`#/edit`, vibe 000009): an initial state of N
   states on a torus, painted with a square or round pencil (1–500 cells; left button the
   primary state, right button the secondary, chosen on the palette), zoomed with the wheel

@@ -414,10 +414,11 @@ ISLANDS = (
     Field("box", "WxH", "No island past this box in the enumeration order (by area, squarer "
           "first). Default: none, the budget decides.", "2x2", _parse_box, required=False),
     Field("profiles", "list of strings",
-          "Which pre-run outcomes go on to runs: movers (spaceships, bounded aperiodic, line "
-          "growth, growth below max_speed with an active interior) and fillers (growth with a "
-          "still interior; spaceships with keep_spaceships); an island is kept if any listed "
-          "profile keeps it. Default: [movers].", ["movers", "fillers"], _parse_profiles,
+          "Which pre-run outcomes go on to runs: movers (spaceships, with debris too, bounded "
+          "aperiodic, line growth, growth below max_speed with an active interior) and fillers "
+          "(growth with a still interior; spaceships with keep_spaceships); an island is kept "
+          "if any listed profile keeps it. Default: [movers].", ["movers", "fillers"],
+          _parse_profiles,
           required=False),
     Field("max_speed", "number in (0, 1]", "movers: growth with an active interior is kept "
           "below this speed (1: the light speed). Default 0.75.", 0.75, _parse_speed,
@@ -444,6 +445,13 @@ ISLANDS = (
           required=False),
     Field("early_share", "number in [0, 1]", "Default 0.25.", 0.25, _parse_share,
           required=False),
+    Field("debris_steps", "integer >= 0", "Spaceships with debris (outcome spaceship_debris): "
+          "an island ending as bounded_aperiodic or grows_line whose frame at T does not split "
+          "into parts apart forever, each periodic alone, at least one a spaceship, is evolved "
+          "again to this step and split there (0: no analysis). Default 256.", 256,
+          _parse_count0, required=False),
+    Field("part_steps", "integer >= 1", "The most steps the parts of a split run alone before "
+          "each must have repeated. Default 256.", 256, _parse_steps, required=False),
 )
 
 SIMILAR = (
@@ -451,8 +459,9 @@ SIMILAR = (
           "Two runs are similar if their distance is at most delta. The distance: the largest "
           "over feature groups (time series of activity, state entropy, occupied share, extent, "
           "context entropy, spatial correlation, shift match; final-frame values) of the mean "
-          "absolute difference; global cycles are not compared; runs of spaceship islands are "
-          "similar only to runs of spaceship islands of the same period and speed. Calibrated "
+          "absolute difference; global cycles are not compared; runs of spaceship islands "
+          "(spaceship, spaceship_debris: of the fastest ship) are similar only to runs of "
+          "spaceship islands of the same period and speed. Calibrated "
           "on tagged runs (vibe 000014, A3): at 0.1 the tagged pairs joined differ only in "
           "their start.", 0.1, _parse_speed),
     Field("keep", "integer >= 0",
@@ -913,6 +922,8 @@ class IslandStage:
     def to_json(self) -> dict:
         params = dataclasses.asdict(self.params)
         params["profiles"] = list(params["profiles"])
+        if not params["debris_steps"]:      # as scans before A4 (vibe 000014): same hash
+            del params["debris_steps"], params["part_steps"]
         return {"budget": self.budget, "box": list(self.box) if self.box else None,
                 "params": params, "counts": [list(x) for x in self.counts]}
 
@@ -920,6 +931,7 @@ class IslandStage:
     def from_json(data: dict) -> IslandStage:
         params = dict(data["params"])
         params["profiles"] = tuple(params["profiles"])
+        params.setdefault("debris_steps", 0)    # scans before A4 had no debris analysis
         return IslandStage(budget=data["budget"],
                            box=tuple(data["box"]) if data["box"] else None,
                            params=islands_mod.PreRunParams(**params),

@@ -708,11 +708,11 @@ code. Line growers, fillers and methuselahs are not objects with an engine; thei
 (growth speed, interior change, lifetime, the objects they settle into) may still be rows.
 A4 prepares this: ships in the same canonical phase and code format as future objects.
 
-### A4 in detail (plan, proposed 2027-01-02; not yet approved)
+### A4 in detail (plan, approved by the user 2027-01-02)
 
 Why: a spaceship is detected only when the whole pattern repeats shifted. A ship that
-leaves debris behind is labelled by the rest of its pattern. In the A3 rerun of `islands-5s`:
-run 39823 (the fat worm, period 6, shift 6, with 2 still pixels) ended as `grows_line`;
+leaves debris behind is labelled by the rest of its pattern. In the A3 rerun of
+`islands-examples` (corrected 2027-01-02: not `islands-5s`): run 39823 (the fat worm, period 6, shift 6, with 2 still pixels) ended as `grows_line`;
 run 39915 (a new ship, period 21, shift 21, with 2 still dominoes) also `grows_line`, and
 after the revision it became similar to a filler, because the spaceship kind protects only
 pre-run outcome `spaceship`. Kept runs of `islands-5s` with outcomes that may hide such
@@ -794,7 +794,7 @@ Decisions (user, 2027-01-02): a new outcome `spaceship_debris` (step 6); extract
 the phase of the smallest box (step 7), first as runs of their own, then (revised) as island
 codes in columns.
 
-### A4 implementation (plan, proposed 2027-01-02; not yet approved)
+### A4 implementation (plan, approved by the user 2027-01-02)
 
 Numbers from the A3 revision of the scans: the candidates (pre-run outcomes
 `bounded_aperiodic`, `grows_line`, all islands, kept or not) are 5186 + 4628 over the 30000
@@ -890,3 +890,31 @@ from its code in the Playground, orbiting the torus.
 
 Not in A4: puffers; ships beside growing debris; parts of the split as a way to explain
 other outcomes (several oscillators without a ship stay as they are).
+
+### A4 result (implemented 2027-01-02)
+
+- `ca::init_islands`: outcome `spaceship_debris`; `split_debris` (parts linked at distance
+  2 or less, run alone in step, merged when within 2 cells, apart forever by a gap along an
+  axis over a common period); `canonical`; options `debris_steps`, `part_steps` (256 each);
+  result fields `ships`, `ship_islands`, `debris_cells`; `spaceship` islands record their
+  own ship too. Definitions: `ca_gold_pan/doc/init-islands.md`, "Spaceships with debris".
+- Changes against the plan, for the cost: a merge reruns only the merged part (the other
+  parts' runs stay valid); a repeated part is not stepped any more (its frames follow from
+  its cycle); a part alone growing past 2 c + 64 cells (c the frame's cells) gives up (a
+  puffer's engine rebuilding its trail); frames of more than 4096 cells are not split (a
+  pattern whose growth turns two-dimensional after T, e.g. 365 × 361 cells at step 256).
+  Measured on rules of `islands-5s` with candidates: about 2 ms per candidate island (at
+  first up to 365 ms for such patterns); the dry-run estimates are unchanged (0:00:32
+  `islands-examples`, 0:05:08 `islands-5s`).
+- Checks: islands of runs 39823 (`B3:2x2:11/22`) and 39915 (`B3:4x1:1022`) of rule
+  `4n:000000001033300300310----` are `spaceship_debris` (period 6, debris 2 cells; period 21,
+  shift 21, debris 4 cells), two more islands of the rule give the ship of 39915, whose code
+  alone is a `spaceship`; the ship of 19237062 stays whole when split in two halves.
+- Scans: run columns `island_ships` (list of codes; registry shape `list`, new) and
+  `island_debris`; per-rule `stage<k>_island_ships` and `stage<k>_island_spaceship_debris`;
+  `spaceship_debris` of the spaceship kind in similar runs; specs without `debris_steps`
+  (scans before A4) read as `debris_steps: 0` with their hash unchanged. Web UI:
+  `#/play?rule=...&recipe=...&size=...` shows at once; the run view links each ship of
+  `island_ships` to it at the run's size.
+- Experiment descriptions `islands-examples`, `islands-5s` unchanged (the defaults apply);
+  to be rerun by the user.

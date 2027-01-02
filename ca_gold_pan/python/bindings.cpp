@@ -389,7 +389,8 @@ auto pre_run_islands(std::string_view code, const std::vector<std::string>& isla
                      uint32_t interior_depth, double still_share, uint32_t merge_cells,
                      const std::vector<std::string>& profiles, double max_speed,
                      bool keep_spaceships, uint32_t early_step,
-                     std::optional<double> early_speed, double early_share) -> nb::dict
+                     std::optional<double> early_speed, double early_share,
+                     uint32_t debris_steps, uint32_t part_steps) -> nb::dict
 {
     namespace ii = ca::init_islands;
     auto rule = ca::parse_rule_code(code);
@@ -417,7 +418,8 @@ auto pre_run_islands(std::string_view code, const std::vector<std::string>& isla
                                      .still_share = still_share, .merge_cells = merge_cells,
                                      .early_step = early_step,
                                      .early_speed = early_speed.value_or(max_speed),
-                                     .early_share = early_share};
+                                     .early_share = early_share,
+                                     .debris_steps = debris_steps, .part_steps = part_steps};
     auto results = std::vector<ii::PreRunResult>{};
     {
         auto no_gil = nb::gil_scoped_release{};
@@ -429,8 +431,15 @@ auto pre_run_islands(std::string_view code, const std::vector<std::string>& isla
     auto into = nb::list{}, root = nb::list{}, width = nb::list{}, height = nb::list{};
     auto cells = nb::list{}, speed = nb::list{}, interior = nb::list{};
     auto steps_run = nb::list{};
+    auto ships = nb::list{}, debris = nb::list{}, ship_codes = nb::list{};
     for (const auto& r : results)
     {
+        ships.append(r.ships);
+        debris.append(r.debris_cells);
+        auto codes = nb::list{};
+        for (const auto& ship : r.ship_islands)
+            codes.append(ii::island_code(ship, rule.state_count));
+        ship_codes.append(codes);
         outcome.append(std::string{ii::outcome_name(r.outcome)});
         kept.append(std::ranges::any_of(ps, [&](const auto& p) { return ii::kept(p, r); }));
         period.append(r.period);
@@ -461,6 +470,9 @@ auto pre_run_islands(std::string_view code, const std::vector<std::string>& isla
     result["growth_speed"] = speed;
     result["interior_change"] = interior;
     result["steps_run"] = steps_run;
+    result["ships"] = ships;
+    result["debris_cells"] = debris;
+    result["ship_codes"] = ship_codes;
     return result;
 }
 
@@ -635,11 +647,13 @@ released while running; Ctrl+C stops the batch.)");
           "still_share"_a = 0.05, "merge_cells"_a = 1024,
           "profiles"_a = std::vector<std::string>{"movers"}, "max_speed"_a = 0.75,
           "keep_spaceships"_a = false, "early_step"_a = 24, "early_speed"_a = nb::none(),
-          "early_share"_a = 0.25,
-          "Exact pre-runs of islands (codes) under a rule, with merging and the early "
-          "stop (early_speed defaults to max_speed): a dict of columns (outcome, kept: by "
-          "any of the profiles, period, dx, dy, found_step, merged_into, merged_root, "
-          "width, height, cells, growth_speed, interior_change, steps_run).");
+          "early_share"_a = 0.25, "debris_steps"_a = 256, "part_steps"_a = 256,
+          "Exact pre-runs of islands (codes) under a rule, with merging, the early "
+          "stop (early_speed defaults to max_speed) and spaceships with debris "
+          "(debris_steps 0: off): a dict of columns (outcome, kept: by any of the "
+          "profiles, period, dx, dy, found_step, merged_into, merged_root, width, height, "
+          "cells, growth_speed, interior_change, steps_run, ships, debris_cells, "
+          "ship_codes: a list of island codes per island).");
     m.def("read_rule_file", &read_rule_file, "path"_a,
           "The rule code of a .rul file (count_self is not stored there: false).");
 }

@@ -578,6 +578,14 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
             u.ctx.stroke(); u.ctx.restore();
           }] },
         }, [xs, v], holder));
+      } else if (name === "island_ships" && Array.isArray(v)) {
+        // The island's ships as links to the playground (a new tab), at this run's size.
+        scalars.push([name, el("span", {}, ...v.flatMap((code, i) => [i ? " " : "", el("a", {
+          href: "/#/play?" + new URLSearchParams({ rule: meta.rule, recipe: code,
+                                                  size: `${meta.width}x${meta.height}` }),
+          target: "_blank", class: "mono",
+          title: `${code}\nThe ship alone in the playground (a new tab)` },
+          `ship ${code.split(":")[1]}`)]))]);
       } else scalars.push([name, v]);
     }
   }
@@ -587,7 +595,8 @@ export async function renderRun(root, { scan = null, index = null, key = null, p
     el("p", { class: "dim" }, "Time series per time bin (plotted at each bin's last step); the yellow line is the viewer's step."),
     chartsBox,
     el("table", { class: "metrics-table", style: "margin-top: 8px" },
-       scalars.map(([k, v]) => el("tr", {}, el("td", {}, k), el("td", {}, formatValue(v))))))
+       scalars.map(([k, v]) => el("tr", {}, el("td", {}, k),
+                                  el("td", {}, v instanceof Node ? v : formatValue(v))))))
     : el("div", { class: "panel dim" }, "No metrics: this trajectory is not a written run of a scan.");
 
   // ---- layout

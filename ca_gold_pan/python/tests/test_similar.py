@@ -73,6 +73,9 @@ def test_kinds():
     assert similar.distances(g, 4, np.array([5]))[0] == 0          # (0, 6) and (6, 0)
     assert similar.distances(g, 6, np.array([7]))[0] == 0          # two non-spaceships
     assert similar.representatives(g, 0.1).tolist() == [0, 0, 2, 3, 4, 4, 6, 6]
+    # A ship with debris is of the kind of its fastest ship alone.
+    assert similar.kind_key("spaceship_debris", 6, 0, -6) == similar.kind_key("spaceship", 6, 6, 0)
+    assert similar.kind_key("spaceship_debris", 6, 0, 6) != similar.kind_key("grows_line", *[None] * 3)
     # Without island columns (random fills) all runs may be similar.
     assert similar.representatives(similar.groups(columns(3)), 0.1).tolist() == [0, 0, 0]
 

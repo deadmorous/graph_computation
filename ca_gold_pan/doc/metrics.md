@@ -400,7 +400,8 @@ reduced to **representatives**.
 - **Kinds.** From the island columns of island stages: runs of spaceship islands are similar
   only to runs of spaceship islands of the same period and speed (the shift up to rotation
   and mirroring, so rotated or mirrored copies of one ship are similar), never to runs of
-  other islands. A small ship on a large field changes the metrics little, so without this
+  other islands. A spaceship with debris (`spaceship_debris`) is of the kind of its fastest
+  ship, so it may be similar to the same ship alone or with other debris. A small ship on a large field changes the metrics little, so without this
   rule different ships, or a ship and a run that stays mostly background, could be similar.
   Runs without an island (random fills) are all of one kind.
 - **Representatives**, greedily in index order (for islands: simplest island first): a run

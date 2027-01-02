@@ -6,7 +6,7 @@
 # checks this file against the columns the code produces.
 #
 # type: str, bool, i64, u64, f64 (null allowed: NaN, not measured, not applicable).
-# shape: scalar, time_bins, state_count, or a fixed length.
+# shape: scalar, time_bins, state_count, a fixed length, or list (any length).
 # bins: for shape time_bins: pooled (counted over every step of a time bin) or sampled
 #   (measured at the bin's last frame); see "Time bins" in the plan.
 # metric: the metric (ca::metrics) producing the column; absent for run-spec columns.
@@ -525,28 +525,28 @@
   shape: scalar
   status: active
   since: 2026-12-31
-  doc: "The outcome of the island's pre-run (ca_gold_pan/doc/init-islands.md: spaceship, bounded_aperiodic, grows_line, grows_still_interior, grows_active_interior; those a profile keeps); null for other runs."
+  doc: "The outcome of the island's pre-run (ca_gold_pan/doc/init-islands.md: spaceship, spaceship_debris, bounded_aperiodic, grows_line, grows_still_interior, grows_active_interior; those a profile keeps); null for other runs."
 - id: 66
   name: island_period
   type: i64
   shape: scalar
   status: active
   since: 2026-12-31
-  doc: "The period of the island's pre-run outcome if it repeats (spaceship); null otherwise."
+  doc: "The period of the island's pre-run outcome if it repeats (spaceship), or of its fastest ship (spaceship_debris); null otherwise."
 - id: 67
   name: island_dx
   type: i64
   shape: scalar
   status: active
   since: 2026-12-31
-  doc: "The shift in x per period of a spaceship found by the island's pre-run; null otherwise."
+  doc: "The shift in x per period of a spaceship found by the island's pre-run (spaceship_debris: of its fastest ship); null otherwise."
 - id: 68
   name: island_dy
   type: i64
   shape: scalar
   status: active
   since: 2026-12-31
-  doc: "The shift in y per period of a spaceship found by the island's pre-run; null otherwise."
+  doc: "The shift in y per period of a spaceship found by the island's pre-run (spaceship_debris: of its fastest ship); null otherwise."
 - id: 69
   name: island_speed
   type: f64
@@ -568,3 +568,17 @@
   status: active
   since: 2026-12-31
   doc: "For a kept run (a representative), how many runs were dropped as similar to it, including those beyond the cap of dull/ (only counted); null for dropped runs. In the output of scans with similar only."
+- id: 72
+  name: island_ships
+  type: str
+  shape: list
+  status: active
+  since: 2027-01-02
+  doc: "The ships of the island's pre-run as island codes, distinct, each in the phase of the smallest box (ca_gold_pan/doc/init-islands.md): one for spaceship, one or more for spaceship_debris; null otherwise. Usable as Playground recipes."
+- id: 73
+  name: island_debris
+  type: i64
+  shape: scalar
+  status: active
+  since: 2027-01-02
+  doc: "For spaceship_debris: the cells of the parts that are not ships in the frame that was split; null otherwise."

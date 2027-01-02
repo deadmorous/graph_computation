@@ -61,10 +61,11 @@ def _matrix(column, name: str) -> np.ndarray:
 
 def kind_key(outcome, period, dx, dy) -> tuple:
     """A run's kind from its island columns: a spaceship island by its period and speed (the
-    shift up to rotation and mirroring), any other island, or no island (outcome None)."""
+    shift up to rotation and mirroring; with debris, of its fastest ship: the same kind as the
+    ship alone), any other island, or no island (outcome None)."""
     if outcome is None:
         return ()
-    if outcome == "spaceship":
+    if outcome in ("spaceship", "spaceship_debris"):
         return ("spaceship", int(period), *sorted((abs(int(dx)), abs(int(dy)))))
     return ("island",)
 

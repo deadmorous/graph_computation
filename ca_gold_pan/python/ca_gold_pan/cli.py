@@ -173,7 +173,8 @@ def cmd_islands(args: argparse.Namespace) -> int:
         profiles=tuple(x.strip() for x in args.profile.split(",") if x.strip()),
         max_speed=args.max_speed, keep_spaceships=args.keep_spaceships,
         early_step=args.early_step, early_speed=args.early_speed,
-        early_share=args.early_share)
+        early_share=args.early_share, debris_steps=args.debris_steps,
+        part_steps=args.part_steps)
     box = init_islands.parse_box(args.box) if args.box else None
     report = init_islands.pre_run(args.code, args.budget, box, params)
     if args.json:
@@ -950,6 +951,14 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--early-share", type=float, default=0.25,
                    help="the share of changed interior cells above which the early stop "
                         "applies (0.25)")
+    p.add_argument("--debris-steps", type=int, default=256,
+                   help="spaceships with debris: an island ending as bounded_aperiodic or "
+                        "grows_line whose frame at T does not split into parts apart "
+                        "forever is evolved again to this step and split there (0: no "
+                        "analysis; 256)")
+    p.add_argument("--part-steps", type=int, default=256,
+                   help="the most steps the parts of a split run alone before each must "
+                        "have repeated (256)")
     p.add_argument("--all", action="store_true",
                    help="also list every island (JSON lines), not only the kept ones")
     p.add_argument("--json", action="store_true",

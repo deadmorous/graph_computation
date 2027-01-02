@@ -56,6 +56,11 @@ auto parse_island_code(std::string_view code, uint8_t state_count) -> Island;
 /// `std::invalid_argument` if the box does not fit.
 auto place(const Island& island, uint8_t state_count, Size size) -> std::vector<State>;
 
+/// The island in its canonical form: of its views under the 8 symmetries of the
+/// square those with `width >= height`, the one whose offsets (row by row) are
+/// lexicographically smallest; the form the enumeration uses.
+auto canonical(const Island& island) -> Island;
+
 
 /// A bounding box, `width >= height` in the enumeration.
 struct Box final
@@ -98,6 +103,8 @@ enum class Outcome : uint8_t
     Vanished,             ///< the field became uniform
     Periodic,             ///< still life or oscillator: repeats in place
     Spaceship,            ///< repeats shifted
+    SpaceshipDebris,      ///< splits into parts apart forever, each periodic alone,
+                          ///< at least one of them a spaceship
     BoundedAperiodic,     ///< no repeat, the box grew by less than `growth` both ways
     GrowsLine,            ///< the width or the height grew by `growth` or more, not both
     GrowsStillInterior,   ///< both grew; the interior is still (at most
@@ -149,6 +156,26 @@ struct PreRunOptions final
 
     /// The share of changed interior cells above which the early stop applies.
     double early_share{0.25};
+
+    /// Spaceships with debris: an island ending as BoundedAperiodic or GrowsLine
+    /// whose frame at T does not split (`split_debris`) is evolved again to this
+    /// step and split there (if above T); 0 turns the analysis off.
+    uint32_t debris_steps{256};
+
+    /// The most steps the parts of a split run alone before each must have
+    /// repeated.
+    uint32_t part_steps{256};
+};
+
+/// A spaceship found as a part of a split frame: its period and shift per period,
+/// and the ship as an island in the phase with the smallest box area (ties: fewer
+/// cells, then the earlier phase), canonical.
+struct Ship final
+{
+    uint32_t period{};
+    int32_t dx{};
+    int32_t dy{};
+    Island island;
 };
 
 /// The result of the pre-run of one island.
@@ -159,12 +186,22 @@ struct PreRunResult final
     /// The period: of the repeat for Periodic and Spaceship; 0 otherwise.
     uint32_t period{};
 
-    /// The shift per period of a spaceship.
+    /// The shift per period of a spaceship (for SpaceshipDebris, period and shift
+    /// are of the fastest ship: largest max(|dx|, |dy|) / period, the first of
+    /// equals).
     int32_t dx{};
     int32_t dy{};
 
+    /// Spaceship, SpaceshipDebris: the number of ship parts (1 for Spaceship), the
+    /// distinct ships in the order found (as `Ship::island`), and for
+    /// SpaceshipDebris the cells of the other parts in the frame that was split.
+    uint32_t ships{};
+    std::vector<Island> ship_islands;
+    uint32_t debris_cells{};
+
     /// The step at which the outcome was seen: when the field became uniform,
-    /// when the repeat (or merge) was found, else T.
+    /// when the repeat (or merge) was found, the step of the frame that was split
+    /// (SpaceshipDebris), else T.
     uint32_t found_step{};
 
     /// For Merged: the ordinal of the earlier island whose frame was reached,
@@ -173,7 +210,8 @@ struct PreRunResult final
     int64_t merged_into{-1};
     int64_t merged_root{-1};
 
-    /// The box and the count of non-background cells of the last frame.
+    /// The box and the count of non-background cells of the last frame (of the
+    /// frame that was split for SpaceshipDebris).
     uint32_t width{};
     uint32_t height{};
     uint32_t cells{};
@@ -217,6 +255,39 @@ struct Frame final
 /// The frame after `steps` steps of exact evolution (no merging, no early end);
 /// for tests and for showing an island.
 auto evolve(const SumRule& rule, const Island& island, uint32_t steps) -> Frame;
+
+
+/// Frames with more cells other than the background are not split (the cost of
+/// running big parts alone; frames of ships with debris are small).
+constexpr auto split_cell_limit = size_t{4096};
+
+/// A frame split into parts that stay apart forever on the plane.
+struct Debris final
+{
+    /// The parts that are spaceships, in the order of the parts (the first cell
+    /// of each, row by row); equal ships appear as often as they occur.
+    std::vector<Ship> ships;
+
+    /// The number of parts, and the cells of the parts that are not ships.
+    uint32_t parts{};
+    uint32_t debris_cells{};
+};
+
+/// Splits a frame (vibe 000014, A4; ca_gold_pan/doc/init-islands.md): the
+/// initial parts are the groups of cells other than the background linked at
+/// Chebyshev distance 2 or less; all parts run alone, in step, and two parts
+/// coming within 2 cells of each other are merged and the run restarts from the
+/// frame (parts farther apart do not interact, so the parts' runs are the real
+/// evolution). When every part has repeated (shifted or not; a part that
+/// vanishes counts as repeated), each pair must be apart forever: along some
+/// axis their boxes are at least 3 cells apart at every step of a common
+/// period, and their relative shift over it does not shrink the gap. No result
+/// with fewer than 2 parts, without a ship, if a part has not repeated within
+/// `part_steps` steps, if a part alone grows past 2 c + 64 cells (c the frame's
+/// cells; a puffer's engine rebuilding its trail), if a common period exceeds
+/// 4 `part_steps`, or if the frame has more than `split_cell_limit` cells.
+auto split_debris(const SumRule& rule, const Frame& frame, uint32_t part_steps = 256)
+    -> std::optional<Debris>;
 
 
 /// Which pre-run outcomes go on to full runs.

@@ -15,8 +15,11 @@
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <format>
 #include <limits>
+#include <memory>
+#include <numeric>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
@@ -534,6 +537,417 @@ auto offset_at(const Frame& f, int32_t x, int32_t y) -> State
     return f.offsets[size_t(y - f.y) * f.width + size_t(x - f.x)];
 }
 
+
+// ---- Spaceships with debris (vibe 000014, A4) -------------------------------------
+
+/// A frame as an island (its box is minimal: the frames of a Plane are).
+auto frame_island(const Frame& f) -> Island
+{ return {f.background, f.width, f.height, f.offsets}; }
+
+/// The ship of a cycle of frames: the phase with the smallest box area (ties:
+/// fewer cells, then the earlier phase), canonical.
+auto ship_island(std::span<const Frame> cycle) -> Island
+{
+    auto cells = [](const Frame& f) {
+        return std::ranges::count_if(f.offsets, [](State o) { return o != 0; });
+    };
+    const Frame* best = nullptr;
+    for (const auto& f : cycle)
+    {
+        if (f.offsets.empty())
+            continue;
+        if (!best)
+        {
+            best = &f;
+            continue;
+        }
+        auto a = uint64_t{f.width} * f.height, b = uint64_t{best->width} * best->height;
+        if (a < b || (a == b && cells(f) < cells(*best)))
+            best = &f;
+    }
+    if (!best)
+        throw std::logic_error("ca::init_islands: a ship cycle without cells");
+    return canonical(frame_island(*best));
+}
+
+/// The groups of a frame's cells other than 0 linked at Chebyshev distance 2 or
+/// less, each as the positions of its cells in the frame's box, in the order of
+/// their first cell row by row.
+auto cell_groups(const Frame& f) -> std::vector<std::vector<std::pair<int32_t, int32_t>>>
+{
+    auto w = int32_t(f.width), h = int32_t(f.height);
+    auto label = std::vector<int32_t>(f.offsets.size(), -1);
+    auto groups = std::vector<std::vector<std::pair<int32_t, int32_t>>>{};
+    auto stack = std::vector<std::pair<int32_t, int32_t>>{};
+    for (int32_t y=0; y<h; ++y)
+        for (int32_t x=0; x<w; ++x)
+        {
+            auto i = size_t(y) * w + x;
+            if (f.offsets[i] == 0 || label[i] >= 0)
+                continue;
+            auto g = int32_t(groups.size());
+            groups.emplace_back();
+            label[i] = g;
+            stack.push_back({x, y});
+            while (!stack.empty())
+            {
+                auto [cx, cy] = stack.back();
+                stack.pop_back();
+                groups.back().push_back({cx, cy});
+                for (auto ny=std::max(0, cy - 2); ny<=std::min(h - 1, cy + 2); ++ny)
+                    for (auto nx=std::max(0, cx - 2); nx<=std::min(w - 1, cx + 2); ++nx)
+                    {
+                        auto j = size_t(ny) * w + nx;
+                        if (f.offsets[j] != 0 && label[j] < 0)
+                        {
+                            label[j] = g;
+                            stack.push_back({nx, ny});
+                        }
+                    }
+            }
+        }
+    return groups;
+}
+
+/// A frame seen shifted by (dx, dy).
+struct View final
+{
+    const Frame* frame{};
+    int32_t dx{};
+    int32_t dy{};
+};
+
+/// Whether two frames (positions in the same coordinates, after their shifts) have
+/// cells within Chebyshev distance 2 of each other.
+auto near(View va, View vb) -> bool
+{
+    if (va.frame->offsets.empty() || vb.frame->offsets.empty())
+        return false;
+    auto a = Frame{.x = va.frame->x + va.dx, .y = va.frame->y + va.dy,
+                   .width = va.frame->width, .height = va.frame->height};
+    auto b = Frame{.x = vb.frame->x + vb.dx, .y = vb.frame->y + vb.dy,
+                   .width = vb.frame->width, .height = vb.frame->height};
+    if (a.x > b.x + int32_t(b.width) + 1 || b.x > a.x + int32_t(a.width) + 1
+        || a.y > b.y + int32_t(b.height) + 1 || b.y > a.y + int32_t(a.height) + 1)
+        return false;
+    auto small = va.frame->offsets.size() <= vb.frame->offsets.size();
+    const auto& s = small ? a : b;
+    const auto& so = small ? va.frame->offsets : vb.frame->offsets;
+    const auto& o = small ? b : a;
+    const auto& oo = small ? vb.frame->offsets : va.frame->offsets;
+    auto other_at = [&](int32_t x, int32_t y) -> bool {
+        if (x < o.x || y < o.y || x >= o.x + int32_t(o.width) || y >= o.y + int32_t(o.height))
+            return false;
+        return oo[size_t(y - o.y) * o.width + size_t(x - o.x)] != 0;
+    };
+    for (uint32_t y=0; y<s.height; ++y)
+        for (uint32_t x=0; x<s.width; ++x)
+        {
+            if (so[size_t(y) * s.width + x] == 0)
+                continue;
+            auto ax = s.x + int32_t(x), ay = s.y + int32_t(y);
+            for (auto dy=-2; dy<=2; ++dy)
+                for (auto dx=-2; dx<=2; ++dx)
+                    if (other_at(ax + dx, ay + dy))
+                        return true;
+        }
+    return false;
+}
+
+/// A hash of a frame's background and pattern, free of its position.
+auto pattern_hash(const Frame& f) -> uint64_t
+{
+    auto h = mix64((uint64_t{f.background} << 48) | (uint64_t{f.width} << 24) | f.height);
+    auto n = f.offsets.size();
+    auto i = size_t{0};
+    for (; i+8<=n; i+=8)
+    {
+        auto word = uint64_t{};
+        std::memcpy(&word, f.offsets.data() + i, 8);
+        h = mix64(h ^ word);
+    }
+    for (; i<n; ++i)
+        h = mix64(h ^ f.offsets[i]);
+    return h;
+}
+
+/// One part of a split running alone: its frames in the coordinates of the
+/// frame that was split, and its repeat once found (translation only, so the
+/// period is the true one).
+class PartRun final
+{
+public:
+    PartRun(const SumRule& rule, std::span<const State> uniform, const Island& island,
+            int32_t x, int32_t y, uint32_t steps) :
+        plane_{rule, uniform, island, steps}, x_{x}, y_{y}
+    { record(0); }
+
+    /// Step t: once repeated, the part is not stepped: its frames follow from the
+    /// cycle.
+    auto step(uint32_t t) -> void
+    {
+        if (repeated_)
+            return;
+        plane_.step();
+        record(t);
+    }
+
+    auto repeated() const -> bool
+    { return repeated_; }
+
+    /// The cells other than 0 of the last frame.
+    auto cells() const -> size_t
+    { return cells_; }
+
+    auto vanished() const -> bool
+    { return vanished_; }
+
+    auto ship() const -> bool
+    { return repeated_ && !vanished_ && (dx_ != 0 || dy_ != 0); }
+
+    /// The frame at step t (from the cycle after the repeat).
+    auto view(uint64_t t) const -> View
+    {
+        if (t < frames_.size())
+            return {&frames_[t], 0, 0};
+        auto k = int32_t((t - t1_) / period_);
+        return {&frames_[t1_ + (t - t1_) % period_], k * dx_, k * dy_};
+    }
+
+    auto first() const -> const Frame&
+    { return frames_.front(); }
+
+    auto period() const -> uint32_t
+    { return period_; }
+
+    auto dx() const -> int32_t
+    { return dx_; }
+
+    auto dy() const -> int32_t
+    { return dy_; }
+
+    auto cycle() const -> std::span<const Frame>
+    { return std::span{frames_}.subspan(t1_, period_); }
+
+    /// The box [x0, x1) x [y0, y1) at step s (at or after the repeat began).
+    auto box_at(uint64_t s) const -> std::array<int64_t, 4>
+    {
+        auto k = int64_t((s - t1_) / period_);
+        const auto& f = frames_[t1_ + (s - t1_) % period_];
+        auto x0 = int64_t{f.x} + k * dx_, y0 = int64_t{f.y} + k * dy_;
+        return {x0, y0, x0 + f.width, y0 + f.height};
+    }
+
+private:
+    auto record(uint32_t t) -> void
+    {
+        auto f = plane_.frame();
+        f.x += x_;
+        f.y += y_;
+        cells_ = size_t(std::ranges::count_if(f.offsets, [](State o) { return o != 0; }));
+        if (!repeated_)
+        {
+            if (plane_.empty())
+            {
+                repeated_ = vanished_ = true;
+                t1_ = t;
+                period_ = 1;
+            }
+            else
+            {
+                auto h = pattern_hash(f);
+                auto [lo, hi] = seen_.equal_range(h);
+                for (auto it=lo; it!=hi; ++it)
+                {
+                    const auto& e = frames_[it->second];
+                    if (e.background == f.background && e.width == f.width
+                        && e.height == f.height && e.offsets == f.offsets)
+                    {
+                        repeated_ = true;
+                        t1_ = it->second;
+                        period_ = t - t1_;
+                        dx_ = f.x - e.x;
+                        dy_ = f.y - e.y;
+                        break;
+                    }
+                }
+                seen_.emplace(h, t);
+            }
+        }
+        frames_.push_back(std::move(f));
+    }
+
+    Plane plane_;
+    int32_t x_;
+    int32_t y_;
+    std::vector<Frame> frames_;
+    std::unordered_multimap<uint64_t, uint32_t> seen_;
+    size_t cells_{};
+    bool repeated_{};
+    bool vanished_{};
+    uint32_t t1_{};
+    uint32_t period_{};
+    int32_t dx_{};
+    int32_t dy_{};
+};
+
+/// Whether two repeating parts stay apart forever from step s on: along an axis,
+/// in one order, a gap of at least 3 cells at every step of a common period, and
+/// a relative shift over it that does not shrink the gap.
+auto apart_forever(const PartRun& a, const PartRun& b, uint64_t s, uint64_t limit) -> bool
+{
+    auto l = std::lcm(uint64_t{a.period()}, uint64_t{b.period()});
+    if (l > limit)
+        return false;
+    auto ka = int64_t(l / a.period()), kb = int64_t(l / b.period());
+    auto drift_x = kb * b.dx() - ka * a.dx();    // of b relative to a
+    auto drift_y = kb * b.dy() - ka * a.dy();
+    // ok[0]: b right of a, [1]: b left of a, [2]: b below a, [3]: b above a.
+    auto ok = std::array{drift_x >= 0, drift_x <= 0, drift_y >= 0, drift_y <= 0};
+    for (auto t=s; t<s+l && std::ranges::any_of(ok, std::identity{}); ++t)
+    {
+        auto [ax0, ay0, ax1, ay1] = a.box_at(t);
+        auto [bx0, by0, bx1, by1] = b.box_at(t);
+        // Cells at least 3 apart: the first cell of one is at least 3 past the
+        // last cell (x1 - 1) of the other.
+        ok[0] = ok[0] && bx0 - ax1 >= 2;
+        ok[1] = ok[1] && ax0 - bx1 >= 2;
+        ok[2] = ok[2] && by0 - ay1 >= 2;
+        ok[3] = ok[3] && ay0 - by1 >= 2;
+    }
+    return std::ranges::any_of(ok, std::identity{});
+}
+
+auto split_frame(const SumRule& rule, std::span<const State> uniform, const Frame& frame,
+                 uint32_t part_steps) -> std::optional<Debris>
+{
+    auto frame_cells = size_t(std::ranges::count_if(frame.offsets, [](State o) { return o != 0; }));
+    if (frame_cells > split_cell_limit)
+        return {};
+    auto groups = cell_groups(frame);
+    if (groups.size() < 2)
+        return {};
+
+    // A part: its groups (ascending) and its run alone from the frame.
+    struct Part final
+    {
+        std::vector<size_t> groups;
+        std::unique_ptr<PartRun> run;
+    };
+    auto start = [&](const std::vector<size_t>& members) {
+        auto x0 = std::numeric_limits<int32_t>::max(), y0 = x0;
+        auto x1 = std::numeric_limits<int32_t>::min(), y1 = x1;
+        for (auto g : members)
+            for (auto [x, y] : groups[g])
+            {
+                x0 = std::min(x0, x);
+                y0 = std::min(y0, y);
+                x1 = std::max(x1, x + 1);
+                y1 = std::max(y1, y + 1);
+            }
+        auto island = Island{frame.background, uint32_t(x1 - x0), uint32_t(y1 - y0), {}};
+        island.offsets.assign(size_t{island.width} * island.height, 0);
+        for (auto g : members)
+            for (auto [x, y] : groups[g])
+                island.offsets[size_t(y - y0) * island.width + size_t(x - x0)] =
+                    frame.offsets[size_t(y) * frame.width + size_t(x)];
+        return std::make_unique<PartRun>(rule, uniform, island, frame.x + x0, frame.y + y0,
+                                         part_steps);
+    };
+    auto parts = std::vector<Part>{};
+    for (size_t g=0; g<groups.size(); ++g)
+        parts.push_back({{g}, start({g})});
+
+    // Merges parts i and j at step s: the merged part runs again from the frame up
+    // to s; if it comes near another part on the way, that one joins and the run
+    // starts again. The other parts' runs stay valid: they do not depend on it.
+    auto merge = [&](size_t i, size_t j, uint32_t s) {
+        auto members = parts[i].groups;
+        members.insert(members.end(), parts[j].groups.begin(), parts[j].groups.end());
+        auto others = std::vector<Part>{};
+        for (size_t k=0; k<parts.size(); ++k)
+            if (k != i && k != j)
+                others.push_back(std::move(parts[k]));
+        auto run = std::unique_ptr<PartRun>{};
+        for (auto again=true; again; )
+        {
+            again = false;
+            std::ranges::sort(members);
+            run = start(members);
+            for (uint32_t t=1; t<=s && !again; ++t)
+            {
+                run->step(t);
+                for (size_t k=0; k<others.size(); ++k)
+                    if (near(run->view(t), others[k].run->view(t)))
+                    {
+                        members.insert(members.end(), others[k].groups.begin(),
+                                       others[k].groups.end());
+                        others.erase(others.begin() + ptrdiff_t(k));
+                        again = true;
+                        break;
+                    }
+            }
+        }
+        others.push_back({std::move(members), std::move(run)});
+        std::ranges::sort(others, {}, [](const Part& p) { return p.groups.front(); });
+        parts = std::move(others);
+    };
+
+    // A part growing past this many cells gives up (a puffer's engine alone
+    // rebuilds its trail; stepping and hashing it to part_steps would be most of the
+    // cost): only ships with a long growing transient are lost.
+    auto cell_limit = 2 * frame_cells + 64;
+    auto s = uint32_t{0};
+    while (!std::ranges::all_of(parts, [](const Part& p) { return p.run->repeated(); }))
+    {
+        if (++s > part_steps)
+            return {};
+        for (auto& p : parts)
+        {
+            p.run->step(s);
+            if (p.run->cells() > cell_limit)
+                return {};
+        }
+        for (auto merged=true; merged && parts.size() >= 2; )
+        {
+            merged = false;
+            for (size_t i=0; i<parts.size() && !merged; ++i)
+                for (size_t j=i+1; j<parts.size() && !merged; ++j)
+                    if (near(parts[i].run->view(s), parts[j].run->view(s)))
+                    {
+                        merge(i, j, s);
+                        merged = true;
+                    }
+        }
+        if (parts.size() < 2)
+            return {};
+    }
+
+    auto result = Debris{.parts = uint32_t(parts.size())};
+    for (size_t i=0; i<parts.size(); ++i)
+    {
+        const auto& a = *parts[i].run;
+        if (a.vanished())
+            continue;
+        for (size_t j=i+1; j<parts.size(); ++j)
+            if (!parts[j].run->vanished()
+                && !apart_forever(a, *parts[j].run, s, uint64_t{4} * part_steps))
+                return {};
+    }
+    for (const auto& p : parts)
+    {
+        const auto& r = *p.run;
+        if (r.ship())
+            result.ships.push_back({r.period(), r.dx(), r.dy(), ship_island(r.cycle())});
+        else
+            result.debris_cells += uint32_t(std::ranges::count_if(
+                r.first().offsets, [](State o) { return o != 0; }));
+    }
+    if (result.ships.empty())
+        return {};
+    return result;
+}
+
 } // anonymous namespace
 
 
@@ -631,6 +1045,21 @@ auto place(const Island& island, uint8_t state_count, Size size) -> std::vector<
 }
 
 
+auto canonical(const Island& island) -> Island
+{
+    auto best = std::optional<Pattern>{};
+    for (int s=0; s<8; ++s)
+    {
+        auto t = transform(island.width, island.height, island.offsets.data(), s);
+        if (t.width < t.height)
+            continue;
+        if (!best || t.cells < best->cells)
+            best = std::move(t);
+    }
+    return {island.background, best->width, best->height, std::move(best->cells)};
+}
+
+
 auto box_after(Box box) -> Box
 {
     auto area = box.width * box.height;
@@ -695,6 +1124,7 @@ auto outcome_name(Outcome outcome) -> std::string_view
     case Outcome::Vanished: return "vanished";
     case Outcome::Periodic: return "periodic";
     case Outcome::Spaceship: return "spaceship";
+    case Outcome::SpaceshipDebris: return "spaceship_debris";
     case Outcome::BoundedAperiodic: return "bounded_aperiodic";
     case Outcome::GrowsLine: return "grows_line";
     case Outcome::GrowsStillInterior: return "grows_still_interior";
@@ -703,6 +1133,58 @@ auto outcome_name(Outcome outcome) -> std::string_view
     }
     return "unknown";
 }
+
+namespace {
+
+/// Spaceships with debris: splits the frame at T, else (if `debris_steps` is
+/// above T) the frame at `debris_steps`; on a result, the outcome becomes
+/// SpaceshipDebris. Frames after T are not recorded for merging.
+auto split_result(const SumRule& rule, std::span<const State> uniform, const Island& island,
+                  const Frame& last, const PreRunOptions& options, PreRunResult& result)
+    -> void
+{
+    auto frame = last;
+    auto step = options.steps;
+    auto debris = split_frame(rule, uniform, frame, options.part_steps);
+    if (!debris && options.debris_steps > options.steps)
+    {
+        auto plane = Plane{rule, uniform, island, options.debris_steps};
+        for (uint32_t t=0; t<options.debris_steps; ++t)
+            plane.step();
+        if (plane.empty())
+            return;
+        frame = plane.frame();
+        step = options.debris_steps;
+        debris = split_frame(rule, uniform, frame, options.part_steps);
+    }
+    if (!debris)
+        return;
+    result.outcome = Outcome::SpaceshipDebris;
+    result.ships = uint32_t(debris->ships.size());
+    result.debris_cells = debris->debris_cells;
+    const Ship* fastest = nullptr;
+    for (const auto& ship : debris->ships)
+    {
+        // max(|dx|, |dy|) / period, compared without division.
+        auto speed = [](const Ship& s) {
+            return uint64_t(std::max(std::abs(s.dx), std::abs(s.dy)));
+        };
+        if (!fastest || speed(ship) * fastest->period > speed(*fastest) * ship.period)
+            fastest = &ship;
+        if (std::ranges::find(result.ship_islands, ship.island) == result.ship_islands.end())
+            result.ship_islands.push_back(ship.island);
+    }
+    result.period = fastest->period;
+    result.dx = fastest->dx;
+    result.dy = fastest->dy;
+    result.found_step = step;
+    result.width = frame.width;
+    result.height = frame.height;
+    result.cells = uint32_t(std::ranges::count_if(frame.offsets, [](State o) { return o != 0; }));
+}
+
+} // anonymous namespace
+
 
 auto pre_run(const SumRule& rule, std::span<const Island> islands,
              const PreRunOptions& options) -> std::vector<PreRunResult>
@@ -858,6 +1340,12 @@ auto pre_run(const SumRule& rule, std::span<const Island> islands,
                 result.dy = total.second / 2;
                 result.outcome = total == std::pair{0, 0}
                     ? Outcome::Periodic : Outcome::Spaceship;
+                if (result.outcome == Outcome::Spaceship)
+                {
+                    // The frames t1 .. t-1 show every phase up to a symmetry.
+                    result.ships = 1;
+                    result.ship_islands = {ship_island(std::span{frames}.subspan(t1, t - t1))};
+                }
                 repeated = true;
             }
             if (repeated)
@@ -897,7 +1385,13 @@ auto pre_run(const SumRule& rule, std::span<const Island> islands,
         }
 
         if (done)
+        {
             classify_growth(T, result);
+            if (options.debris_steps > 0
+                && (result.outcome == Outcome::BoundedAperiodic
+                    || result.outcome == Outcome::GrowsLine))
+                split_result(rule, uniform, islands[i], frames.back(), options, result);
+        }
 
         for (uint32_t t=0; t<frames.size(); ++t)
             if (hashes[t] && frames[t].offsets.size() <= options.merge_cells)
@@ -928,6 +1422,7 @@ auto kept(const Profile& profile, const PreRunResult& result) -> bool
         switch (result.outcome)
         {
         case Outcome::Spaceship:
+        case Outcome::SpaceshipDebris:
         case Outcome::BoundedAperiodic:
         case Outcome::GrowsLine:
             return true;
@@ -938,9 +1433,18 @@ auto kept(const Profile& profile, const PreRunResult& result) -> bool
         }
     case Profile::Kind::Fillers:
         return result.outcome == Outcome::GrowsStillInterior
-            || (profile.keep_spaceships && result.outcome == Outcome::Spaceship);
+            || (profile.keep_spaceships && (result.outcome == Outcome::Spaceship
+                                            || result.outcome == Outcome::SpaceshipDebris));
     }
     return false;
+}
+
+auto split_debris(const SumRule& rule, const Frame& frame, uint32_t part_steps)
+    -> std::optional<Debris>
+{
+    check_rule(rule);
+    auto uniform = analysis::uniform_map(rule);
+    return split_frame(rule, uniform, frame, part_steps);
 }
 
 } // namespace ca::init_islands

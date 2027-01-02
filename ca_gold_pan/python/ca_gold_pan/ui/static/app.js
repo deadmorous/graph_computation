@@ -4,7 +4,8 @@
 //   #/run/<scan>/<index>[?pos=N]       a scan's run (pos: its place in the last query result)
 //   #/view?key=<trajectory>[&pos=N][&step=S]  any trajectory (another size, or typed by
 //                                      hand), optionally at step S
-//   #/play                             the playground: a trajectory from a rule code
+//   #/play[?rule=R&recipe=X[&size=S][&seed=N]]  the playground: a trajectory from a rule
+//                                      code; with rule and recipe given, shown at once
 //   #/edit                             the initial-state editor
 
 import { api, el, installKeys, scanSet, scanSetQuery, setPageKeys, setScanSet, toast } from "/static/util.js";
@@ -57,7 +58,7 @@ async function routeNow() {
     else if (parts[0] === "view")
       cleanup = await renderRun(page, { key: params.get("key"), pos: params.get("pos"),
                                         step: params.get("step") });
-    else if (parts[0] === "play") cleanup = renderPlayground(page);
+    else if (parts[0] === "play") cleanup = renderPlayground(page, params);
     else if (parts[0] === "edit") cleanup = await renderEditor(page);
     else page.append(el("p", {}, "Unknown page. ", el("a", { href: "#/scans" }, "Scans")));
   } catch (e) {
@@ -177,20 +178,23 @@ async function renderScans(root) {
 // An island code (as ca_gold_pan.init_islands.ISLAND_CODE_RE).
 const ISLAND_CODE = /^B[0-9]+:[1-9][0-9]*x[1-9][0-9]*:[0-9]+(\/[0-9]+)*$/;
 
-function renderPlayground(root) {
-  const rule = el("input", { type: "text", value: localStorage.getItem("playRule") ?? "2n:00-100000",
+function renderPlayground(root, params) {
+  // Fields from the link (e.g. a ship of a run: rule, island code, the run's size), else as last time.
+  const given = name => params?.get(name) ?? null;
+  const rule = el("input", { type: "text", value: given("rule") ?? localStorage.getItem("playRule") ?? "2n:00-100000",
                              class: "mono", placeholder: "rule code, e.g. 2n:00-100000" });
-  const recipe = el("input", { type: "text", value: localStorage.getItem("playRecipe") ?? "fill-uniform",
+  const recipe = el("input", { type: "text", value: given("recipe") ?? localStorage.getItem("playRecipe") ?? "fill-uniform",
                                list: "recipes", placeholder: "recipe name or id, or an island code",
                                title: "A stored recipe (name or id), or an island code such as " +
                                       "B1:3x2:021/211: the recipe of that island, centred on its background" });
-  const size = el("input", { type: "text", value: localStorage.getItem("playSize") ?? "256" });
-  const seed = el("input", { type: "number", value: localStorage.getItem("playSeed") ?? "1", min: 0 });
+  const size = el("input", { type: "text", value: given("size") ?? localStorage.getItem("playSize") ?? "256" });
+  const seed = el("input", { type: "number", value: given("seed") ?? localStorage.getItem("playSeed") ?? "1", min: 0 });
   const recipes = el("datalist", { id: "recipes" });
   api("/api/recipes").then(list => {
     for (const r of list) if (r.name) recipes.append(el("option", { value: r.name }));
   }).catch(() => {});
-  const go = async () => {
+  // replace: the view takes the link's place in the history (Back does not show it again).
+  const go = async (replace = false) => {
     localStorage.setItem("playRule", rule.value.trim());
     localStorage.setItem("playRecipe", recipe.value.trim());
     localStorage.setItem("playSize", size.value.trim());
@@ -203,7 +207,8 @@ function renderPlayground(root) {
       } catch (e) { toast("Island: " + e.message, true); return; }
     }
     const key = `${rule.value.trim()}|${init}|${w}x${h ?? w}|${seed.value}`;
-    location.hash = "#/view?key=" + encodeURIComponent(key);
+    const target = "#/view?key=" + encodeURIComponent(key);
+    if (replace) location.replace(target); else location.hash = target;
   };
   root.append(
     el("h1", {}, "Playground"),
@@ -215,10 +220,11 @@ function renderPlayground(root) {
        el("label", {}, "Recipe"), recipe,
        el("label", {}, "Size (N or WxH)"), size,
        el("label", {}, "Seed"), seed,
-       el("span"), el("div", {}, el("button", { onclick: go }, "Show"))),
+       el("span"), el("div", {}, el("button", { onclick: () => go() }, "Show"))),
     recipes);
   for (const input of [rule, recipe, size, seed])
     input.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
+  if (given("rule") && given("recipe")) go(true);
   return null;
 }
 

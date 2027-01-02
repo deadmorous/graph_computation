@@ -18,7 +18,7 @@ import yaml
 REGISTRY_PATH = Path(__file__).resolve().parents[2] / "columns.yaml"
 
 TYPES = ("str", "bool", "i64", "u64", "f64")
-SHAPES = ("scalar", "time_bins", "state_count")
+SHAPES = ("scalar", "time_bins", "state_count", "list")
 BINS = ("pooled", "sampled")
 STATUSES = ("active", "retired")
 KEYS = {"id", "name", "type", "shape", "bins", "metric", "status", "since", "doc"}
@@ -38,9 +38,11 @@ class Column:
     doc: str
 
     def length(self, time_bins: int, state_count: int) -> int | None:
-        """The array length for a run; None for scalars."""
+        """The array length for a run; None for scalars, -1 for lists of any length."""
         if self.shape == "scalar":
             return None
+        if self.shape == "list":
+            return -1
         if self.shape == "time_bins":
             return time_bins
         if self.shape == "state_count":
@@ -70,7 +72,9 @@ class Registry:
             if length is None:
                 if not _type_ok(value, column.type):
                     problems.append(f"{name}: {value!r} is not {column.type}")
-            elif not isinstance(value, list) or len(value) != length:
+            elif length == -1 and value is None:
+                pass
+            elif not isinstance(value, list) or length not in (-1, len(value)):
                 problems.append(f"{name}: expected a list of {length} ({column.shape})")
             elif not all(_type_ok(v, column.type) for v in value):
                 problems.append(f"{name}: elements are not all {column.type}")

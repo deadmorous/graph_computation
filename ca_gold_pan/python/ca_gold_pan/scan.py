@@ -69,7 +69,7 @@ RECORD_SPEC_COLUMNS = ("rule", "rule_canonical", "rule_flipped", "rule_family", 
 # Columns of the runs of island stages (null in other runs), after the run-spec columns, in
 # scans with an island stage: the island and its pre-run.
 ISLAND_COLUMNS = ("island", "island_outcome", "island_period", "island_dx", "island_dy",
-                  "island_speed")
+                  "island_speed", "island_ships", "island_debris")
 # Columns of the reduction of similar runs, in scans with `similar`.
 SIMILAR_COLUMNS = ("similar_to", "similar_runs")
 
@@ -226,12 +226,16 @@ class UnitResult:
 @dataclass
 class IslandOutcomes:
     """The pre-runs of a unit's island stages."""
-    # Run index -> (island code, outcome, period, dx, dy, growth speed) of the runs made.
+    # Run index -> the ISLAND_COLUMNS of the runs made (island code, outcome, period, dx, dy,
+    # growth speed, ship codes, debris cells).
     info: dict[int, tuple] = field(default_factory=dict)
     # (rule slot, stage) -> islands per pre-run outcome, and "kept".
     counts: dict[tuple[int, int], dict[str, int]] = field(default_factory=dict)
     # Indices of island runs not made (their island dropped by the pre-run).
     not_made: set[int] = field(default_factory=set)
+    # (rule slot, stage) -> the distinct ship codes of the rule's islands, kept or dropped,
+    # in the order of the first island giving each.
+    ships: dict[tuple[int, int], list[str]] = field(default_factory=dict)
 
 
 def island_pre_runs(spec: ScanSpec, stage: int, runs: list[tuple[int, run_mod.RunSpec]],
@@ -262,16 +266,21 @@ def island_pre_runs(spec: ScanSpec, stage: int, runs: list[tuple[int, run_mod.Ru
             counts[o] += 1
         counts["kept"] = sum(cols["kept"])
         out.counts[(slot, stage)] = counts
+        out.ships[(slot, stage)] = list(dict.fromkeys(
+            c for ship_codes in cols["ship_codes"] for c in ship_codes))
         for i, r in by_slot[slot]:
             o = r.seed
             if not cols["kept"][o]:
                 out.not_made.add(i)
                 continue
             outcome = cols["outcome"][o]
-            moves = outcome in ("periodic", "spaceship")
+            moves = outcome in ("periodic", "spaceship", "spaceship_debris")
+            debris = outcome == "spaceship_debris"
             out.info[i] = (codes[o], outcome, cols["period"][o] if moves else None,
                            cols["dx"][o] if moves else None, cols["dy"][o] if moves else None,
-                           cols["growth_speed"][o] if outcome in growth else None)
+                           cols["growth_speed"][o] if outcome in growth else None,
+                           cols["ship_codes"][o] or None,
+                           cols["debris_cells"][o] if debris else None)
             made.append((i, r))
     return made
 
@@ -830,7 +839,9 @@ def island_text(islands) -> str:
     box = f", box {islands.box[0]}x{islands.box[1]}" if islands.box else ""
     counts = ", ".join(f"{c} at {n} states" for n, c in islands.counts)
     return (f"islands: budget {islands.budget}{box}, slots {counts}; pre-run T={p.steps} "
-            f"t0={p.transient}, early stop at {p.early_step or 'never'}; profiles "
+            f"t0={p.transient}, early stop at {p.early_step or 'never'}, ships with debris "
+            f"{f'split at T, else at {p.debris_steps}' if p.debris_steps else 'not analysed'}; "
+            f"profiles "
             f"{islands_mod.profiles_text(p)}")
 
 

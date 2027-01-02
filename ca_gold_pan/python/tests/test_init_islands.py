@@ -46,6 +46,25 @@ def test_explicit_islands():
         core.pre_run_islands(LIFE, ["B0:1x1:1"], profiles=["rovers"])
 
 
+def test_spaceship_debris():
+    """Ships leaving still debris (islands-examples runs 39823, 39915 of A3): outcome
+    spaceship_debris with the fastest ship's period and shift, the ship codes (each a clean
+    spaceship of its own) and the debris cells; debris_steps 0 turns the analysis off."""
+    rule = "4n:000000001033300300310----"
+    c = core.pre_run_islands(rule, ["B3:2x2:11/22", "B3:4x1:1022", "B3:4x1:2132"])
+    assert c["outcome"] == ["spaceship_debris"] * 3 and c["kept"] == [True] * 3
+    assert c["period"] == [6, 21, 21] and c["ships"] == [1, 1, 1]
+    assert c["debris_cells"] == [2, 4, 2]
+    assert c["ship_codes"][1] == c["ship_codes"][2] and len(c["ship_codes"][1]) == 1
+    ship = core.pre_run_islands(rule, c["ship_codes"][1])
+    assert ship["outcome"] == ["spaceship"] and ship["period"] == [21]
+    assert ship["ship_codes"] == [c["ship_codes"][1]]
+    off = core.pre_run_islands(rule, ["B3:4x1:1022"], debris_steps=0)
+    assert off["outcome"] == ["grows_line"] and off["ship_codes"] == [[]]
+    glider = core.pre_run_islands(LIFE, ["B0:3x3:010/001/111"])
+    assert glider["ships"] == [1] and glider["ship_codes"] == [["B0:3x3:001/101/011"]]
+
+
 def test_fillers():
     # A Sierpinski-like filler: growth at the light speed, the interior settles.
     params = init_islands.PreRunParams(profiles=("fillers",))
