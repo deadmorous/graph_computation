@@ -363,6 +363,13 @@ the smarter choice of initial states first (track A, which replaces milestone 5 
 4. **Spaceships with debris** (proposed 2027-01-02, see "A4 in detail"): islands whose
    pre-run ends with one or more spaceships and periodic debris, proved separate forever by
    locality; a new outcome or flag, protected like spaceships in similar runs.
+5. **A table of objects** (proposed 2027-01-02, see "Objects: codes and a table"): the
+   distinct objects per rule (still lifes, oscillators, spaceships; later the kinds of A6),
+   keyed by rule and island code in canonical form and phase, with kind and metrics as
+   columns; runs and the per-rule table refer to them by lists of codes.
+6. **Engines with emissions** (proposed 2027-01-02): guns, puffers, rakes (moving guns, e.g.
+   the train-runner): a part that repeats, in place or shifted, except for the parts it
+   leaves behind, each of them a known object; built on the parts of A4.
 
 **B. Choosing rules**
 
@@ -661,6 +668,46 @@ Not in A3: comparing before the full runs (on the pre-run's last frame) to cut t
   privileged for now; rotated copies may collapse); δ = 0.1. Estimated on the stored runs:
   about 1950 representatives in `islands-5s`, all distinct ships kept.
 
+### Objects: codes and a table (discussion, 2027-01-02)
+
+The user: besides spaceships there are other objects worth recording, with their metrics:
+oscillators of high period (pulsars among them), puffers, glider guns, moving guns (the
+train-runner of rule `5s:123413111--011141-2-0130441231-124220`). Either an "extended island
+code" holding the kind and the metrics (scales well), or a database of objects (better
+search; several objects per run may need a rule-keyed table).
+
+Claude's view, agreed by the user: island codes stay pure initial states, and a table holds
+the objects.
+- The metrics follow from the rule and the code (the pre-run is exact), so putting them in
+  the code stores results in the key; every refinement of a detector would change the codes
+  and break links, tags and notes; an extended code is no longer a recipe; search would
+  parse strings instead of filtering columns.
+- Runs and the per-rule table carry lists of object codes (as `island_ships` of A4); DuckDB
+  joins them to the table with `unnest`, so several objects per run are no problem.
+- The table, as `rules/`: a Parquet file per unit in `objects/`, view `objects`; key (scan,
+  rule, code); the first island giving the object and the number of islands; `kind`, a
+  detector version, the metrics shared by all kinds (period, cells, box) and kind-specific
+  ones as nullable columns. Size: `islands-5s` (A3 revision) has 252 282 periodic islands
+  (about 8 per rule) before removing duplicates per rule; hundreds of thousands of rows at
+  most, small for DuckDB; a threshold (period above 2, a few cells) can cut it.
+
+Kinds, most of them an engine (period, shift) and what it emits:
+
+| kind | engine: period, shift | emits | metrics |
+|---|---|---|---|
+| still life | 1, 0 | nothing | cells, box, symmetry |
+| oscillator (pulsars among them) | P, 0 | nothing | P, cells, box, heat (cells changing per step), rotor and stator sizes, symmetry |
+| spaceship | P, (dx, dy) ≠ 0 | nothing | P, dx, dy, speed, cells, heat |
+| gun | P, 0 | a ship every P steps | P, the ship's code, direction |
+| puffer | P, ≠ 0 | still lifes, oscillators | P, dx, dy, the debris objects' codes |
+| rake (moving gun) | P, ≠ 0 | ships | P, dx, dy, the ships' codes and directions |
+| breeder | | guns or puffers | growth order, the parts' codes |
+
+The lower rows refer to other objects by code (children), where a table serves better than a
+code. Line growers, fillers and methuselahs are not objects with an engine; their metrics
+(growth speed, interior change, lifetime, the objects they settle into) may still be rows.
+A4 prepares this: ships in the same canonical phase and code format as future objects.
+
 ### A4 in detail (plan, proposed 2027-01-02; not yet approved)
 
 Why: a spaceship is detected only when the whole pattern repeats shifted. A ship that
@@ -724,7 +771,9 @@ the part on the background, nothing else. A **periodic part**: alone, it repeats
    extracted ship (per rule, by canonical code, skipping ships equal to an enumerated
    island) gets a run of its own: a clean ship that orbits the torus, unlike 39915. How
    these runs are indexed and which column names their source island: detailed before
-   implementation.
+   implementation. Revised (user, 2027-01-02, with the implementation plan): no runs of
+   their own; the ships are recorded as island codes, per rule in the per-rule table and
+   per run, and viewed in the Playground.
 8. **Tests**: hand-made frames (a glider of `2n:00-100000` next to a block: accepted; a
    glider heading into a block: rejected; a ship whose pieces separate for a few steps:
    kept whole); islands 39823 and 39915 of their rules, and 19237062 unchanged.
@@ -741,5 +790,103 @@ Limits:
   than the debris's growth may come later.
 - A ship that separates only after the extended pre-run is missed.
 
-Decisions (user, 2027-01-02): a new outcome `spaceship_debris` (step 6); extracted ships as
-runs of their own, in the phase of the smallest box (step 7).
+Decisions (user, 2027-01-02): a new outcome `spaceship_debris` (step 6); extracted ships in
+the phase of the smallest box (step 7), first as runs of their own, then (revised) as island
+codes in columns.
+
+### A4 implementation (plan, proposed 2027-01-02; not yet approved)
+
+Numbers from the A3 revision of the scans: the candidates (pre-run outcomes
+`bounded_aperiodic`, `grows_line`, all islands, kept or not) are 5186 + 4628 over the 30000
+rules of `islands-5s` and 54 + 163 over the 57 rules of `islands-examples`; their analysis
+and the extended pre-run cost little next to the pre-runs themselves.
+
+**1. `ca::init_islands` (C++).**
+- `canonical(const Island&, uint8_t state_count) -> Island`: the smallest form up to the 8
+  symmetries with `width >= height`, the form of the enumeration (so equal ships get equal
+  codes).
+- `PreRunOptions`: `debris_steps` (default 256; 0 turns the analysis off), the step of the
+  extended pre-run for candidates that fail at T; `part_steps` (default 256), the most steps
+  a part runs alone before it must have repeated.
+- `Outcome::SpaceshipDebris`, name `spaceship_debris`, after `Spaceship` (the list of outcomes
+  in Python and the per-rule columns follow the enum).
+- `PreRunResult`: `ships` (the number of ship parts); `debris_cells` (the cells of the other
+  parts in the frame of the split); `ship_islands` (the distinct ships, each in the phase of
+  the smallest box area, ties: fewer cells, then the earlier phase; canonical); `period`,
+  `dx`, `dy` of the fastest ship (speed max(|dx|, |dy|) / period; ties: the first). For
+  `spaceship` too, `ship_islands` holds the island's own ship in the phase of the smallest
+  box (over the frames of the repeat), so ships can be compared across outcomes.
+  `found_step` is the step of the frame that was split; `width`, `height`, `cells` are of
+  that frame.
+- `split_debris(rule, uniform, frame, options) -> std::optional<Debris>` (in the anonymous
+  namespace, with a public wrapper on a `Frame` for tests):
+  1. initial parts: groups of non-background cells linked at Chebyshev distance 2 or less;
+  2. a `Plane` per part, sized for `part_steps`, all stepped together; after each step the
+     pairs whose boxes, grown by 2, overlap are checked cell by cell; two parts within 2
+     cells are merged (their cells in the frame united) and the run restarts from the frame;
+  3. each part's frames are hashed by background and pattern (translation only, no
+     symmetries: the period is the true one); a part has repeated when a frame equals an
+     earlier one shifted; the part's cycle is its frames over one period, its shift per
+     period recorded; a part that vanishes counts as repeated (still debris);
+  4. when every part has repeated, each pair is checked: there must be an axis and an order
+     along it such that the gap between their boxes is at least 3 at every step of one
+     common period (lcm of the two periods; the boxes read from the cycles shifted), and the
+     shift of the pair over that period does not shrink the gap; otherwise no result;
+  5. no result if a part has not repeated within `part_steps`, if no part is a ship, or if
+     a common period exceeds `part_steps` times 4 (a bound on the check's cost).
+- In `pre_run`: an island ending as `bounded_aperiodic` or `grows_line` at T is split at T;
+  if that gives no result and `debris_steps` > T, it is evolved again to `debris_steps` (a
+  plane of that size, no merging, no early stop) and split there. On a result the outcome
+  becomes `spaceship_debris`. Frames after T are not recorded for merging, so merges (and the
+  outcomes of later islands) do not depend on the analysis.
+- `kept`: `spaceship_debris` as `spaceship` (movers; fillers with `keep_spaceships`).
+
+**2. Binding and the command `ca_gold_pan islands`.** `pre_run_islands` returns the columns
+`ships`, `debris_cells`, `ship_codes` (a list of codes per island) and takes `debris_steps`,
+`part_steps`; `PreRunParams` and `PARAM_KEYS` gain them. The report lists, for
+`spaceship_debris`, the ships and the debris cells, and the extracted ship codes (usable as
+Playground recipes). `island_recipe_text` unchanged.
+
+**3. Ship codes in scans (Python; revised by the user 2027-01-02: no runs of their own).**
+A ship needs no run: its code is its initial state, opened in the Playground (which takes
+island codes as recipes). This keeps run indices, recipes and replay as they are.
+- Per-rule table: `stage<k>_island_ships` (list of strings), the distinct ship codes of the
+  rule's islands in the stage, of every outcome with ships (`spaceship`, `spaceship_debris`),
+  kept or dropped, merged ones excepted (their root has the same ships), in the order of the
+  first island giving each: a catalogue of the rule's ships found by the pre-runs. Also
+  `stage<k>_island_spaceship_debris` (from the outcome list).
+- Run columns: `island_ships` (list of strings), the ship codes of the run's island (one for
+  `spaceship`, one or more for `spaceship_debris`), null for other runs; `island_debris`
+  (cells of the debris) for `spaceship_debris`; `island_period`, `island_dx`, `island_dy` of
+  the fastest ship. All registered in `columns.yaml`.
+- Similar runs: `kind_key` gives `spaceship_debris` the key of `spaceship` (period, sorted
+  |dx|, |dy| of the fastest ship), so a ship with debris can be similar to the same ship
+  alone, never to another ship or to a run without a ship.
+- Web UI: the Playground takes `#/play?rule=...&recipe=...` (filled in, then run); the run
+  view shows a run's ship codes as links to it. A list of codes in a query table (the
+  per-rule table) is shown as text, as other lists; copied into the Playground by hand.
+
+**4. Tests.**
+- C++: `canonical` against the enumeration's forms; `split_debris` on hand-made frames of
+  `2n:00-100000`: a glider moving away from a block (accepted, one ship, 4 debris cells), a
+  glider heading into a block (rejected), two gliders in opposite directions (two ships, no
+  debris), a blinker next to a block (rejected: no ship); a part whose pieces separate for a
+  few steps (the ship of run 19237062 of `islands-5s` on its rule: kept whole, period 37);
+  the islands of runs 39823 and 39915 end as `spaceship_debris` with the ships found on
+  viewing (period 6 shift 6; period 21 shift 21); `debris_steps` 0 gives the A3 outcomes.
+- Python: the columns of `pre_run_islands`; a small island scan: `island_ships` of runs and
+  `stage1_island_ships` of the per-rule table (distinct, merged islands excluded, dropped
+  islands included); `kind_key` of `spaceship_debris`; `scan rules` unchanged for scans
+  without island stages; the Playground link (UI test of the run view's data).
+
+**5. Docs.** `ca_gold_pan/doc/init-islands.md` (the outcome, the split, the proof, the ship
+phase, the options, the profile table), `doc/metrics.md` "Similar runs" (kinds),
+`columns.yaml`, README (Playground link), `CLAUDE.md`; this note's "A4 result".
+
+**6. Experiment descriptions.** `islands-examples`, `islands-5s` unchanged; rerun by the
+user. To check: 39823 and 39915 relabelled; the ships found (per-rule catalogues, dropped
+islands included) against the 188 and 12 spaceship runs of the A3 revision; 39915's ship
+from its code in the Playground, orbiting the torus.
+
+Not in A4: puffers; ships beside growing debris; parts of the split as a way to explain
+other outcomes (several oscillators without a ship stay as they are).
